@@ -195,13 +195,15 @@ auditd, rkhunter, AIDE, account and Docker checks plus a panel-readiness section
   IPv4 or IPv6. A new rule missing for one IP version alone (ufw skips an IPv6 `limit` rule the kernel cannot apply)
   holds the deletes back only when an old rule on its port covers that IP version. The plan and `--dry-run` cannot
   tell this beforehand: they list those deletes, and say they may stay when UFW's files show that `limit` rule for
-  IPv4 alone. When a rule of yours covers only one IP version, it adds the new rule for the other. It does not check a
-  wider rule of yours, such as `deny from 192.168.1.0/24 to any port 822`: ufw applies the first rule that matches and
-  adds new rules at the end, so such a rule can block the new SSH rule once the old one is gone. Read
-  `sudo ufw status numbered` before you change `ADMIN_IPS`. It deletes only its own rules: the ones with a comment that
-  starts with `server-prep: ` (`sudo ufw status`), or from an older version, with one of its old comments on the exact
-  rule it added. A rule you added yourself stays, unless you gave it such a comment. The temporary rules of the old SSH
-  port stay until the SSH step finishes moving SSH to its new port, also when the login check of `--yes` failed.
+  IPv4 alone. When a rule of yours for the same source and port covers only one IP version (`from 0.0.0.0/0` or `from
+  ::/0`), it adds the new rule for the other one, whatever your rule's action, and leaves yours as it is. It does not
+  check a wider rule of yours, such as `deny from 192.168.1.0/24 to any port 822`: ufw applies the first rule that
+  matches and adds new rules at the end, so such a rule can block the new SSH rule once the old one is gone. Read
+  `sudo ufw status numbered` before you change `ADMIN_IPS`. It deletes only its own rules: the ones with a comment
+  that starts with `server-prep: ` (`sudo ufw status`), or from an older version, with one of its old comments on the
+  exact rule it added. A rule you added yourself stays, unless you gave it such a comment. The temporary rules of the
+  old SSH port stay until the SSH step finishes moving SSH to its new port, also when the login check of `--yes`
+  failed.
 - Found a security problem? Report it privately: see [SECURITY.md](SECURITY.md).
 
 ## Community
