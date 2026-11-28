@@ -38,10 +38,13 @@ Highlights of each release. The full list of merged pull requests is in each
   `sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only firewall --dry-run` to see what goes.
 - The firewall step reads UFW's rule files (`/etc/ufw/user.rules` for IPv4, `user6.rules` for IPv6) to see whether a
   rule of yours covers IPv4, IPv6 or both: `ufw show added` prints a rule for one IP version like a rule for both.
-  When a rule of yours has the port and action the answers ask for but covers only one IP version, such as
-  `sudo ufw limit from ::/0 to any port 822 proto tcp`, the step adds the rule the answers ask for the other one and
-  leaves yours as it is: deleting the SSH rules of earlier answers no longer leaves IPv4 without SSH. It also deletes
-  nothing while a new rule is missing for IPv4 or IPv6 ([#248](https://github.com/exceev-consulting/server-prep/issues/248)).
+  When a rule of yours is in the place of a rule the answers ask for (same port and source) but covers only one IP
+  version, such as `sudo ufw limit from ::/0 to any port 822 proto tcp`, the step adds the rule the answers ask for,
+  for the other IP version, and leaves yours as it is, so the cleanup above keeps SSH open for IPv4 too. When your
+  rule has another action than the answers', the step also warns and keeps the rules of earlier answers, as above.
+  After its adds, it keeps the rules of earlier answers while a new rule is missing for the IP version of an old rule
+  on its port, such as an IPv6 `limit` rule on a kernel that cannot rate-limit IPv6
+  ([#248](https://github.com/exceev-consulting/server-prep/issues/248)).
 - `--validate` refuses `0.0.0.0/0` and `::/0` in `ADMIN_IPS` and `PANEL_IP`: they are every address, so SSH would be
   open to everyone and fail2ban and CrowdSec would ban no one. To open SSH to everyone (rate-limited), leave
   `ADMIN_IPS` empty.

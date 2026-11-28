@@ -852,11 +852,12 @@ sc_firewall_rerun() {
         grep -qxF '### tuple ### limit tcp 822 ::/0 any ::/0 in' <<<"${tuples#*-- user6.rules}"
         check "after C, user6.rules still has the operator's limit rule, without a comment" $?
         ! grep -qF 'in_tailscale0' <<<"$tuples"; check "after C, the tailscale0 SSH rule of the CI answers is gone" $?
-        # back: the operator's rule goes, the harness rule gets server-prep's comment again
-        as_root "ufw delete limit from ::/0 to any port 822 proto tcp &&
-            ufw allow from 198.51.100.2 to any port 822 proto tcp comment 'server-prep: ssh admin'" \
+        # back: the harness rule gets server-prep's comment again. The operator's IPv6-only rule stays for the
+        # run with the CI answers, whose delete of server-prep's IPv4 limit rule (by its words and comment, for
+        # both IP versions) must leave it.
+        as_root "ufw allow from 198.51.100.2 to any port 822 proto tcp comment 'server-prep: ssh admin'" \
             < /dev/null 2>&1 | log_to > /dev/null
-        check "the operator's IPv6-only rule is deleted and the admin rule has its comment back" "${PIPESTATUS[0]}"
+        check "the admin rule has its comment back" "${PIPESTATUS[0]}"
     else
         printf 'IPV6 is not yes in /etc/default/ufw: the check of an IPv6-only rule (issue #248) is skipped\n' >> "$OUT/$SC_ID.log"
     fi
@@ -870,7 +871,16 @@ sc_firewall_rerun() {
     printf 'ufw show added after the CI answers:\n%s\n' "$UFW_ADDED" >> "$OUT/$SC_ID.log"
     ! grep -qF '8080/tcp' <<<"$UFW_ADDED"; check "with the CI answers again, B's extra port is gone" $?
     if [[ $c_ran -eq 1 ]]; then
-        ! grep -qF 'limit 822/tcp' <<<"$UFW_ADDED"; check "with the CI answers again, the limit 822/tcp rule of answers C is gone" $?
+        ! grep -qF "limit 822/tcp comment 'server-prep: ssh'" <<<"$UFW_ADDED"
+        check "with the CI answers again, the limit 822/tcp rule of answers C is gone" $?
+        tuples="$(as_root "grep -h '^### tuple ###' /etc/ufw/user.rules; echo '-- user6.rules'; grep -h '^### tuple ###' /etc/ufw/user6.rules" < /dev/null 2>&1)"
+        printf 'tuples after the CI answers:\n%s\n' "$tuples" >> "$OUT/$SC_ID.log"
+        ! grep -qF '### tuple ### limit tcp 822 ' <<<"${tuples%%-- user6.rules*}"
+        check "with the CI answers again, user.rules has no limit rule for 822" $?
+        grep -qxF '### tuple ### limit tcp 822 ::/0 any ::/0 in' <<<"${tuples#*-- user6.rules}"
+        check "with the CI answers again, user6.rules still has the operator's limit rule (no comment)" $?
+        as_root "ufw delete limit from ::/0 to any port 822 proto tcp" < /dev/null 2>&1 | log_to > /dev/null
+        check "the operator's IPv6-only rule is deleted" "${PIPESTATUS[0]}"
     fi
     finish
 }
