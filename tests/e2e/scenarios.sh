@@ -709,7 +709,7 @@ sc_dokploy_overrides() {
 # at the end for the scenarios after this one.
 sc_firewall_rerun() {
     begin firewall-rerun
-    local a=/var/tmp/e2e/fw-a.cfg b=/var/tmp/e2e/fw-b.cfg rc sum rule
+    local a=/var/tmp/e2e/fw-a.cfg b=/var/tmp/e2e/fw-b.cfg c=/var/tmp/e2e/fw-c.cfg rc sum rule
     local gone=() kept=()
     # A: a second admin address, 80/443 and two extra ports. B: the CI answers plus one extra port.
     as_root "mkdir -p /var/tmp/e2e && sed -e 's|^ADMIN_IPS=.*|ADMIN_IPS=\"198.51.100.2 192.0.2.4\"|' \
@@ -768,14 +768,44 @@ sc_firewall_rerun() {
     rule="$(as_root 'ufw status' < /dev/null 2>&1 | grep -E '^(80|443|51820)/(tcp|udp)')"
     [[ -z $rule ]]; check "after B, ufw status has no IPv4 or IPv6 rule for 80, 443 or 51820" $? "$(paste -sd';' <<<"$rule")"
 
-    # Back to the CI answers: the planted rules go by hand, B's extra port with the run
+    # C: the operator's IPv4-only rule on the port the answers then ask for. ufw show added prints it like
+    # a rule for IPv4 and IPv6, so the run reads ufw's rule files: it keeps B's extra port (a rule of
+    # earlier answers) and fails. Once the to-do's command made the rule server-prep's for both, the
+    # next run deletes B's port.
+    as_root "sed 's|^EXTRA_PORTS=.*|EXTRA_PORTS=\"9443/tcp\"|' $VM_CFG > $c &&
+        ufw allow from 0.0.0.0/0 to any port 9443 proto tcp" < /dev/null 2>&1 | log_to > /dev/null
+    check "the answers C and the operator's IPv4-only rule for 9443/tcp are on the server" "${PIPESTATUS[0]}"
+    UFW_ADDED="$(as_root 'ufw show added' < /dev/null 2>&1)"
+    rule="$(as_root 'ufw status' < /dev/null 2>&1 | grep -E '^9443/tcp( \(v6\))? +ALLOW +Anywhere')"
+    ufw_added_has 'allow 9443/tcp' && [[ $(grep -c . <<<"$rule") -eq 1 ]]
+    check "ufw show added prints the IPv4-only rule as 'allow 9443/tcp', and ufw status has no IPv6 copy" $? \
+        "$(paste -sd';' <<<"$rule")"
+    run_prep fw-c --config "$c" --yes --only firewall; rc=$?
+    check_eq "the firewall run with answers C exits 1 (the operator's 9443/tcp rule is for IPv4 only)" "$rc" 1
+    grep -qF "is in its place for IPv4 only and stays: allow 9443/tcp" "$OUT/$SC_ID.log"
+    check "the run says the operator's 9443/tcp rule is for IPv4 only" $?
+    UFW_ADDED="$(as_root 'ufw show added' < /dev/null 2>&1)"
+    printf 'ufw show added after C:\n%s\n' "$UFW_ADDED" >> "$OUT/$SC_ID.log"
+    ufw_added_has "allow 8080/tcp comment 'server-prep: extra'"
+    check "after C, B's extra port (a rule of earlier answers) is still there" $?
+    as_root "ufw allow 9443/tcp comment 'server-prep: extra'" < /dev/null 2>&1 | log_to > /dev/null
+    run_prep fw-c2 --config "$c" --yes --only firewall; rc=$?
+    check_eq "after the to-do's command, the firewall run with answers C exits 0" "$rc" 0
+    UFW_ADDED="$(as_root 'ufw show added' < /dev/null 2>&1)"
+    printf 'ufw show added after the second run with C:\n%s\n' "$UFW_ADDED" >> "$OUT/$SC_ID.log"
+    ! grep -qF '8080/tcp' <<<"$UFW_ADDED"; check "after the second run with C, B's extra port is gone" $?
+    rule="$(as_root 'ufw status' < /dev/null 2>&1 | grep -E '^9443/tcp( \(v6\))? +ALLOW +Anywhere')"
+    [[ $(grep -c . <<<"$rule") -eq 2 ]]
+    check "after the second run with C, ufw status allows 9443/tcp for IPv4 and IPv6" $? "$(paste -sd';' <<<"$rule")"
+
+    # Back to the CI answers: the planted rules go by hand, C's extra port with the run
     as_root "ufw delete allow from 192.0.2.10 to any port 9100 proto tcp && ufw delete allow 8443/tcp" \
         < /dev/null 2>&1 | log_to > /dev/null
     run_prep fw-ci --config "$VM_CFG" --yes --only firewall; rc=$?
     check_eq "the firewall run with the CI answers exits 0" "$rc" 0
     UFW_ADDED="$(as_root 'ufw show added' < /dev/null 2>&1)"
     printf 'ufw show added after the CI answers:\n%s\n' "$UFW_ADDED" >> "$OUT/$SC_ID.log"
-    ! grep -qF '8080/tcp' <<<"$UFW_ADDED"; check "with the CI answers again, B's extra port is gone" $?
+    ! grep -qE '(8080|9443)/tcp' <<<"$UFW_ADDED"; check "with the CI answers again, the extra ports of B and C are gone" $?
     finish
 }
 
