@@ -826,14 +826,15 @@ sc_firewall_rerun() {
     [[ -z $rule ]]; check "after B, ufw status has no IPv4 or IPv6 rule for 80, 443 or 51820" $? "$(paste -sd';' <<<"$rule")"
 
     # Issue #248: the operator's rate-limited SSH rule for IPv6 only ("limit from ::/0", which ufw show
-    # added prints like "limit 822/tcp"), and answers C without SSH sources, which ask for limit 822/tcp.
-    # The step adds it for IPv4 itself before it deletes the old SSH rules. The harness keeps its own rule
-    # for 198.51.100.2 (comment 'e2e harness', so not server-prep's), above the new rate-limited one: SSH
-    # stays open to it, and ufw's limit never counts its many connections, with or without the fix.
+    # added prints like "limit 822/tcp"), and answers C (B's without SSH sources), which ask for limit
+    # 822/tcp. The step adds it for IPv4 itself before it deletes the old SSH rules. The harness keeps its
+    # own rule for 198.51.100.2 (comment 'e2e harness', so not server-prep's), above the new rate-limited
+    # one: SSH stays open to it, and ufw's limit never counts its many connections, with or without the
+    # fix. C keeps B's extra port, so the run with the CI answers still has it to delete.
     if as_root "grep -qiE '^IPV6=\"?yes\"?[[:space:]]*$' /etc/default/ufw" < /dev/null; then
         c_ran=1
         as_root "sed -e 's|^ADMIN_IPS=.*|ADMIN_IPS=\"\"|' -e 's|^PANEL_ACCESS=.*|PANEL_ACCESS=\"\"|' \
-            -e 's|^PANEL_IP=.*|PANEL_IP=\"\"|' $VM_CFG > $c &&
+            -e 's|^PANEL_IP=.*|PANEL_IP=\"\"|' $b > $c &&
             ufw allow from 198.51.100.2 to any port 822 proto tcp comment 'e2e harness' &&
             ufw limit from ::/0 to any port 822 proto tcp" < /dev/null 2>&1 | log_to > /dev/null
         check "the answers C, the harness rule and the operator's IPv6-only limit rule are in place" "${PIPESTATUS[0]}"
@@ -852,6 +853,7 @@ sc_firewall_rerun() {
         grep -qxF '### tuple ### limit tcp 822 ::/0 any ::/0 in' <<<"${tuples#*-- user6.rules}"
         check "after C, user6.rules still has the operator's limit rule, without a comment" $?
         ! grep -qF 'in_tailscale0' <<<"$tuples"; check "after C, the tailscale0 SSH rule of the CI answers is gone" $?
+        grep -qF '### tuple ### allow tcp 8080 ' <<<"$tuples"; check "after C, B's extra port 8080/tcp is still there" $?
         # back: the harness rule gets server-prep's comment again. The operator's IPv6-only rule stays for the
         # run with the CI answers, whose delete of server-prep's IPv4 limit rule (by its words and comment, for
         # both IP versions) must leave it.

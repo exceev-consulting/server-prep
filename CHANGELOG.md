@@ -43,8 +43,8 @@ Highlights of each release. The full list of merged pull requests is in each
   for the other IP version, and leaves yours as it is, so the cleanup above keeps SSH open for IPv4 too. When your
   rule has another action than the answers', the step also warns and keeps the rules of earlier answers, as above.
   After its adds, it keeps the rules of earlier answers while a new rule is missing for the IP version of an old rule
-  on its port, such as an IPv6 `limit` rule on a kernel that cannot rate-limit IPv6
-  ([#248](https://github.com/exceev-consulting/server-prep/issues/248)).
+  on its port, such as an IPv6 `limit` rule on a kernel that cannot rate-limit IPv6. From the next run on, the plan
+  and `--dry-run` say so too ([#248](https://github.com/exceev-consulting/server-prep/issues/248)).
 - `--validate` refuses `0.0.0.0/0` and `::/0` in `ADMIN_IPS` and `PANEL_IP`: they are every address, so SSH would be
   open to everyone and fail2ban and CrowdSec would ban no one. To open SSH to everyone (rate-limited), leave
   `ADMIN_IPS` empty.

@@ -705,6 +705,7 @@ printf '# /etc/default/ufw\nIPV6=yes\nDEFAULT_INPUT_POLICY="DROP"\n' > "$UFW_DEF
 printf 'ENABLED=yes\nLOGLEVEL=low\n' > "$UFW_DIR/ufw.conf"
 v6_is yes 'with IPV6=yes'
 printf 'IPV6="YES"\n' > "$UFW_DEFAULTS"; v6_is yes 'with IPV6="YES"'
+printf 'IPV6=yes   \n' > "$UFW_DEFAULTS"; v6_is yes 'with spaces after the value (ufw strips the line)'
 printf '#IPV6=yes\nIPV6=no\n' > "$UFW_DEFAULTS"; v6_is no 'with IPV6=no'
 printf 'IPV6=yes # on\n' > "$UFW_DEFAULTS"; v6_is no 'with a comment after the value (ufw reads "yes # on")'
 printf 'IPV6=yes\n' > "$UFW_DEFAULTS"; printf 'IPV6=no\n' >> "$UFW_DIR/ufw.conf"; v6_is no 'with IPV6=no in ufw.conf, read last'
@@ -763,6 +764,16 @@ write_rules "$UFW_DIR/user.rules" "$L4"; write_rules "$UFW_DIR/user6.rules"
 held_is 'add 6' 'limit 822/tcp' 'limit 822/tcp' 'with the operator limit for IPv4 only (from 0.0.0.0/0)'
 write_rules "$UFW_DIR/user6.rules" "$L6"
 held_is same 'limit 822/tcp' 'limit 822/tcp' 'with the operator limit for both'
+# the operator's rule for one IP version, server-prep's own for the other (the step added it at an earlier run)
+write_rules "$UFW_DIR/user.rules" "$L4 comment=$(hex 'server-prep: ssh')"
+held_is 'same 6' 'limit 822/tcp' 'limit 822/tcp' "with server-prep's limit for IPv4 and the operator limit for IPv6"
+write_rules "$UFW_DIR/user.rules" "$L4"; write_rules "$UFW_DIR/user6.rules" "$L6 comment=$(hex 'server-prep: ssh')"
+held_is 'same 4' 'limit 822/tcp' 'limit 822/tcp' "with the operator limit for IPv4 and server-prep's limit for IPv6"
+# files that show server-prep's own rules alone with the key (the operator's rule is gone since ufw show
+# added ran): by the actions alone
+write_rules "$UFW_DIR/user.rules" "$L4 comment=$(hex 'server-prep: ssh')"
+held_is other 'limit 822/tcp' 'allow 822/tcp' "when the files show server-prep's own rules alone, with another action"
+write_rules "$UFW_DIR/user.rules" "$L4"; write_rules "$UFW_DIR/user6.rules" "$L6"
 # IPV6=no: ufw reads user.rules alone, so the IPv4 rule is the whole answer, whatever user6.rules holds
 write_rules "$UFW_DIR/user6.rules" 'deny tcp 822 ::/0 any ::/0 in'
 printf 'IPV6=no\n' > "$UFW_DEFAULTS"
@@ -789,12 +800,12 @@ got="$(ufw_held_rules <<<$'ufw deny 822/tcp\nufw limit 822/tcp' | tr '\t' '#')"
 got="$(ufw_held_rules <<<$'ufw limit 822/tcp\nufw deny 822/tcp' | tr '\t' '#')"
 [[ $got == 'limit 822/tcp#server-prep: ssh#deny 822/tcp#' ]] || fail "ufw_held_rules with two rules on one key, the deny last: '$got'"
 # rules of other keys before the operator's: each differs from the wanted rule's key in one field only
-# (port, protocol, route, interface, direction, destination, source, source port, app profile)
+# (port, protocol, route, interface, direction, destination, source, source port, app profile to or from)
 write_rules "$UFW_DIR/user.rules" 'allow tcp 80 0.0.0.0/0 any 0.0.0.0/0 in' 'allow udp 822 0.0.0.0/0 any 0.0.0.0/0 in' \
     'route:allow tcp 822 0.0.0.0/0 any 0.0.0.0/0 in' 'allow tcp 822 0.0.0.0/0 any 0.0.0.0/0 in_eth0' \
     'allow tcp 822 0.0.0.0/0 any 0.0.0.0/0 out' 'allow tcp 822 192.168.1.9 any 0.0.0.0/0 in' \
     'allow tcp 822 0.0.0.0/0 any 192.168.1.9 in' 'allow tcp 822 0.0.0.0/0 2222 0.0.0.0/0 in' \
-    'allow tcp 822 0.0.0.0/0 any 0.0.0.0/0 OpenSSH - in'
+    'allow tcp 822 0.0.0.0/0 any 0.0.0.0/0 OpenSSH - in' 'allow tcp 822 0.0.0.0/0 any 0.0.0.0/0 - OpenSSH in'
 write_rules "$UFW_DIR/user6.rules" "$L6"
 held_is 'add 4' 'limit 822/tcp' 'limit 822/tcp' 'with rules of other keys first'
 # a rule the step manages in the other IP version (an extra port of earlier answers): its add replaces it
@@ -806,9 +817,11 @@ write_rules "$UFW_DIR/user6.rules" 'allow_log tcp 822 ::/0 any ::/0 in'
 ufw_tuples_now
 [[ $(ufw_want_halves 'limit 822/tcp') == $'4 limit 1\n6 allow 0' ]] ||
     fail "ufw_want_halves with an old server-prep rule and a logged operator rule: '$(ufw_want_halves 'limit 822/tcp')'"
-# the other shapes the firewall step adds: tailscale0, route, a source address
-write_rules "$UFW_DIR/user.rules" 'route:allow tcp 80 0.0.0.0/0 any 0.0.0.0/0 in' 'allow tcp 822 0.0.0.0/0 any 192.168.1.50 in'
-write_rules "$UFW_DIR/user6.rules" 'allow tcp 822 ::/0 any ::/0 in_tailscale0'
+# the other shapes the firewall step adds: tailscale0, route, a source address. Rules of other keys
+# beside them: in on tailscale0 and out on docker0, a route rule out on docker0.
+write_rules "$UFW_DIR/user.rules" 'route:allow tcp 80 0.0.0.0/0 any 0.0.0.0/0 in' 'allow tcp 822 0.0.0.0/0 any 192.168.1.50 in' \
+    'allow tcp 822 0.0.0.0/0 any 0.0.0.0/0 in_tailscale0!out_docker0'
+write_rules "$UFW_DIR/user6.rules" 'allow tcp 822 ::/0 any ::/0 in_tailscale0' 'route:allow tcp 80 ::/0 any ::/0 out_docker0'
 held_is 'add 4' 'allow in on tailscale0 to any port 822 proto tcp' 'allow in on tailscale0 to any port 822 proto tcp' 'on tailscale0 for IPv6 only'
 [[ $(ufw_half_spec 'allow in on tailscale0 to any port 822 proto tcp' 4) == 'allow in on tailscale0 from 0.0.0.0/0 to any port 822 proto tcp' ]] ||
     fail "ufw_half_spec on tailscale0: got '$(ufw_half_spec 'allow in on tailscale0 to any port 822 proto tcp' 4)'"
@@ -818,6 +831,17 @@ held_is 'add 6' 'route allow 80/tcp' 'route allow 80/tcp' 'with a route rule for
 [[ $(ufw_want_halves 'allow from 192.168.1.50 to any port 822 proto tcp') == '4 allow 0' ]] ||
     fail "ufw_want_halves with a source address: '$(ufw_want_halves 'allow from 192.168.1.50 to any port 822 proto tcp')'"
 ufw_half_spec 'allow from 192.168.1.50 to any port 822 proto tcp' 6 >/dev/null && fail 'ufw_half_spec took a rule with a source address'
+# an operator's rule with a log option, named for one IP version: ufw writes the option after the action,
+# or after "in on IFACE" (get_command in its parser.py)
+for c in 'allow in on tailscale0 log to any port 822 proto tcp|6|allow in on tailscale0 log from ::/0 to any port 822 proto tcp' \
+    'limit log-all 822/tcp|4|limit log-all from 0.0.0.0/0 to any port 822 proto tcp' \
+    'route deny log 80/tcp|6|route deny log from ::/0 to any port 80 proto tcp'; do
+    IFS='|' read -r spec v want <<<"$c"
+    [[ $(ufw_half_spec "$spec" "$v") == "$want" ]] || fail "ufw_half_spec '$spec' $v: got '$(ufw_half_spec "$spec" "$v")', want '$want'"
+done
+ufw_spec_fields 'deny log from 192.168.1.50 to any port 822 proto tcp' &&
+    [[ $UFW_F_ACTION == deny && $UFW_F_LOG == log && $UFW_F_SRC == 192.168.1.50 && $UFW_F_PORT == 822 && $UFW_F_PROTO == tcp ]] ||
+    fail "ufw_spec_fields with a log option and a source address: action $UFW_F_ACTION, log $UFW_F_LOG, source $UFW_F_SRC"
 ufw_want_halves 'allow */tcp' >/dev/null && fail 'ufw_want_halves took a rule of another shape'
 printf 'IPV6=no\n' > "$UFW_DEFAULTS"; ufw_tuples_now
 ufw_want_halves 'allow from 2001:db8::/32 to any port 822 proto tcp' >/dev/null && fail 'ufw_want_halves took an IPv6 rule with IPV6=no'
@@ -849,6 +873,7 @@ near no 'limit 822/tcp' 6 'allow 822/udp'
 near no 'limit 822/tcp' 6 'allow 80/tcp'
 near yes 'allow 6000:6007/tcp' '4 6' 'allow 6007/tcp'
 near yes 'limit 822/tcp' 6 'allow 80,822/tcp'   # a shape ufw_spec_fields cannot read
+near no 'limit 822/tcp' 6 'allow log 80/tcp'
 ufw_stale_near 'limit 822/tcp' 6 <<<'' && fail 'ufw_stale_near: true with no rule of earlier answers'
 pass 'ufw_stale_near: a rule of earlier answers on a port of the wanted rule, with its protocol, in a missing IP version (or of a shape it cannot read)'
 
@@ -859,9 +884,9 @@ pass 'ufw_stale_near: a rule of earlier answers on a port of the wanted rule, wi
 # An add replaces the rule with the same key in each of its IP versions; a delete needs the same words and
 # comment, as ufw does (a rule without a comment stays when the delete names one). FAKE_SKIP="6:limit"
 # leaves out the IPv6 half of a limit rule and exits 0, as ufw does on a kernel that cannot rate-limit
-# IPv6 ("Skipping unsupported IPv6 'limit' rule"); "4:limit" the IPv4 half. FAKE_UP=0: UFW is off until
-# "ufw --force enable".
-FAKE4=(); FAKE6=(); FAKE_V6=1; FAKE_SKIP=""; FAKE_UP=1
+# IPv6 ("Skipping unsupported IPv6 'limit' rule"); "4:limit" the IPv4 half. An add whose words hold
+# FAKE_FAIL fails in every IP version. FAKE_UP=0: UFW is off until "ufw --force enable".
+FAKE4=(); FAKE6=(); FAKE_V6=1; FAKE_SKIP=""; FAKE_FAIL=""; FAKE_UP=1
 fake_v6() {   # fake_v6 yes|no: IPV6 in the defaults file
     printf 'IPV6=%s\n' "$1" > "$UFW_DEFAULTS"
     FAKE_V6=0; [[ $1 == yes ]] && FAKE_V6=1
@@ -958,6 +983,7 @@ ufw() {
     fi
     fake_norm "$@" || return 1
     [[ $FAKE_SPEC == *BAD* ]] && { echo 'ERROR: Bad port'; return 1; }
+    [[ -n $FAKE_FAIL && $FAKE_SPEC == *"$FAKE_FAIL"* ]] && { echo 'ERROR: Could not update running firewall'; return 1; }
     line="$(fake_line)"
     for v in $FAKE_VERS; do
         [[ " $FAKE_SKIP " == *" $v:$(ufw_rule_action "$FAKE_SPEC") "* ]] && { echo "Skipping unsupported IPv$v rule"; continue; }
@@ -997,6 +1023,9 @@ grep -qxF "### tuple ### limit tcp 822 0.0.0.0/0 any 0.0.0.0/0 in comment=$(hex 
 fw 're-run with the operator limit for IPv6 only' 0
 [[ $STEP_CHANGED -eq 0 && $(rules46) == "$want" ]] || fail "step_firewall: the re-run changed the rules:"$'\n'"$(rules46)"
 for c in "${CALLS[@]}"; do [[ $c != limit* ]] || fail "step_firewall: the re-run added a rule: $c"; done
+# the operator's rule still covers IPv6 alone: the note names it so, not as "limit 822/tcp"
+[[ $STEP_NOTES == *'a UFW rule without the server-prep tag left as it is, for IPv6 only: limit from ::/0 to any port 822 proto tcp. IPv4 has the firewall step'"'"'s own rule'* ]] ||
+    fail "step_firewall: the re-run with the operator limit for IPv6 only notes '$STEP_NOTES'"
 # answers with a source again: server-prep's IPv4 limit rule goes, the operator's IPv6 one stays
 ADMIN_IPS=192.168.1.50
 fw 'back to an SSH source' 0
@@ -1021,8 +1050,15 @@ FAKE4=("$ADMIN_RULE"); FAKE6=('allow in on tailscale0 to any port 822 proto tcp'
 fw 'with the operator tailscale0 rule for IPv6 only' 0
 [[ $(rules46) == $'4 allow in on tailscale0 to any port 822 proto tcp comment \'server-prep: ssh tailscale\'\n6 allow in on tailscale0 to any port 822 proto tcp' ]] ||
     fail "step_firewall with the operator tailscale0 rule for IPv6 only: the rules are:"$'\n'"$(rules46)"
+# a logged one: the note names it with its log option where ufw writes it, for IPv6
+FAKE4=(); FAKE6=('allow in on tailscale0 log to any port 822 proto tcp'); fake_files
+fw 'with the operator logged tailscale0 rule for IPv6 only' 0
+[[ $(rules46) == $'4 allow in on tailscale0 to any port 822 proto tcp comment \'server-prep: ssh tailscale\'\n6 allow in on tailscale0 log to any port 822 proto tcp' ]] ||
+    fail "step_firewall with the operator logged tailscale0 rule for IPv6 only: the rules are:"$'\n'"$(rules46)"
+[[ $STEP_NOTES == *'left as it is, but it covers IPv6 only: allow in on tailscale0 log from ::/0 to any port 822 proto tcp. For IPv4, the firewall step adds the rule the answers ask for: allow in on tailscale0 from 0.0.0.0/0 to any port 822 proto tcp'* ]] ||
+    fail "step_firewall with the operator logged tailscale0 rule for IPv6 only: notes '$STEP_NOTES'"
 PANEL_ACCESS=''
-pass "step_firewall: the operator's rule for IPv4 only gets the wanted rule for IPv6, unless IPV6=no; tailscale0 too"
+pass "step_firewall: the operator's rule for IPv4 only gets the wanted rule for IPv6, unless IPV6=no; tailscale0 too, logged or not"
 
 # The half the step adds is not there afterwards (ufw skips a limit rule the kernel cannot apply and
 # exits 0): the old IPv4 SSH rule may be the only IPv4 opening left, so nothing is deleted, and the step
@@ -1047,6 +1083,23 @@ for r in "allow from 2001:db8::7 to any port 822 proto tcp comment 'server-prep:
         fail "step_firewall when ufw skips the IPv6 limit rule, with $r: the rules are:"$'\n'"$(rules46)"
     [[ $STEP_NOTES == *'no new rule for 822/tcp (IPv6)'* && ${MANUAL_TODO[*]} == *"Skipping unsupported IPv6 'limit' rule"*'give SSH sources in ADMIN_IPS'* ]] ||
         fail "step_firewall when ufw skips the IPv6 limit rule, with $r: notes '$STEP_NOTES', todo '${MANUAL_TODO[*]}'"
+    # From then on the files show server-prep's limit rule for IPv4 alone, which ufw skips again for
+    # IPv6: the plan and the dry run say the cleanup is held back, as every real run does
+    after="$(rules46)"
+    out="$(ufw_plan_cleanup 2>&1)"
+    [[ $out == *"Firewall cleanup .. none, the rules of earlier answers stay: no rule for 822/tcp (IPv6), which ufw skipped at an earlier run"* &&
+        $out != *'deletes the UFW rules'* ]] ||
+        fail "ufw_plan_cleanup once ufw skipped the IPv6 limit rule, with $r: the plan is:"$'\n'"$out"
+    DRY_RUN=1
+    fw "dry run once ufw skipped the IPv6 limit rule, with: $r" 1
+    ! grep -qE '\[dry-run\] ufw --force (route )?delete' "$tmp/out" ||
+        fail "step_firewall: the dry run would delete although ufw skips the IPv6 limit rule, with $r:"$'\n'"$(cat "$tmp/out")"
+    [[ $STEP_NOTES == *'UFW rules of earlier answers kept: no new rule for 822/tcp (IPv6)'* && $STEP_NOTES != *'would delete'* &&
+        ${MANUAL_TODO[*]} == *"Skipping unsupported IPv6 'limit' rule"*'give SSH sources in ADMIN_IPS'* ]] ||
+        fail "step_firewall: the dry run once ufw skipped the IPv6 limit rule, with $r: notes '$STEP_NOTES', todo '${MANUAL_TODO[*]}'"
+    DRY_RUN=0
+    fw "re-run once ufw skipped the IPv6 limit rule, with: $r" 1
+    [[ $(rules46) == "$after" ]] || fail "step_firewall: the re-run once ufw skipped the IPv6 limit rule, with $r: the rules are:"$'\n'"$(rules46)"
 done
 # Rules of earlier answers that IPv6 does not need for SSH still go: an old SSH rule for IPv4 (IPv4 has
 # the new limit rule), and 80/443 after EXPOSE_WEB=no (another port)
@@ -1057,11 +1110,55 @@ fw 'when ufw skips the IPv6 limit rule, with an old SSH rule for IPv4' 0
 EXPOSE_WEB=yes
 fw 'when ufw skips the IPv6 limit rule, with EXPOSE_WEB=yes' 0
 EXPOSE_WEB=no
+# the plan and the dry run, which read in the files that IPv6 has no limit rule, list these deletes too
+out="$(ufw_plan_cleanup 2>&1)"
+[[ $out == *'deletes the UFW rules server-prep added for earlier answers:'* && $out == *'allow 80/tcp  # server-prep: http'* ]] ||
+    fail "ufw_plan_cleanup when ufw skips the IPv6 limit rule, after EXPOSE_WEB=no: the plan is:"$'\n'"$out"
+DRY_RUN=1
+fw 'dry run when ufw skips the IPv6 limit rule, after EXPOSE_WEB=no' 0
+[[ $STEP_NOTES == *'would delete 6 UFW rule(s) of earlier answers'* ]] ||
+    fail "step_firewall: the dry run when ufw skips the IPv6 limit rule, after EXPOSE_WEB=no, notes '$STEP_NOTES'"
+DRY_RUN=0
 fw 'when ufw skips the IPv6 limit rule, after EXPOSE_WEB=no' 0
 [[ $(rules46) == "4 limit 822/tcp comment 'server-prep: ssh'" && $STEP_NOTES == *'deleted 6 UFW rule(s) of earlier answers'* ]] ||
     fail "step_firewall when ufw skips the IPv6 limit rule, after EXPOSE_WEB=no: the rules are:"$'\n'"$(rules46)"$'\n'"notes: $STEP_NOTES"
 FAKE_SKIP=''
-pass 'step_firewall: a wanted rule missing for one IP version after the adds keeps the rules of earlier answers on its port in that IP version, and only those'
+# server-prep's own allow rule missing for IPv6 (deleted by its number): ufw adds it again, so the plan
+# lists the delete of the old IPv6 SSH rule, and the run deletes it
+FAKE4=("allow in on tailscale0 to any port 822 proto tcp comment 'server-prep: ssh tailscale'")
+FAKE6=("allow from 2001:db8::7 to any port 822 proto tcp comment 'server-prep: ssh admin'"); fake_files
+ADMIN_IPS=''; PANEL_ACCESS=tailscale
+out="$(ufw_plan_cleanup 2>&1)"
+[[ $out == *'allow from 2001:db8::7 to any port 822 proto tcp  # server-prep: ssh admin'* ]] ||
+    fail "ufw_plan_cleanup with server-prep's tailscale0 rule missing for IPv6: the plan is:"$'\n'"$out"
+fw "with server-prep's tailscale0 rule missing for IPv6" 0
+[[ $(rules46) == $'4 allow in on tailscale0 to any port 822 proto tcp comment \'server-prep: ssh tailscale\'\n6 allow in on tailscale0 to any port 822 proto tcp comment \'server-prep: ssh tailscale\'' ]] ||
+    fail "step_firewall with server-prep's tailscale0 rule missing for IPv6: the rules are:"$'\n'"$(rules46)"
+PANEL_ACCESS=''
+pass 'step_firewall: a wanted rule missing for one IP version after the adds keeps the rules of earlier answers on its port in that IP version, and only those; the plan and the dry run once the files show it'
+
+# A well-formed wanted rule whose add fails in every IP version, with the rule files readable: the plan
+# and the dry run cannot know it and list the delete, the run deletes nothing and fails
+FAKE4=("$ADMIN_RULE" "allow 8443/tcp comment 'server-prep: extra'"); FAKE6=("allow 8443/tcp comment 'server-prep: extra'"); fake_files
+ADMIN_IPS=192.168.1.50; EXTRA_PORTS=9100/tcp; FAKE_FAIL=9100
+out="$(ufw_plan_cleanup 2>&1)"
+[[ $out == *'allow 8443/tcp  # server-prep: extra'* ]] || fail "ufw_plan_cleanup before an add that fails: the plan is:"$'\n'"$out"
+DRY_RUN=1
+fw 'dry run before an add that fails' 0
+[[ $STEP_NOTES == *'would delete 1 UFW rule(s) of earlier answers: allow 8443/tcp'* ]] ||
+    fail "step_firewall: the dry run before an add that fails notes '$STEP_NOTES'"
+DRY_RUN=0
+before="$(rules46)"
+fw 'when the add of 9100/tcp fails' 1
+[[ $(rules46) == "$before" ]] || fail "step_firewall when the add of 9100/tcp fails: the rules are:"$'\n'"$(rules46)"
+[[ $STEP_NOTES == *'UFW rules of earlier answers kept: no new rule for 9100/tcp, route 9100/tcp'* && $STEP_NOTES != *'deleted '* ]] ||
+    fail "step_firewall when the add of 9100/tcp fails: notes '$STEP_NOTES'"
+FAKE_FAIL=''
+fw 'once the add of 9100/tcp works' 0
+[[ $(rules46) != *8443* && $(rules46) == *"4 allow 9100/tcp comment 'server-prep: extra'"* ]] ||
+    fail "step_firewall once the add of 9100/tcp works: the rules are:"$'\n'"$(rules46)"
+ADMIN_IPS=''; EXTRA_PORTS=''
+pass 'step_firewall: a wanted rule the files show in no IP version after the adds keeps every rule of earlier answers'
 
 # The operator's deny for IPv4 and limit for IPv6 on the wanted key: ufw show added lists the deny first.
 # The answer is not applied for IPv4: nothing is deleted, with the warning and to-do of the deny.
