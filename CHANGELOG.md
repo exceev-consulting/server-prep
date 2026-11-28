@@ -50,11 +50,16 @@ Highlights of each release. The full list of merged pull requests is in each
   rules at the end, so a `deny` or `reject` rule of yours on the SSH port, such as
   `deny from 192.168.1.0/24 to any port 822`, could refuse a new admin address in that network once a re-run deleted
   the old SSH rule that came first. Now, when such a rule comes before the SSH rule the answers ask for and covers its
-  address (IPv4 or IPv6, a network that holds it, or any address; the SSH port alone, a range or every port; on every
-  interface or one), the run warns and names your rule with its number in `sudo ufw status numbered`. The plan,
-  `--dry-run` and the run then keep the rules of earlier answers and fail, as for a rule of yours with another action.
-  The to-do gives the commands that put the SSH rule above yours (`sudo ufw delete ...`, then `sudo ufw insert ...`).
-  server-prep never moves or changes your rule ([#247](https://github.com/exceev-consulting/server-prep/issues/247)).
+  address (IPv4 or IPv6, a network that holds it, or any address, and for the tailnet rule the whole tailnet range; the
+  SSH port alone, a range or every port; to any address or to one of the server's; on every interface or one, but not
+  loopback or a Docker bridge), and no `allow` rule of yours lets that address in first, the run warns and names your
+  rule with its number in `sudo ufw status numbered`. Its to-do, one per rule of yours, gives the commands that put the
+  SSH rules above it (`sudo ufw delete ...`, then `sudo ufw insert ...`). While there are rules of earlier answers, the
+  plan, `--dry-run` and the run keep them, and the run fails, as for a rule of yours with another action; with none,
+  the run only warns. The run also keeps an old SSH rule that comes before such a rule of yours and lets in an address
+  the new answers let in, such as `allow from 192.168.1.50` before your `deny from 192.168.1.0/24` once SSH is open to
+  everyone: deleting it would refuse that address. Its to-do gives the commands that keep the address in or refuse it.
+  server-prep never moves or changes your rules ([#247](https://github.com/exceev-consulting/server-prep/issues/247)).
 - `--validate` refuses `0.0.0.0/0` and `::/0` in `ADMIN_IPS` and `PANEL_IP`: they are every address, so SSH would be
   open to everyone and fail2ban and CrowdSec would ban no one. To open SSH to everyone (rate-limited), leave
   `ADMIN_IPS` empty.
