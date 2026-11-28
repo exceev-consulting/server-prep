@@ -4,7 +4,10 @@
 # ssh.root_login) and the SSH step use to find a line sshd reads before 00-server-prep.conf and keeps
 # instead of server-prep's value, such as the 00-dokploy.conf that Dokploy's server Security dialog
 # writes. Both scripts have their own copy: they must match. Then the cases run on sample files in a
-# temporary folder, and the SSH step's report (ssh_report_overrides) on one of them. No root needed,
+# temporary folder: Include lines in the main file (issue #238) and in the files it includes, and a
+# sshd_config.d that only root can list (issue #250). When sshd is installed, sshd -T reads the layouts
+# of nested Include lines too and must keep the values the function says. Then the audit's
+# ssh.dropin_override and the SSH step's report (ssh_report_overrides) on some of them. No root needed,
 # nothing on the host changes.
 set -u
 
@@ -16,7 +19,8 @@ pass() { printf 'ok: %s\n' "$*"; }
 if ! tmp="$(mktemp -d)" || [[ -z $tmp || ! -d $tmp ]]; then
     fail 'mktemp -d failed, no temporary directory for the sshd drop-in tests'
 fi
-trap 'rm -rf "$tmp"' EXIT
+# chmod first: a case makes a folder that cannot be listed, which rm could not empty
+trap 'chmod -R u+rwx "$tmp" 2> /dev/null; rm -rf "$tmp"' EXIT
 
 # server-audit.sh runs its checks on load, so it cannot be sourced: take the two functions only.
 fns() { sed -n '/^sshd_dropin_overrides() {/,/^}/p; /^sshd_override_text() {/,/^}/p' "$1"; }
@@ -82,6 +86,13 @@ expect() {   # expect LABEL WANT [OWN-FILE]: the phrase of sshd_override_text ("
     [[ $got == "$2" ]] || fail "$1: got '$got', want '$2'"
     pass "$1"
 }
+ends() {   # ends LABEL WANT: like expect, but the walk must end within 20 seconds (a loop must not hang it)
+    local got
+    got="$(timeout 20 bash -c "$audit_fns"$'\n''sshd_dropin_overrides "$1" | sshd_override_text' _ "$ssh/sshd_config.d")" ||
+        fail "$1: the walk did not end (status $?)"
+    [[ $got == "$2" ]] || fail "$1: got '$got', want '$2'"
+    pass "$1"
+}
 # What sshd does with the values: it keeps the first value of most keywords, and adds up Port and AllowUsers
 KEEP=': sshd keeps these values, not those of 00-server-prep.conf'
 ADDS=': sshd uses these values as well as those of 00-server-prep.conf'
@@ -143,7 +154,7 @@ setup; put sshd_config.d/00-a.conf 'Match User deploy
     PasswordAuthentication yes
 Match all
 PermitRootLogin yes'
-expect "sshd reads the lines after 'Match all' as global" "00-a.conf is read first and sets PermitRootLogin yes$KEEP"
+expect "the lines after 'Match all' count: sshd applies them to every connection" "00-a.conf is read first and sets PermitRootLogin yes$KEEP"
 
 setup; put sshd_config.d/00-a.conf 'Port 822
 Port 2222
@@ -312,12 +323,13 @@ setup; put sshd_config "Match all
 Include extra.conf
 PermitRootLogin yes
 $GLOB"; put extra.conf 'PasswordAuthentication yes'
-expect "an Include and a line after 'Match all' are global" \
+expect "an Include and a line after 'Match all' count" \
     "$ssh/extra.conf is read first and sets PasswordAuthentication yes; sshd_config sets PermitRootLogin yes before its Include line$KEEP"
 
 setup; put sshd_config.d/00-a.conf 'Include /etc/ssh/sshd_config.d/00-a.conf
 MaxAuthTries 6'
-expect 'an Include inside a drop-in is not followed, and does not loop' "00-a.conf is read first and sets MaxAuthTries 6$KEEP"
+ends 'a drop-in that includes itself counts once (sshd refuses such a loop), then the glob goes on' \
+    "00-a.conf is read first and sets MaxAuthTries 6$KEEP"
 
 # No 00-server-prep.conf yet: the SSH step passes the text it is about to write (OWN)
 setup; rm "$ssh/sshd_config.d/00-server-prep.conf"; put sshd_config "MaxAuthTries 6
@@ -335,6 +347,146 @@ expect "no 00-server-prep.conf yet and the issue's layout: the glob reaches it a
 put sshd_config "$CLOUD
 PermitRootLogin yes"
 expect 'no 00-server-prep.conf yet and no pattern that matches it' "$NOINC" "$tmp/own.conf"
+
+# --- Include lines inside included files (issue #250): sshd reads them where they stand too ---------
+# sshd itself, when it is installed: sshd -T runs without root with a host key of its own (-h). On a
+# layout with absolute patterns only (sshd looks for a relative one in the real /etc/ssh), it must keep
+# the value the function says for each setting that server-prep checks, else the one of OWN.
+SSHD=""
+if [[ -x /usr/sbin/sshd ]] && command -v ssh-keygen > /dev/null &&
+    ssh-keygen -q -t ed25519 -N '' -f "$tmp/host_key" > /dev/null 2>&1 &&
+    setup && /usr/sbin/sshd -T -f "$ssh/sshd_config" -h "$tmp/host_key" > /dev/null 2>&1; then
+    SSHD=/usr/sbin/sshd
+fi
+sshd_agrees() {   # sshd_agrees LABEL: sshd -T keeps the values that the function says
+    local over sv k want got
+    if [[ -z $SSHD ]]; then printf 'skip: sshd -T on %s (no sshd that runs without root here)\n' "$1"; return; fi
+    over="$(sshd_dropin_overrides "$ssh/sshd_config.d")"
+    sv="$("$SSHD" -T -f "$ssh/sshd_config" -h "$tmp/host_key" 2>&1)" || fail "$1: sshd -T rejects the layout: $sv"
+    for k in permitrootlogin passwordauthentication kbdinteractiveauthentication authenticationmethods maxauthtries port; do
+        if [[ $k == port ]]; then   # Port adds up
+            want="$({ awk '$1 == "Port" { print $2 }' <<<"$OWN"; awk -F'\t' 'tolower($2) == "port" { print $3 }' <<<"$over"; } | sort -un | paste -sd' ')"
+            got="$(awk '$1 == "port" { print $2 }' <<<"$sv" | sort -un | paste -sd' ')"
+        else
+            want="$(awk -F'\t' -v k="$k" 'tolower($2) == k { print tolower($3); exit }' <<<"$over")"
+            [[ -n $want ]] || want="$(awk -v k="$k" 'tolower($1) == k { print tolower($2); exit }' <<<"$OWN")"
+            got="$(awk -v k="$k" '$1 == k { print $2; exit }' <<<"$sv")"
+        fi
+        # an older sshd may not print a keyword; without-password is the old name of prohibit-password
+        [[ -z $got || ${got/without-password/prohibit-password} == "$want" ]] || fail "$1: sshd -T keeps $k $got, the function says $want"
+    done
+    pass "$1: sshd -T keeps the same values"
+}
+
+setup; mkdir "$ssh/extra"; put sshd_config.d/00-a.conf 'Include /etc/ssh/extra/*.conf'; put extra/root.conf 'PermitRootLogin yes'
+expect 'an Include inside a drop-in: sshd reads its files there, before 00-server-prep.conf' \
+    "$ssh/extra/root.conf is read first and sets PermitRootLogin yes$KEEP"
+raw 'its line names the file that the Include reads' "extra/root.conf${T}PermitRootLogin${T}yes"
+sshd_agrees 'an Include inside a drop-in'
+
+setup; put sshd_config.d/00-a.conf 'Include /etc/ssh/sshd_config.d/50-cloud-init.conf'; put sshd_config.d/50-cloud-init.conf 'PasswordAuthentication yes
+Port 2222'
+expect 'a drop-in that sorts after 00-server-prep.conf counts when an earlier drop-in includes it, and only once' \
+    '50-cloud-init.conf is read first and sets PasswordAuthentication yes and adds Port 2222: sshd keeps the values set instead of those of 00-server-prep.conf, and uses the values added along with them'
+sshd_agrees 'a drop-in that an earlier drop-in includes'
+
+setup; mkdir "$ssh/extra"; put sshd_config.d/00-a.conf 'Include /etc/ssh/extra/x.conf
+PermitRootLogin yes'; put extra/x.conf 'MaxAuthTries 6
+Match User deploy
+    PasswordAuthentication yes'
+raw 'the lines of the included file come first, and its Match block ends with it' \
+    "extra/x.conf${T}MaxAuthTries${T}6
+sshd_config.d/00-a.conf${T}PermitRootLogin${T}yes"
+sshd_agrees 'a Match block in a nested file'
+
+setup; put sshd_config.d/00-a.conf 'MaxAuthTries 6
+Include /etc/ssh/sshd_config.d/00-server-prep.conf
+PermitRootLogin yes'
+expect 'an Include of 00-server-prep.conf by name inside a drop-in: what follows it is read after it' \
+    "00-a.conf is read first and sets MaxAuthTries 6$KEEP"
+sshd_agrees 'an Include of 00-server-prep.conf inside a drop-in'
+mkdir "$ssh/extra"; put sshd_config.d/00-a.conf 'Include /etc/ssh/extra/x.conf
+PermitRootLogin yes'; put extra/x.conf 'MaxAuthTries 6
+Include /etc/ssh/sshd_config.d/00-server-prep.conf'
+expect 'two levels down, the walk ends there too' "$ssh/extra/x.conf is read first and sets MaxAuthTries 6$KEEP"
+sshd_agrees 'an Include of 00-server-prep.conf two levels down'
+rm "$ssh/sshd_config.d/00-server-prep.conf"
+expect 'no 00-server-prep.conf yet: an Include of it by name in a nested file reaches it there' \
+    "$ssh/extra/x.conf is read first and sets MaxAuthTries 6$KEEP" "$tmp/own.conf"
+
+setup; mkdir "$ssh/extra"; put sshd_config.d/00-a.conf 'Match User git
+    Include /etc/ssh/extra/git.conf
+Match all
+Include /etc/ssh/extra/all.conf'; put extra/git.conf 'PasswordAuthentication yes'; put extra/all.conf 'MaxAuthTries 6'
+expect "inside a drop-in, an Include in a Match block is conditional, and one after 'Match all' counts" \
+    "$ssh/extra/all.conf is read first and sets MaxAuthTries 6$KEEP"
+sshd_agrees 'Include lines in and after a Match block of a drop-in'
+setup; mkdir "$ssh/extra"; put sshd_config "Match User git
+    Include /etc/ssh/extra/r.conf
+Match all
+$GLOB"; put sshd_config.d/00-a.conf 'Include /etc/ssh/extra/r.conf'; put extra/r.conf 'PermitRootLogin yes'
+expect 'a file read in a Match block of the main file, then by an Include in a drop-in: the second read is global and counts' \
+    "$ssh/extra/r.conf is read first and sets PermitRootLogin yes$KEEP"
+sshd_agrees 'a file read in a Match block, then by a nested Include'
+
+# sshd refuses an Include loop and a 17th Include level below the main file ("Too many recursive
+# configuration includes"): the walk reads each file once and stops at sshd's 16 levels, so it ends.
+setup; mkdir "$ssh/extra"; put sshd_config.d/00-a.conf 'Include /etc/ssh/extra/b.conf'; put extra/b.conf 'Include /etc/ssh/sshd_config.d/00-a.conf
+PermitRootLogin yes'
+ends 'a loop of two files: each one counts once and the walk ends' "$ssh/extra/b.conf is read first and sets PermitRootLogin yes$KEEP"
+put extra/b.conf 'Include /etc/ssh/extra/b.conf
+PermitRootLogin yes'
+ends 'a nested file that includes itself counts once' "$ssh/extra/b.conf is read first and sets PermitRootLogin yes$KEEP"
+setup; mkdir "$ssh/extra"; put sshd_config.d/00-a.conf 'Include /etc/ssh/extra/2.conf'   # 00-a.conf is level 1
+for ((i = 2; i < 16; i++)); do put "extra/$i.conf" "Include /etc/ssh/extra/$((i + 1)).conf"; done
+put extra/16.conf 'MaxAuthTries 6'
+expect 'a file 16 Include levels below the main file is read, as sshd reads it' "$ssh/extra/16.conf is read first and sets MaxAuthTries 6$KEEP"
+sshd_agrees '16 Include levels'
+put extra/16.conf 'MaxAuthTries 6
+Include /etc/ssh/extra/17.conf'; put extra/17.conf 'PermitRootLogin yes'
+ends 'a 17th level is not read, and the walk goes on to 00-server-prep.conf' "$ssh/extra/16.conf is read first and sets MaxAuthTries 6$KEEP"
+
+setup; mkdir "$ssh/extra" "$ssh/sshd_config.d/extra"; put sshd_config.d/00-a.conf 'Include extra/r.conf'
+put extra/r.conf 'PermitRootLogin yes'; put sshd_config.d/extra/r.conf 'MaxAuthTries 6'
+expect "a relative pattern inside a drop-in is in /etc/ssh, as in the main file, not in the drop-in's folder" \
+    "$ssh/extra/r.conf is read first and sets PermitRootLogin yes$KEEP"
+
+# --- the audit's ssh.dropin_override and ssh.root_login's ROOT_BY: their lines of server-audit.sh ----
+audit_ssh="$(sed -n '/^    SSH_OVR=""$/,/^    ROOT_BY_MSG=/p; /^    # sshd keeps the first value it reads: a file read before/,/^    fi$/p' "$SCRIPT_DIR/server-audit.sh")"
+[[ $audit_ssh == *'SSH_OVR=""'*ROOT_BY_MSG=*ssh.dropin_override*'    fi' ]] || fail 'the lines of ssh.dropin_override not found in server-audit.sh'
+result() { printf '%s %s|%s\n' "$1" "$2" "$4"; }   # result ID STATUS TITLE MESSAGE [FIX], as in the audit
+need_root_note() { [[ $IS_ROOT -eq 1 ]] || echo " (run as root for an exact result)"; }
+audit_says() {   # audit_says LABEL WANT-RESULT WANT-ROOT_BY: those lines run on the sample folder
+    local IS_ROOT=0 SSH_OVR ROOT_BY ROOT_BY_MSG ovr_files got etc=/etc/ssh
+    [[ $(id -u) -ne 0 ]] || IS_ROOT=1
+    got="$(eval "${audit_ssh//\/etc\/ssh\//"$ssh"/}"; printf 'ROOT_BY=%s\n' "$ROOT_BY")"
+    got="${got//"$ssh"/$etc}"
+    [[ $got == "$2"$'\n'"ROOT_BY=$3" ]] || fail "$1: got '$got', want '$2', ROOT_BY=$3"
+    pass "$1"
+}
+setup; mkdir "$ssh/extra"; put sshd_config.d/00-a.conf 'Include /etc/ssh/extra/*.conf'; put extra/root.conf 'PermitRootLogin yes'
+audit_says 'the audit warns about a nested Include, and ssh.root_login names its file by its path' \
+    "ssh.dropin_override WARN|/etc/ssh/extra/root.conf is read first and sets PermitRootLogin yes$KEEP" /etc/ssh/extra/root.conf
+
+# --- a sshd_config.d that only root can list (mode 0711; 0311 on a folder this test owns) -----------
+if [[ $(id -u) -eq 0 ]]; then
+    printf 'skip: a sshd_config.d that only root can list (root can list any folder)\n'
+else
+    setup; put sshd_config.d/00-dokploy.conf "$DOKPLOY"; put sshd_config "PermitRootLogin yes
+$GLOB"; chmod 0311 "$ssh/sshd_config.d"
+    [[ ! -r $ssh/sshd_config.d ]] || fail 'a folder of mode 0311 can still be listed here'
+    expect "a sshd_config.d that cannot be listed: the glob still reaches 00-server-prep.conf, so no 'no Include line'" \
+        "sshd_config sets PermitRootLogin yes before its Include line$KEEP"
+    audit_says 'the audit says it cannot list the drop-ins (INFO), and ssh.root_login names no file' \
+        'ssh.dropin_override INFO|Cannot list the files in /etc/ssh/sshd_config.d, so a drop-in read before 00-server-prep.conf cannot be seen (run as root for an exact result)' ''
+    # mode 0700 seen by another user (0200 here): 00-server-prep.conf cannot be seen either, so whether
+    # the SSH step ran cannot be told, and the audit must not say it has not run
+    chmod 0200 "$ssh/sshd_config.d"
+    [[ ! -e $ssh/sshd_config.d/00-server-prep.conf ]] || fail 'a file in a folder of mode 0200 can still be seen here'
+    audit_says 'a sshd_config.d that cannot even be opened: the same INFO, not "has not run here"' \
+        'ssh.dropin_override INFO|Cannot list the files in /etc/ssh/sshd_config.d, so a drop-in read before 00-server-prep.conf cannot be seen (run as root for an exact result)' ''
+    chmod 0755 "$ssh/sshd_config.d"
+fi
 
 # --- the SSH step's report: a warning, a note and a to-do that name the file ------------------------
 # Load the real functions without starting a run (see tests/exit-status.sh).
