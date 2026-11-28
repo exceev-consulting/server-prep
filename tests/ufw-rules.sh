@@ -893,7 +893,7 @@ held_is same 'limit 822/tcp' 'limit 822/tcp' 'when user.rules cannot be read'
 held_is other 'limit 822/tcp' 'allow 822/tcp' 'when user.rules cannot be read, with another action'
 ufw_want_halves 'limit 822/tcp' >/dev/null && fail 'ufw_want_halves answered although user.rules cannot be read'
 mv "$UFW_DIR/user.keep" "$UFW_DIR/user.rules"
-# the samples of f10e96c (the report-only fix this one replaces), as states: another action in user.rules
+# the samples of #221's report-only fix (which this one replaces), as states: another action in user.rules
 # is not the opening the answers ask for there, a log option is; a route rule and an interface rule; an
 # app profile rule (9 fields) on the same port is not the route rule's
 write_rules "$UFW_DIR/user.rules" 'allow_log tcp 822 0.0.0.0/0 any 0.0.0.0/0 in'
@@ -983,7 +983,7 @@ fake_tuple() {   # fake_tuple VERSION LINE: the "### tuple ###" fields ufw write
     printf '%s %s %s %s any %s in%s%s\n' "$act" "$proto" "$port" "$any" "$src" "$iface" \
         "${UFW_R_COMMENT:+ comment=$(hex "$UFW_R_COMMENT")}"
 }
-# fake_tuple writes a rule as ufw 0.36.2 does (_write_rules in its backend_iptables.py; the samples of f10e96c)
+# fake_tuple writes a rule as ufw 0.36.2 does (_write_rules in its backend_iptables.py; the samples of #221's report-only fix)
 for c in 'limit 822/tcp|4|limit tcp 822 0.0.0.0/0 any 0.0.0.0/0 in' 'limit 822/tcp|6|limit tcp 822 ::/0 any ::/0 in' \
     'allow 443/udp|6|allow udp 443 ::/0 any ::/0 in' 'route allow 443/tcp|4|route:allow tcp 443 0.0.0.0/0 any 0.0.0.0/0 in' \
     'allow 60000:61000/udp|4|allow udp 60000:61000 0.0.0.0/0 any 0.0.0.0/0 in' \
@@ -1384,7 +1384,7 @@ done
 EXPOSE_WEB=no; EXTRA_PORTS=''
 pass "step_firewall: an extra port range or 443/udp held by the operator for IPv6 alone gets the wanted rule for IPv4"
 
-# The cases of f10e96c (the report-only fix this one replaces), on the add. Codex's case: the operator's
+# The cases of #221's report-only fix (which this one replaces), on the add. First, the operator's
 # IPv4-only "limit from 0.0.0.0/0 to any port 822 proto tcp", which ufw show added prints as "limit
 # 822/tcp", and answers that drop the IPv6 admin address and ask for "limit 822/tcp". The plan and the dry
 # run list the delete of the IPv6 admin rule (and warn that ufw may skip the IPv6 limit rule, see above);
@@ -1437,13 +1437,13 @@ FAKE4=('limit 822/tcp'); FAKE6=('limit 822/tcp' "$V6_ADMIN"); fake_files
 fw "with the operator's limit 822/tcp for IPv4 and IPv6" 0
 [[ $(rules46) == $'4 limit 822/tcp\n6 limit 822/tcp' && $STEP_NOTES == *'without the server-prep tag left as it is: limit 822/tcp;'* ]] ||
     fail "step_firewall with the operator's limit 822/tcp for both: the rules are:"$'\n'"$(rules46)"$'\n'"notes: $STEP_NOTES"
-pass "step_firewall: the operator's rule with the wanted action for IPv4 or IPv6 only gets the wanted rule for the other one, then the cleanup goes on (f10e96c's cases)"
+pass "step_firewall: the operator's limit rule for IPv4 or IPv6 only, with answers that drop an IPv6 admin address, gets the wanted rule for the other one, then the cleanup goes on (nothing added with IPv6 off in ufw or a rule for both)"
 
 # Rule files that can be read but do not show the operator's rule that ufw show added lists (they changed
 # between the two reads, or ufw reads them another way): nothing tells which IP versions it covers, so the
-# answer is not applied, as with f10e96c. The plan, the dry run and the run keep the rules of earlier
-# answers, the run warns and fails, and the to-do's command (which makes the rule server-prep's, for both
-# IP versions) lets the next run clean up.
+# answer is not applied, as #221's report-only fix did for a rule of the operator for one IP version.
+# The plan, the dry run and the run keep the rules of earlier answers, the run warns and fails, and the
+# to-do's command (which makes the rule server-prep's, for both IP versions) lets the next run clean up.
 FAKE4=('limit 822/tcp'); FAKE6=("$V6_ADMIN"); FAKE_HIDE=('4 limit 822/tcp'); fake_files
 out="$(ufw_plan_cleanup 2>&1)"
 [[ $out == *'Firewall cleanup .. none, the rules of earlier answers stay: a UFW rule the firewall step does not manage blocks limit 822/tcp'* &&
