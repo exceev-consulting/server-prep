@@ -726,13 +726,13 @@ write_rules "$UFW_DIR/user.rules" \
     'allow_debug tcp 10 0.0.0.0/0 any 0.0.0.0/0 in'
 write_rules "$UFW_DIR/user6.rules" 'limit tcp 822 ::/0 any ::/0 in' \
     "allow_log tcp 822 ::/0 any 2001:db8::/32 in_tailscale0 comment=$(hex 'server-prep: ssh tailscale')"
-want4='4|1|allow|-|-|tcp|822|0.0.0.0/0|any|192.168.1.50|in|-|-|-|-|server-prep: ssh admin
-4|2|allow|route|log-all|tcp|80|0.0.0.0/0|any|0.0.0.0/0|in|eth0|docker0|-|-|
-4|3|allow|-|-|tcp|80,443|0.0.0.0/0|any|0.0.0.0/0|in|-|-|Nginx Full|-|
-4|4|deny|-|-|tcp|25|192.168.1.50|any|0.0.0.0/0|out|-|-|-|-|tab x
-4|5|reject|-|-|udp|53|0.0.0.0/0|any|203.0.113.10|in|-|-|-|-|café'
-want6='6|1|limit|-|-|tcp|822|::/0|any|::/0|in|-|-|-|-|
-6|2|allow|-|log|tcp|822|::/0|any|2001:db8::/32|in|tailscale0|-|-|-|server-prep: ssh tailscale'
+want4='4|allow|-|-|tcp|822|0.0.0.0/0|any|192.168.1.50|in|-|-|-|-|server-prep: ssh admin
+4|allow|route|log-all|tcp|80|0.0.0.0/0|any|0.0.0.0/0|in|eth0|docker0|-|-|
+4|allow|-|-|tcp|80,443|0.0.0.0/0|any|0.0.0.0/0|in|-|-|Nginx Full|-|
+4|deny|-|-|tcp|25|192.168.1.50|any|0.0.0.0/0|out|-|-|-|-|tab x
+4|reject|-|-|udp|53|0.0.0.0/0|any|203.0.113.10|in|-|-|-|-|café'
+want6='6|limit|-|-|tcp|822|::/0|any|::/0|in|-|-|-|-|
+6|allow|-|log|tcp|822|::/0|any|2001:db8::/32|in|tailscale0|-|-|-|server-prep: ssh tailscale'
 got="$(ufw_tuples | tr '\t' '|')"
 [[ $got == "$want4"$'\n'"$want6" ]] || fail "ufw_tuples: got:"$'\n'"$got"$'\n'"want:"$'\n'"$want4"$'\n'"$want6"
 pass 'ufw_tuples: one line per rule, user.rules then user6.rules in file order, comments decoded, the tuples ufw skips left out'
@@ -749,10 +749,10 @@ mv "$UFW_DIR/user.keep" "$UFW_DIR/user.rules"
 pass 'ufw_tuples: user.rules only with IPV6=no; nothing, and false, when a file ufw reads is missing'
 
 # --- ufw_held_state: what the files say of a wanted rule an operator's rule holds
-held_is() {   # held_is STATE WANT HELD LABEL: ufw_held_state on the files as they are now
+held_is() {   # held_is STATE WANT HELD LABEL [WANT_COMMENT]: ufw_held_state on the files as they are now
     local got
     ufw_tuples_now
-    got="$(ufw_held_state "$2" "$3")"
+    got="$(ufw_held_state "$2" "$3" "${5:-}")"
     [[ $got == "$1" ]] || fail "ufw_held_state $4: got '$got', want '$1'"
 }
 L4='limit tcp 822 0.0.0.0/0 any 0.0.0.0/0 in'; L6='limit tcp 822 ::/0 any ::/0 in'
@@ -769,6 +769,20 @@ write_rules "$UFW_DIR/user.rules" "$L4 comment=$(hex 'server-prep: ssh')"
 held_is 'same 6' 'limit 822/tcp' 'limit 822/tcp' "with server-prep's limit for IPv4 and the operator limit for IPv6"
 write_rules "$UFW_DIR/user.rules" "$L4"; write_rules "$UFW_DIR/user6.rules" "$L6 comment=$(hex 'server-prep: ssh')"
 held_is 'same 4' 'limit 822/tcp' 'limit 822/tcp' "with the operator limit for IPv4 and server-prep's limit for IPv6"
+# server-prep's rule for IPv4 with another comment than the wanted rule's: the temporary one of a move that
+# could not finish (phase B deletes it by number), or an old comment without the tag. The step adds the
+# wanted rule for IPv4 again, which gives it the wanted comment, as the add of a rule nobody holds does.
+T4="$L4 comment=$(hex 'server-prep: server-prep-temp')"
+write_rules "$UFW_DIR/user.rules" "$T4"; write_rules "$UFW_DIR/user6.rules" "$L6"
+held_is 'add 4' 'limit 822/tcp' 'limit 822/tcp' "with server-prep's temporary limit for IPv4 and the operator limit for IPv6" 'server-prep: ssh'
+held_is 'same 6' 'limit 822/tcp' 'limit 822/tcp' "with server-prep's temporary limit for IPv4, wanted as such" 'server-prep: server-prep-temp'
+held_is 'same 6' 'limit 822/tcp' 'limit 822/tcp' "with server-prep's temporary limit for IPv4, no wanted comment given"
+write_rules "$UFW_DIR/user.rules" "$L4 comment=$(hex ssh)"
+held_is 'add 4' 'limit 822/tcp' 'limit 822/tcp' "with server-prep's limit of a version before the tag for IPv4" 'server-prep: ssh'
+write_rules "$UFW_DIR/user.rules" "$T4"; write_rules "$UFW_DIR/user6.rules" 'deny tcp 822 ::/0 any ::/0 in'
+held_is 'other 6 add 4' 'limit 822/tcp' 'deny 822/tcp' "with server-prep's temporary limit for IPv4 and the operator deny for IPv6" 'server-prep: ssh'
+held_is 'other 6' 'limit 822/tcp' 'deny 822/tcp' "with server-prep's temporary limit for IPv4, wanted as such, and the operator deny for IPv6" 'server-prep: server-prep-temp'
+write_rules "$UFW_DIR/user6.rules" "$L6 comment=$(hex 'server-prep: ssh')"
 # files that show server-prep's own rules alone with the key (the operator's rule is gone since ufw show
 # added ran): by the actions alone
 write_rules "$UFW_DIR/user.rules" "$L4 comment=$(hex 'server-prep: ssh')"
@@ -815,7 +829,7 @@ held_is 'add 4' 'limit 822/tcp' 'limit 822/tcp' 'with an extra port rule of serv
 write_rules "$UFW_DIR/user.rules" "limit tcp 822 0.0.0.0/0 any 0.0.0.0/0 in comment=$(hex ssh)"
 write_rules "$UFW_DIR/user6.rules" 'allow_log tcp 822 ::/0 any ::/0 in'
 ufw_tuples_now
-[[ $(ufw_want_halves 'limit 822/tcp') == $'4 limit 1\n6 allow 0' ]] ||
+[[ $(ufw_want_halves 'limit 822/tcp') == $'4 limit 1 ssh\n6 allow 0' ]] ||
     fail "ufw_want_halves with an old server-prep rule and a logged operator rule: '$(ufw_want_halves 'limit 822/tcp')'"
 # the other shapes the firewall step adds: tailscale0, route, a source address. Rules of other keys
 # beside them: in on tailscale0 and out on docker0, a route rule out on docker0.
@@ -864,6 +878,7 @@ near() {   # near yes|no WANT VERSIONS STALE_SPEC: ufw_stale_near on one rule of
     [[ $got == "$1" ]] || fail "ufw_stale_near '$2' '$3' with '$4': got $got, want $1"
 }
 near yes 'limit 822/tcp' 6 'allow from 2001:db8::7 to any port 822 proto tcp'
+near no 'limit 822/tcp' 4 'allow from 2001:db8::7 to any port 822 proto tcp'
 near no 'limit 822/tcp' 6 'allow from 192.168.1.50 to any port 822 proto tcp'
 near yes 'limit 822/tcp' 4 'allow from 192.168.1.50 to any port 822 proto tcp'
 near yes 'limit 822/tcp' 6 'allow in on tailscale0 to any port 822 proto tcp'
@@ -882,7 +897,8 @@ pass 'ufw_stale_near: a rule of earlier answers on a port of the wanted rule, wi
 # writes them to user.rules and user6.rules as ufw does. "from 0.0.0.0/0" or an IPv4 source goes to IPv4
 # alone, "from ::/0" or an IPv6 source to IPv6 alone, any other rule to both (IPv4 alone with IPV6=no).
 # An add replaces the rule with the same key in each of its IP versions; a delete needs the same words and
-# comment, as ufw does (a rule without a comment stays when the delete names one). FAKE_SKIP="6:limit"
+# comment, as ufw does (a rule without a comment stays when the delete names one); "status numbered"
+# numbers the IPv4 rules, then the IPv6 ones, and "delete N" deletes that one rule. FAKE_SKIP="6:limit"
 # leaves out the IPv6 half of a limit rule and exits 0, as ufw does on a kernel that cannot rate-limit
 # IPv6 ("Skipping unsupported IPv6 'limit' rule"); "4:limit" the IPv4 half. An add whose words hold
 # FAKE_FAIL fails in every IP version. FAKE_UP=0: UFW is off until "ufw --force enable".
@@ -954,7 +970,7 @@ fake_drop() {   # fake_drop VERSION LINE: deletes that rule of that IP version; 
     return 1
 }
 ufw() {
-    local v line found=0
+    local v line found=0 n=0 i
     [[ $1 == --force ]] && shift
     CALLS+=("$*")
     case $1 in
@@ -962,6 +978,12 @@ ufw() {
             [[ $FAKE_UP -eq 1 ]] || { echo "Status: inactive"; return 0; }
             echo "Status: active"
             [[ ${2:-} == verbose ]] && echo "Default: deny (incoming), allow (outgoing), disabled (routed)"
+            if [[ ${2:-} == numbered ]]; then   # the IPv4 rules first, then the IPv6 ones, as ufw numbers them
+                for line in "${FAKE4[@]}"; do n=$((n + 1)); printf '[%2d] %s\n' "$n" "$line"; done
+                if [[ $FAKE_V6 -eq 1 ]]; then
+                    for line in "${FAKE6[@]}"; do n=$((n + 1)); printf '[%2d] %s (v6)\n' "$n" "$line"; done
+                fi
+            fi
             return 0 ;;
         show)   # IPv4 rules first, each line once; ufw does not read user6.rules with IPV6=no
             echo "Added user rules (see 'ufw status' for running firewall):"
@@ -973,6 +995,17 @@ ufw() {
         enable) FAKE_UP=1; return 0 ;;
         reload|default) return 0 ;;
     esac
+    if [[ $1 == delete && $2 =~ ^[1-9][0-9]*$ ]]; then   # by number, as in ufw status numbered: that rule alone
+        if (( $2 <= ${#FAKE4[@]} )); then
+            i=$(($2 - 1)); unset 'FAKE4[i]'; FAKE4=("${FAKE4[@]}")
+        elif [[ $FAKE_V6 -eq 1 ]] && (( $2 <= ${#FAKE4[@]} + ${#FAKE6[@]} )); then
+            i=$(($2 - 1 - ${#FAKE4[@]})); unset 'FAKE6[i]'; FAKE6=("${FAKE6[@]}")
+        else
+            echo 'ERROR: Could not find rule'; return 1
+        fi
+        fake_files
+        return 0
+    fi
     if [[ $1 == delete || ( $1 == route && $2 == delete ) ]]; then
         if [[ $1 == route ]]; then fake_norm route "${@:3}"; else fake_norm "${@:2}"; fi || return 1
         line="$(fake_line)"
@@ -1060,6 +1093,35 @@ fw 'with the operator logged tailscale0 rule for IPv6 only' 0
 PANEL_ACCESS=''
 pass "step_firewall: the operator's rule for IPv4 only gets the wanted rule for IPv6, unless IPV6=no; tailscale0 too, logged or not"
 
+# The operator's rule for IPv6 only on the old SSH port 22 and a move to 822 on a first run with UFW off:
+# the step adds the temporary rule of 22 for IPv4 alone. Phase B fails (an ssh.socket ListenStream keeps
+# 22), so it stays. The operator then stays on 22: the wanted rule of 22 is the permanent one, and IPv4
+# holds the step's own rule with the temporary comment. The step adds the permanent rule for IPv4 again,
+# so its comment changes, as the add of a rule nobody holds does. Phase B (ssh_close_old_ports), which
+# deletes every server-prep-temp rule by its number, then leaves IPv4 its SSH rule on 22.
+FAKE4=(); FAKE6=('limit 22/tcp'); fake_files; FAKE_UP=0
+SSH_PORT=822; CURRENT_SSH_PORTS='22 '; ADMIN_IPS=''; PENDING=1
+fw 'moving SSH from 22, with the operator limit 22/tcp for IPv6 only' 0
+[[ " ${CALLS[*]} " == *' limit from 0.0.0.0/0 to any port 22 proto tcp comment server-prep: server-prep-temp '* ]] ||
+    fail "step_firewall moving SSH from 22: no temporary rule of 22 for IPv4: $(printf '%s; ' "${CALLS[@]}")"
+SSH_PORT=22; CURRENT_SSH_PORTS='22 822 '
+fw 'staying on 22 after a move that could not finish' 0
+[[ $STEP_NOTES == *'left as it is, but it covers IPv6 only: limit from ::/0 to any port 22 proto tcp. For IPv4, the firewall step adds the rule the answers ask for: limit from 0.0.0.0/0 to any port 22 proto tcp'* ]] ||
+    fail "step_firewall staying on 22 after a move that could not finish: notes '$STEP_NOTES'"
+sshd() { printf 'port 22\n'; }
+ssh_listen_ports() { printf '22 '; }
+ssh_close_old_ports || fail 'ssh_close_old_ports: failed with SSH on 22 only'
+unset -f sshd ssh_listen_ports
+[[ $(rules46) == $'4 limit 22/tcp comment \'server-prep: ssh\'\n6 limit 22/tcp' ]] ||
+    fail "step_firewall + phase B staying on 22: the rules are:"$'\n'"$(rules46)"
+grep -qxF "### tuple ### limit tcp 22 0.0.0.0/0 any 0.0.0.0/0 in comment=$(hex 'server-prep: ssh')" "$UFW_DIR/user.rules" ||
+    fail "step_firewall + phase B staying on 22: user.rules has no SSH rule for 22:"$'\n'"$(cat "$UFW_DIR/user.rules")"
+CURRENT_SSH_PORTS='22 '; PENDING=0
+fw 're-run on 22' 0
+[[ $STEP_CHANGED -eq 0 && " ${CALLS[*]} " != *' limit '* ]] || fail "step_firewall: the re-run on 22 added a rule: $(printf '%s; ' "${CALLS[@]}")"
+SSH_PORT=822; CURRENT_SSH_PORTS='822 '
+pass "step_firewall: the step's own rule with the temporary comment beside the operator's rule for the other IP version gets the permanent comment"
+
 # The half the step adds is not there afterwards (ufw skips a limit rule the kernel cannot apply and
 # exits 0): the old IPv4 SSH rule may be the only IPv4 opening left, so nothing is deleted, and the step
 # says for which IP version
@@ -1083,20 +1145,24 @@ for r in "allow from 2001:db8::7 to any port 822 proto tcp comment 'server-prep:
         fail "step_firewall when ufw skips the IPv6 limit rule, with $r: the rules are:"$'\n'"$(rules46)"
     [[ $STEP_NOTES == *'no new rule for 822/tcp (IPv6)'* && ${MANUAL_TODO[*]} == *"Skipping unsupported IPv6 'limit' rule"*'give SSH sources in ADMIN_IPS'* ]] ||
         fail "step_firewall when ufw skips the IPv6 limit rule, with $r: notes '$STEP_NOTES', todo '${MANUAL_TODO[*]}'"
-    # From then on the files show server-prep's limit rule for IPv4 alone, which ufw skips again for
-    # IPv6: the plan and the dry run say the cleanup is held back, as every real run does
+    # From then on the files show server-prep's limit rule for IPv4 alone. The plan and the dry run
+    # cannot tell whether ufw skips its IPv6 half again (only ufw's own test as root does, on a test
+    # chain): they list the deletes, as a run whose add works does, and say the run keeps them if ufw
+    # skips it again. The dry run exits 0; the real run keeps them and fails.
     after="$(rules46)"
     out="$(ufw_plan_cleanup 2>&1)"
-    [[ $out == *"Firewall cleanup .. none, the rules of earlier answers stay: no rule for 822/tcp (IPv6), which ufw skipped at an earlier run"* &&
-        $out != *'deletes the UFW rules'* ]] ||
+    [[ $out == *'deletes the UFW rules server-prep added for earlier answers:'* && $out == *'SSH rules among them'* &&
+        $out == *"UFW's files have no 'limit' rule for 822/tcp (IPv6), but have it for IPv4: if ufw skips it again"*'the run keeps them and fails'* ]] ||
         fail "ufw_plan_cleanup once ufw skipped the IPv6 limit rule, with $r: the plan is:"$'\n'"$out"
     DRY_RUN=1
-    fw "dry run once ufw skipped the IPv6 limit rule, with: $r" 1
-    ! grep -qE '\[dry-run\] ufw --force (route )?delete' "$tmp/out" ||
-        fail "step_firewall: the dry run would delete although ufw skips the IPv6 limit rule, with $r:"$'\n'"$(cat "$tmp/out")"
-    [[ $STEP_NOTES == *'UFW rules of earlier answers kept: no new rule for 822/tcp (IPv6)'* && $STEP_NOTES != *'would delete'* &&
-        ${MANUAL_TODO[*]} == *"Skipping unsupported IPv6 'limit' rule"*'give SSH sources in ADMIN_IPS'* ]] ||
-        fail "step_firewall: the dry run once ufw skipped the IPv6 limit rule, with $r: notes '$STEP_NOTES', todo '${MANUAL_TODO[*]}'"
+    fw "dry run once ufw skipped the IPv6 limit rule, with: $r" 0
+    grep -qE '\[dry-run\] ufw --force delete' "$tmp/out" ||
+        fail "step_firewall: the dry run once ufw skipped the IPv6 limit rule does not print the delete, with $r:"$'\n'"$(cat "$tmp/out")"
+    grep -qF "UFW's files have no 'limit' rule for 822/tcp (IPv6), but have it for IPv4" "$tmp/out" ||
+        fail "step_firewall: no warning in the dry run once ufw skipped the IPv6 limit rule, with $r:"$'\n'"$(cat "$tmp/out")"
+    [[ $STEP_NOTES == *'the real run keeps the rules of earlier answers if ufw skips the rule for 822/tcp (IPv6) again'* &&
+        $STEP_NOTES == *'would delete 1 UFW rule(s) of earlier answers'* ]] ||
+        fail "step_firewall: the dry run once ufw skipped the IPv6 limit rule, with $r: notes '$STEP_NOTES'"
     DRY_RUN=0
     fw "re-run once ufw skipped the IPv6 limit rule, with: $r" 1
     [[ $(rules46) == "$after" ]] || fail "step_firewall: the re-run once ufw skipped the IPv6 limit rule, with $r: the rules are:"$'\n'"$(rules46)"
@@ -1110,13 +1176,15 @@ fw 'when ufw skips the IPv6 limit rule, with an old SSH rule for IPv4' 0
 EXPOSE_WEB=yes
 fw 'when ufw skips the IPv6 limit rule, with EXPOSE_WEB=yes' 0
 EXPOSE_WEB=no
-# the plan and the dry run, which read in the files that IPv6 has no limit rule, list these deletes too
+# the plan and the dry run, which read in the files that IPv6 has no limit rule, list these deletes too: no
+# rule of earlier answers covers IPv6 on 822, so they do not say they may stay
 out="$(ufw_plan_cleanup 2>&1)"
-[[ $out == *'deletes the UFW rules server-prep added for earlier answers:'* && $out == *'allow 80/tcp  # server-prep: http'* ]] ||
+[[ $out == *'deletes the UFW rules server-prep added for earlier answers:'* && $out == *'allow 80/tcp  # server-prep: http'* &&
+    $out != *"no 'limit' rule"* ]] ||
     fail "ufw_plan_cleanup when ufw skips the IPv6 limit rule, after EXPOSE_WEB=no: the plan is:"$'\n'"$out"
 DRY_RUN=1
 fw 'dry run when ufw skips the IPv6 limit rule, after EXPOSE_WEB=no' 0
-[[ $STEP_NOTES == *'would delete 6 UFW rule(s) of earlier answers'* ]] ||
+[[ $STEP_NOTES == *'would delete 6 UFW rule(s) of earlier answers'* && $STEP_NOTES != *'if ufw skips'* ]] ||
     fail "step_firewall: the dry run when ufw skips the IPv6 limit rule, after EXPOSE_WEB=no, notes '$STEP_NOTES'"
 DRY_RUN=0
 fw 'when ufw skips the IPv6 limit rule, after EXPOSE_WEB=no' 0
@@ -1135,7 +1203,56 @@ fw "with server-prep's tailscale0 rule missing for IPv6" 0
 [[ $(rules46) == $'4 allow in on tailscale0 to any port 822 proto tcp comment \'server-prep: ssh tailscale\'\n6 allow in on tailscale0 to any port 822 proto tcp comment \'server-prep: ssh tailscale\'' ]] ||
     fail "step_firewall with server-prep's tailscale0 rule missing for IPv6: the rules are:"$'\n'"$(rules46)"
 PANEL_ACCESS=''
-pass 'step_firewall: a wanted rule missing for one IP version after the adds keeps the rules of earlier answers on its port in that IP version, and only those; the plan and the dry run once the files show it'
+pass 'step_firewall: a wanted rule missing for one IP version after the adds keeps the rules of earlier answers on its port in that IP version, and only those; the plan and the dry run say they may stay once the files show it'
+
+# The same files, server-prep's limit rule for IPv4 alone, on a kernel that can rate-limit IPv6: the IPv4
+# half of an earlier run beside the operator's IPv6 rule, which the operator deleted since (or IPV6=no
+# turned to yes). The plan and the dry run list the delete of the old IPv6 SSH rule, with the SSH
+# warning, and say it may stay; the run adds the IPv6 half and deletes it, as they said.
+FAKE4=("limit 822/tcp comment 'server-prep: ssh'"); FAKE6=("allow from 2001:db8::7 to any port 822 proto tcp comment 'server-prep: ssh admin'")
+fake_files; ADMIN_IPS=''; PANEL_ACCESS=''
+out="$(ufw_plan_cleanup 2>&1)"
+[[ $out == *'allow from 2001:db8::7 to any port 822 proto tcp  # server-prep: ssh admin'* && $out == *'SSH rules among them'* &&
+    $out == *"no 'limit' rule for 822/tcp (IPv6), but have it for IPv4"* ]] ||
+    fail "ufw_plan_cleanup with server-prep's limit rule for IPv4 alone: the plan is:"$'\n'"$out"
+DRY_RUN=1
+fw "dry run with server-prep's limit rule for IPv4 alone" 0
+grep -qxF "  [dry-run] ufw --force delete allow from 2001:db8::7 to any port 822 proto tcp comment server-prep: ssh admin" "$tmp/out" ||
+    fail "step_firewall: the dry run with server-prep's limit rule for IPv4 alone does not print the delete:"$'\n'"$(cat "$tmp/out")"
+[[ $STEP_NOTES == *'would delete 1 UFW rule(s) of earlier answers: allow from 2001:db8::7'* ]] ||
+    fail "step_firewall: the dry run with server-prep's limit rule for IPv4 alone notes '$STEP_NOTES'"
+DRY_RUN=0
+fw "with server-prep's limit rule for IPv4 alone" 0
+[[ $(rules46) == $'4 limit 822/tcp comment \'server-prep: ssh\'\n6 limit 822/tcp comment \'server-prep: ssh\'' &&
+    $STEP_NOTES == *'deleted 1 UFW rule(s) of earlier answers: allow from 2001:db8::7'* ]] ||
+    fail "step_firewall with server-prep's limit rule for IPv4 alone: the rules are:"$'\n'"$(rules46)"$'\n'"notes: $STEP_NOTES"
+# The operator's limit rule for IPv4 alone (ufw kept only that half), on a kernel that cannot rate-limit
+# IPv6, and the tailscale0 SSH rule of earlier answers: the plan and the dry run list its delete and say
+# it may stay; the run adds the IPv6 half, which ufw skips, so it keeps the tailscale0 rule and fails
+TS="allow in on tailscale0 to any port 822 proto tcp comment 'server-prep: ssh tailscale'"
+FAKE4=('limit 822/tcp' "$TS"); FAKE6=("$TS"); fake_files; FAKE_SKIP='6:limit'
+out="$(ufw_plan_cleanup 2>&1)"
+[[ $out == *'allow in on tailscale0 to any port 822 proto tcp  # server-prep: ssh tailscale'* &&
+    $out == *"no 'limit' rule for 822/tcp (IPv6), but have it for IPv4"* ]] ||
+    fail "ufw_plan_cleanup with the operator limit for IPv4 alone, which ufw skips for IPv6: the plan is:"$'\n'"$out"
+DRY_RUN=1
+fw 'dry run with the operator limit for IPv4 alone, which ufw skips for IPv6' 0
+[[ $STEP_NOTES == *'the real run keeps the rules of earlier answers if ufw skips the rule for 822/tcp (IPv6) again'* ]] ||
+    fail "step_firewall: the dry run with the operator limit for IPv4 alone notes '$STEP_NOTES'"
+DRY_RUN=0
+before="$(rules46)"
+fw 'with the operator limit for IPv4 alone, which ufw skips for IPv6' 1
+[[ $(rules46) == "$before" && $STEP_NOTES == *'UFW rules of earlier answers kept: no new rule for 822/tcp (IPv6)'* ]] ||
+    fail "step_firewall with the operator limit for IPv4 alone, which ufw skips for IPv6: the rules are:"$'\n'"$(rules46)"$'\n'"notes: $STEP_NOTES"
+# The operator's limit rule for IPv6 alone, which ufw skips for IPv4: an old IPv6 SSH rule goes (IPv6 has
+# the operator's limit rule), and the step ends OK
+FAKE4=(); FAKE6=('limit 822/tcp' "allow from 2001:db8::7 to any port 822 proto tcp comment 'server-prep: ssh admin'"); fake_files
+FAKE_SKIP='4:limit'
+fw 'with the operator limit for IPv6 alone, which ufw skips for IPv4, and an old IPv6 SSH rule' 0
+[[ $(rules46) == '6 limit 822/tcp' && $STEP_NOTES == *'deleted 1 UFW rule(s) of earlier answers: allow from 2001:db8::7'* ]] ||
+    fail "step_firewall with the operator limit for IPv6 alone and an old IPv6 SSH rule: the rules are:"$'\n'"$(rules46)"$'\n'"notes: $STEP_NOTES"
+FAKE_SKIP=''
+pass 'step_firewall: the plan and the dry run list the deletes when the files show a limit rule for IPv4 alone, and say they may stay'
 
 # A well-formed wanted rule whose add fails in every IP version, with the rule files readable: the plan
 # and the dry run cannot know it and list the delete, the run deletes nothing and fails
