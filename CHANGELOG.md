@@ -47,7 +47,7 @@ Highlights of each release. The full list of merged pull requests is in each
   new rule is missing for the IP version of an old rule on its port, such as an IPv6 `limit` rule on a kernel that
   cannot rate-limit IPv6. The plan and `--dry-run` cannot tell beforehand whether ufw skips such a rule: once UFW's
   files show a `limit` rule for IPv4 alone, they still list the old rules to delete, and say the run keeps them if ufw
-  skips the IPv6 one again ([#248](https://github.com/exceev-consulting/server-prep/issues/248)).
+  skips the IPv6 one ([#248](https://github.com/exceev-consulting/server-prep/issues/248)).
 - `--validate` refuses `0.0.0.0/0` and `::/0` in `ADMIN_IPS` and `PANEL_IP`: they are every address, so SSH would be
   open to everyone and fail2ban and CrowdSec would ban no one. To open SSH to everyone (rate-limited), leave
   `ADMIN_IPS` empty.

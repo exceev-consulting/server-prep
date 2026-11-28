@@ -2319,10 +2319,11 @@ ufw_plan_cleanup() {
     if [[ $ssh -eq 1 ]]; then
         warn "SSH rules among them: new SSH logins then come only from the sources answered above (sessions already open stay up)"
     fi
-    # a limit rule the files show for IPv4 alone: ufw may skip its IPv6 half again (ufw_missing_rules)
+    # a wanted limit rule the files show for IPv4 alone: ufw may skip it for IPv6 when the run adds it
+    # (ufw_missing_rules), whether ufw skipped it before or the IPv4 rule is the operator's own
     ufw_missing_rules "$added" "$stale" 0
     if [[ -n $UFW_MAYBE ]]; then
-        warn "UFW's files have no 'limit' rule for ${UFW_MAYBE}, but have it for IPv4: if ufw skips it again (a kernel that cannot rate-limit IPv6), the run keeps them and fails"
+        warn "UFW's files have no 'limit' rule for ${UFW_MAYBE}, but have it for IPv4: if ufw skips it when the run adds it (a kernel that cannot rate-limit IPv6), the run keeps them and fails"
     fi
     return 0
 }
@@ -2441,11 +2442,12 @@ ufw_prune_rules() {
     fi
     # Every wanted rule must be there after the adds, with its action (ufw_missing_rules). A dry run adds
     # nothing and cannot tell whether an add will work: it lists the deletes, and says when the files show
-    # a limit rule for IPv4 alone, whose IPv6 half ufw may skip again (then the real run keeps them).
+    # a wanted limit rule for IPv4 alone, which ufw may skip for IPv6 when the real run adds it (then that
+    # run keeps them).
     ufw_missing_rules "$added" "$stale" "$((1 - DRY_RUN))"
     if [[ -n $UFW_MAYBE ]]; then
-        warn "UFW's files have no 'limit' rule for ${UFW_MAYBE}, but have it for IPv4: if ufw skips it again (\"Skipping unsupported IPv6 'limit' rule\" in the log: a kernel that cannot rate-limit IPv6), the real run keeps the rules of earlier answers below and fails"
-        note "the real run keeps the rules of earlier answers if ufw skips the rule for ${UFW_MAYBE} again"
+        warn "UFW's files have no 'limit' rule for ${UFW_MAYBE}, but have it for IPv4: if ufw skips it when the real run adds it (\"Skipping unsupported IPv6 'limit' rule\" in the log: a kernel that cannot rate-limit IPv6), that run keeps the rules of earlier answers below and fails"
+        note "the real run keeps the rules of earlier answers if ufw skips the rule for ${UFW_MAYBE} when it adds it"
     fi
     if [[ -n $UFW_MISSING ]]; then
         warn "UFW does not show the new rule(s) for ${UFW_MISSING}: the rules of earlier answers are kept (see $LOG_FILE)"

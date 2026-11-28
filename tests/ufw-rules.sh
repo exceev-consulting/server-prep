@@ -1091,13 +1091,19 @@ SSH_PORT=822; CURRENT_SSH_PORTS='822 '; PANEL_ACCESS=''; PANEL_IP=''; EXPOSE_WEB
 # IPv4 itself (the operator's rule stays, comment included), then deletes the old rule: IPv4 keeps SSH.
 fake_v6 yes
 FAKE4=("$ADMIN_RULE"); FAKE6=('limit 822/tcp'); fake_files; ADMIN_IPS=''
+# IPv6 has the limit rule and IPv4 lacks it: the skip that the plan and the dry run warn about is of an
+# IPv6 limit rule (a kernel that cannot rate-limit IPv6), so they do not say the deletes may stay
 out="$(ufw_plan_cleanup 2>&1)"
-[[ $out == *"allow from 192.168.1.50 to any port 822 proto tcp  # server-prep: ssh admin"* ]] ||
+[[ $out == *"allow from 192.168.1.50 to any port 822 proto tcp  # server-prep: ssh admin"* && $out != *"no 'limit' rule"* ]] ||
     fail "ufw_plan_cleanup with the operator limit for IPv6 only: the plan is:"$'\n'"$out"
 DRY_RUN=1
 before="$(rules46)"
 fw 'dry run with the operator limit for IPv6 only' 0
 [[ $(rules46) == "$before" ]] || fail "step_firewall: the dry run changed the rules:"$'\n'"$(rules46)"
+grep -qF "no 'limit' rule" "$tmp/out" &&
+    fail "step_firewall: the dry run with the operator limit for IPv6 only warns that ufw may skip a limit rule:"$'\n'"$(cat "$tmp/out")"
+[[ $STEP_NOTES != *'if ufw skips'* ]] ||
+    fail "step_firewall: the dry run with the operator limit for IPv6 only notes '$STEP_NOTES'"
 grep -qxF '  [dry-run] ufw limit from 0.0.0.0/0 to any port 822 proto tcp comment server-prep: ssh' "$tmp/out" ||
     fail "step_firewall: the dry run does not add limit 822/tcp for IPv4:"$'\n'"$(cat "$tmp/out")"
 DRY_RUN=0
@@ -1205,19 +1211,19 @@ for r in "allow from 2001:db8::7 to any port 822 proto tcp comment 'server-prep:
     # From then on the files show server-prep's limit rule for IPv4 alone. The plan and the dry run
     # cannot tell whether ufw skips its IPv6 half again (only ufw's own test as root does, on a test
     # chain): they list the deletes, as a run whose add works does, and say the run keeps them if ufw
-    # skips it again. The dry run exits 0; the real run keeps them and fails.
+    # skips it when the run adds it. The dry run exits 0; the real run keeps them and fails.
     after="$(rules46)"
     out="$(ufw_plan_cleanup 2>&1)"
     [[ $out == *'deletes the UFW rules server-prep added for earlier answers:'* && $out == *'SSH rules among them'* &&
-        $out == *"UFW's files have no 'limit' rule for 822/tcp (IPv6), but have it for IPv4: if ufw skips it again"*'the run keeps them and fails'* ]] ||
+        $out == *"UFW's files have no 'limit' rule for 822/tcp (IPv6), but have it for IPv4: if ufw skips it when the run adds it (a kernel that cannot rate-limit IPv6), the run keeps them and fails"* ]] ||
         fail "ufw_plan_cleanup once ufw skipped the IPv6 limit rule, with $r: the plan is:"$'\n'"$out"
     DRY_RUN=1
     fw "dry run once ufw skipped the IPv6 limit rule, with: $r" 0
     grep -qE '\[dry-run\] ufw --force delete' "$tmp/out" ||
         fail "step_firewall: the dry run once ufw skipped the IPv6 limit rule does not print the delete, with $r:"$'\n'"$(cat "$tmp/out")"
-    grep -qF "UFW's files have no 'limit' rule for 822/tcp (IPv6), but have it for IPv4" "$tmp/out" ||
+    grep -qF "UFW's files have no 'limit' rule for 822/tcp (IPv6), but have it for IPv4: if ufw skips it when the real run adds it" "$tmp/out" ||
         fail "step_firewall: no warning in the dry run once ufw skipped the IPv6 limit rule, with $r:"$'\n'"$(cat "$tmp/out")"
-    [[ $STEP_NOTES == *'the real run keeps the rules of earlier answers if ufw skips the rule for 822/tcp (IPv6) again'* &&
+    [[ $STEP_NOTES == *'the real run keeps the rules of earlier answers if ufw skips the rule for 822/tcp (IPv6) when it adds it;'* &&
         $STEP_NOTES == *'would delete 1 UFW rule(s) of earlier answers'* ]] ||
         fail "step_firewall: the dry run once ufw skipped the IPv6 limit rule, with $r: notes '$STEP_NOTES'"
     DRY_RUN=0
@@ -1294,7 +1300,7 @@ out="$(ufw_plan_cleanup 2>&1)"
     fail "ufw_plan_cleanup with the operator limit for IPv4 alone, which ufw skips for IPv6: the plan is:"$'\n'"$out"
 DRY_RUN=1
 fw 'dry run with the operator limit for IPv4 alone, which ufw skips for IPv6' 0
-[[ $STEP_NOTES == *'the real run keeps the rules of earlier answers if ufw skips the rule for 822/tcp (IPv6) again'* ]] ||
+[[ $STEP_NOTES == *'the real run keeps the rules of earlier answers if ufw skips the rule for 822/tcp (IPv6) when it adds it'* ]] ||
     fail "step_firewall: the dry run with the operator limit for IPv4 alone notes '$STEP_NOTES'"
 DRY_RUN=0
 before="$(rules46)"
@@ -1387,20 +1393,30 @@ pass "step_firewall: an extra port range or 443/udp held by the operator for IPv
 # The cases of #221's report-only fix (which this one replaces), on the add. First, the operator's
 # IPv4-only "limit from 0.0.0.0/0 to any port 822 proto tcp", which ufw show added prints as "limit
 # 822/tcp", and answers that drop the IPv6 admin address and ask for "limit 822/tcp". The plan and the dry
-# run list the delete of the IPv6 admin rule (and warn that ufw may skip the IPv6 limit rule, see above);
-# the run adds the wanted rule for IPv6, then deletes the admin rule: IPv6 keeps SSH, and the step is OK.
+# run list the delete of the IPv6 admin rule, and warn that the run keeps it if ufw skips the IPv6 limit
+# rule (see above): ufw never skipped anything here, so the warning does not say "again". The run adds the
+# wanted rule for IPv6, then deletes the admin rule: IPv6 keeps SSH, and the step is OK.
 V6_ADMIN="allow from 2001:db8::1 to any port 822 proto tcp comment 'server-prep: ssh admin'"
 SSH_PORT=822; CURRENT_SSH_PORTS='822 '; ADMIN_IPS=''; PANEL_ACCESS=''; PANEL_IP=''; EXPOSE_WEB=no; EXTRA_PORTS=''
 PENDING=0; FAKE_UP=1; FAKE_SKIP=''; fake_v6 yes
 FAKE4=('limit 822/tcp'); FAKE6=("$V6_ADMIN"); fake_files
 out="$(ufw_plan_cleanup 2>&1)"
 [[ $out == *'deletes the UFW rules server-prep added for earlier answers:'* &&
-    $out == *'allow from 2001:db8::1 to any port 822 proto tcp  # server-prep: ssh admin'* && $out == *'SSH rules among them'* ]] ||
+    $out == *'allow from 2001:db8::1 to any port 822 proto tcp  # server-prep: ssh admin'* && $out == *'SSH rules among them'* &&
+    $out == *"no 'limit' rule for 822/tcp (IPv6), but have it for IPv4: if ufw skips it when the run adds it"* &&
+    $out != *again* ]] ||
     fail "ufw_plan_cleanup with the operator's IPv4-only limit 822/tcp: the plan is:"$'\n'"$out"
 DRY_RUN=1
 before="$(rules46)"
 fw "dry run with the operator's IPv4-only limit 822/tcp" 0
 [[ $(rules46) == "$before" ]] || fail "step_firewall: the dry run changed the rules:"$'\n'"$(rules46)"
+if ! grep -qF "no 'limit' rule for 822/tcp (IPv6), but have it for IPv4: if ufw skips it when the real run adds it" "$tmp/out" ||
+    grep -qF 'again' "$tmp/out"; then
+    fail "step_firewall: the dry run with the operator's IPv4-only limit 822/tcp does not warn as it should:"$'\n'"$(cat "$tmp/out")"
+fi
+[[ $STEP_NOTES == *'the real run keeps the rules of earlier answers if ufw skips the rule for 822/tcp (IPv6) when it adds it'* &&
+    $STEP_NOTES != *again* ]] ||
+    fail "step_firewall: the dry run with the operator's IPv4-only limit 822/tcp notes '$STEP_NOTES'"
 for want in '[dry-run] ufw limit from ::/0 to any port 822 proto tcp comment server-prep: ssh' \
     '[dry-run] ufw --force delete allow from 2001:db8::1 to any port 822 proto tcp comment server-prep: ssh admin'; do
     grep -qxF -- "  $want" "$tmp/out" ||
