@@ -766,7 +766,7 @@ sc_dokploy_overrides() {
 # at the end for the scenarios after this one.
 sc_firewall_rerun() {
     begin firewall-rerun
-    local a=/var/tmp/e2e/fw-a.cfg b=/var/tmp/e2e/fw-b.cfg rc sum rule
+    local a=/var/tmp/e2e/fw-a.cfg b=/var/tmp/e2e/fw-b.cfg c=/var/tmp/e2e/fw-c.cfg rc sum rule tuples c_ran=0
     local gone=() kept=()
     # A: a second admin address, 80/443 and two extra ports. B: the CI answers plus one extra port.
     as_root "mkdir -p /var/tmp/e2e && sed -e 's|^ADMIN_IPS=.*|ADMIN_IPS=\"198.51.100.2 192.0.2.4\"|' \
@@ -825,6 +825,42 @@ sc_firewall_rerun() {
     rule="$(as_root 'ufw status' < /dev/null 2>&1 | grep -E '^(80|443|51820)/(tcp|udp)')"
     [[ -z $rule ]]; check "after B, ufw status has no IPv4 or IPv6 rule for 80, 443 or 51820" $? "$(paste -sd';' <<<"$rule")"
 
+    # Issue #248: the operator's rate-limited SSH rule for IPv6 only ("limit from ::/0", which ufw show
+    # added prints like "limit 822/tcp"), and answers C without SSH sources, which ask for limit 822/tcp.
+    # The step adds it for IPv4 itself before it deletes the old SSH rules. The harness keeps its own rule
+    # for 198.51.100.2 (comment 'e2e harness', so not server-prep's), above the new rate-limited one: SSH
+    # stays open to it, and ufw's limit never counts its many connections, with or without the fix.
+    if as_root "grep -qiE '^IPV6=\"?yes\"?[[:space:]]*$' /etc/default/ufw" < /dev/null; then
+        c_ran=1
+        as_root "sed -e 's|^ADMIN_IPS=.*|ADMIN_IPS=\"\"|' -e 's|^PANEL_ACCESS=.*|PANEL_ACCESS=\"\"|' \
+            -e 's|^PANEL_IP=.*|PANEL_IP=\"\"|' $VM_CFG > $c &&
+            ufw allow from 198.51.100.2 to any port 822 proto tcp comment 'e2e harness' &&
+            ufw limit from ::/0 to any port 822 proto tcp" < /dev/null 2>&1 | log_to > /dev/null
+        check "the answers C, the harness rule and the operator's IPv6-only limit rule are in place" "${PIPESTATUS[0]}"
+        run_prep fw-c-dry --config "$c" --yes --only firewall --dry-run; rc=$?
+        check_eq "a dry run with answers C exits 0" "$rc" 0
+        grep -qF '[dry-run] ufw limit from 0.0.0.0/0 to any port 822 proto tcp comment server-prep: ssh' "$OUT/$SC_ID.log"
+        check "the dry run adds limit 822/tcp for IPv4 alone" $?
+        run_prep fw-c --config "$c" --yes --only firewall; rc=$?
+        check_eq "the firewall run with answers C exits 0" "$rc" 0
+        check_eq "the admin still logs in on 822" "$(ssh_as admin admin "$P822" 'id -un' 2>&1)" admin
+        tuples="$(as_root "grep -h '^### tuple ###' /etc/ufw/user.rules; echo '-- user6.rules'; grep -h '^### tuple ###' /etc/ufw/user6.rules" < /dev/null 2>&1)"
+        printf 'tuples after C:\n%s\n' "$tuples" >> "$OUT/$SC_ID.log"
+        rule="### tuple ### limit tcp 822 0.0.0.0/0 any 0.0.0.0/0 in comment=$(printf 'server-prep: ssh' | od -An -v -tx1 | tr -d ' \n')"
+        grep -qxF -- "$rule" <<<"${tuples%%-- user6.rules*}"
+        check "after C, user.rules has server-prep's limit 822/tcp for IPv4" $?
+        grep -qxF '### tuple ### limit tcp 822 ::/0 any ::/0 in' <<<"${tuples#*-- user6.rules}"
+        check "after C, user6.rules still has the operator's limit rule, without a comment" $?
+        ! grep -qF 'in_tailscale0' <<<"$tuples"; check "after C, the tailscale0 SSH rule of the CI answers is gone" $?
+        # back: the operator's rule goes, the harness rule gets server-prep's comment again
+        as_root "ufw delete limit from ::/0 to any port 822 proto tcp &&
+            ufw allow from 198.51.100.2 to any port 822 proto tcp comment 'server-prep: ssh admin'" \
+            < /dev/null 2>&1 | log_to > /dev/null
+        check "the operator's IPv6-only rule is deleted and the admin rule has its comment back" "${PIPESTATUS[0]}"
+    else
+        printf 'IPV6 is not yes in /etc/default/ufw: the check of an IPv6-only rule (issue #248) is skipped\n' >> "$OUT/$SC_ID.log"
+    fi
+
     # Back to the CI answers: the planted rules go by hand, B's extra port with the run
     as_root "ufw delete allow from 192.0.2.10 to any port 9100 proto tcp && ufw delete allow 8443/tcp" \
         < /dev/null 2>&1 | log_to > /dev/null
@@ -833,6 +869,9 @@ sc_firewall_rerun() {
     UFW_ADDED="$(as_root 'ufw show added' < /dev/null 2>&1)"
     printf 'ufw show added after the CI answers:\n%s\n' "$UFW_ADDED" >> "$OUT/$SC_ID.log"
     ! grep -qF '8080/tcp' <<<"$UFW_ADDED"; check "with the CI answers again, B's extra port is gone" $?
+    if [[ $c_ran -eq 1 ]]; then
+        ! grep -qF 'limit 822/tcp' <<<"$UFW_ADDED"; check "with the CI answers again, the limit 822/tcp rule of answers C is gone" $?
+    fi
     finish
 }
 

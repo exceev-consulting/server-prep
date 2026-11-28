@@ -1923,6 +1923,123 @@ UFW_TAG="server-prep: "
 # is off. In English like ufw_status, though only its first line is translated.
 ufw_added() { LC_ALL=C LANGUAGE='' ufw show added; }
 
+# Where ufw keeps its rules and settings. Globals, so the tests can point them at sample files.
+UFW_DIR=/etc/ufw                   # user.rules (IPv4 rules), user6.rules (IPv6 rules), ufw.conf
+UFW_DEFAULTS=/etc/default/ufw      # IPV6=yes|no
+UFW_PROC_IPV6=/proc/sys/net/ipv6   # missing when the kernel runs without IPv6
+
+# ufw_ipv6_on: ufw applies IPv6 rules (user6.rules), decided as ufw does (use_ipv6 in its backend.py):
+# IPV6=yes in /etc/default/ufw or in ufw.conf, read in that order (the last line wins, any case, quotes
+# allowed), and a kernel with IPv6. With IPV6=no, ufw reads and loads user.rules only. Reads files only.
+ufw_ipv6_on() {
+    local f line v="" re='^[[:alnum:]_]+="?[[:alnum:]_]+"?'
+    [[ -e $UFW_PROC_IPV6 ]] || return 1
+    for f in "$UFW_DEFAULTS" "$UFW_DIR/ufw.conf"; do
+        [[ -r $f ]] || continue
+        while IFS= read -r line || [[ -n $line ]]; do
+            [[ $line =~ $re && ${line%%=*} == [Ii][Pp][Vv]6 ]] || continue
+            line="${line%"${line##*[![:space:]]}"}"   # ufw strips the line, then splits it on "="
+            v="${line#*=}"; v="${v%%=*}"; v="${v,,}"
+            while [[ $v == [\"\']* ]]; do v="${v:1}"; done
+            while [[ $v == *[\"\'] ]]; do v="${v%?}"; done
+        done < "$f"
+    done
+    [[ $v == yes ]]
+}
+
+# ufw_tuples: the rules ufw applies, read from the "### tuple ###" line ufw writes above each rule in
+# UFW_DIR/user.rules (IPv4) and user6.rules (IPv6, only when ufw applies IPv6 rules: ufw_ipv6_on), as ufw
+# reads them (_read_rules in its backend_iptables.py), in file order: ufw checks a packet against the
+# rules of its IP version in that order. "ufw show added" cannot tell this: it prints a rule for one IP
+# version ("limit from ::/0 to any port 822 proto tcp", or from 0.0.0.0/0) like a rule for both ("limit
+# 822/tcp"), and only once. One line per rule, 16 fields separated by tabs; every field but the comment
+# is never empty ("-" when there is none):
+#    1 IP version: 4 (user.rules) or 6 (user6.rules)
+#    2 position: 1 for the first rule of its file, then 2, 3...
+#    3 action: allow, deny, reject or limit
+#    4 route: "route" for a route rule (ufw route ..., forwarded traffic), "-" otherwise
+#    5 log option: log, log-all or -
+#    6 protocol: tcp, udp... or any
+#    7 destination port(s): 822, 6000:6007, 80,443... or any
+#    8 destination address: an address or network as ufw writes it, 0.0.0.0/0 (IPv4) or ::/0 (IPv6) for any
+#    9 source port(s): as 7
+#   10 source address: as 8
+#   11 direction: in or out
+#   12 interface in ("in on IFACE"), or -
+#   13 interface out ("out on IFACE"), or -
+#   14 destination app profile ("to any app NAME"), or -
+#   15 source app profile, or -
+#   16 comment: its text, as "ufw show added" prints it (ufw stores it in hex), tabs and line breaks as
+#      spaces; empty when the rule has none
+# A tuple ufw skips (not 6 to 9 fields, an interface field it cannot read, an unknown log option) is
+# skipped and not counted. Returns 1 and prints nothing when a file ufw reads cannot be read: the
+# defaults, user.rules, or user6.rules when ufw applies IPv6 rules. Only root can read the rule files,
+# so a dry run without root gets 1 (its "ufw show added" fails too). Reads files only.
+ufw_tuples() {
+    local v=4 f line h c i pos act route log dir fin fout dapp sapp
+    local -a t=() files=("$UFW_DIR/user.rules")
+    [[ -r $UFW_DEFAULTS && -r ${files[0]} ]] || return 1
+    if ufw_ipv6_on; then
+        [[ -r $UFW_DIR/user6.rules ]] || return 1
+        files+=("$UFW_DIR/user6.rules")
+    fi
+    for f in "${files[@]}"; do
+        pos=0
+        while IFS= read -r line || [[ -n $line ]]; do
+            [[ $line == '### tuple ###'* ]] || continue
+            c=""
+            # comment= is always last: ufw cuts it off before it reads the tuple
+            if [[ $line == *' comment='* ]]; then
+                h="${line#* comment=}"; line="${line%% comment=*}"
+                h="${h#"${h%%[![:space:]]*}"}"; h="${h%"${h##*[![:space:]]}"}"
+                if [[ $h =~ ^[0-9A-Fa-f]*$ ]]; then
+                    for ((i = 0; i + 1 < ${#h}; i += 2)); do c+="\\x${h:i:2}"; done
+                    printf -v c '%b' "$c"
+                else
+                    c="$h"
+                fi
+                c="${c//[$'\t\n\r']/ }"
+            fi
+            read -ra t <<<"${line#'### tuple ###'}"
+            (( ${#t[@]} >= 6 && ${#t[@]} <= 9 )) || continue
+            dir=in; fin=-; fout=-; dapp=-; sapp=-
+            # 7 or 9 fields end with the direction and interfaces: in, out, in_eth0, out_eth0, in_eth0!out_eth1.
+            # 6 or 8 fields are the old format, without them: in.
+            if (( ${#t[@]} == 7 || ${#t[@]} == 9 )); then
+                h="${t[-1]}"; dir="${h%%_*}"
+                if [[ $h == *_* ]]; then
+                    if [[ $h == *'!'* && $h =~ in_[[:alnum:]_] && $h =~ out_[[:alnum:]_] ]]; then
+                        fin="${h%%!*}"; fin="${fin#*_}"; fout="${h#*!}"; fout="${fout#*_}"
+                    elif [[ $h == in_* ]]; then
+                        fin="${h#*_}"
+                    elif [[ $h == out_* ]]; then
+                        fout="${h#*_}"
+                    else
+                        continue
+                    fi
+                fi
+            fi
+            [[ $dir == in || $dir == out ]] || continue
+            if (( ${#t[@]} >= 8 )); then   # app profiles, spaces written as %20
+                dapp="${t[6]//%20/ }"; sapp="${t[7]//%20/ }"
+            fi
+            # "route:allow_log": route rule, action, log option
+            act="${t[0],,}"; route=-
+            [[ $act == *:* ]] && { route=route; act="${act#*:}"; act="${act%%:*}"; }
+            log=-
+            if [[ $act == *_* ]]; then
+                log="${act#*_}"; log="${log%%_*}"; act="${act%%_*}"
+                [[ $log == log || $log == log-all ]] || continue
+            fi
+            [[ $act == allow || $act == reject || $act == limit ]] || act=deny
+            pos=$((pos + 1))
+            printf '%s\t' "$v" "$pos" "$act" "$route" "$log" "${t[@]:1:5}" "$dir" "$fin" "$fout" "$dapp" "$sapp"
+            printf '%s\n' "$c"
+        done < "$f"
+        v=6
+    done
+}
+
 # ufw_rule_split LINE: one line of "ufw show added" into UFW_R_SPEC (the rule without "ufw" and its
 # comment) and UFW_R_COMMENT (empty when the rule has none). False for the other lines (the header,
 # "(None)"). Globals, not output, so the callers need no subshell.
@@ -2211,7 +2328,7 @@ ufw_plan_cleanup() {
 # by its words and comment, not its number: ufw deletes its IPv6 copy too, and nothing else. Returns 1
 # when a delete fails.
 ufw_prune_rules() {
-    local keep_temp=0 added stale spec c k list="" n=0 failed="" absent="" blocked
+    local keep_temp=0 added stale spec c k w v a wa halves miss nv nm list="" n=0 failed="" absent="" blocked
     local -a words=()
     local -A have=() bad=()
     ssh_move_pending && keep_temp=1
@@ -2235,12 +2352,33 @@ ufw_prune_rules() {
         return 1
     fi
     if [[ $DRY_RUN -eq 0 ]]; then
-        # Every wanted rule must be there now, under the key it has here. Otherwise an add failed or
-        # ufw wrote it another way: the comparison cannot be trusted, and nothing is deleted.
+        # Every wanted rule must be there now, under the key it has here, with its action (its own add, or
+        # a rule held with that action) in each IP version it applies to: "ufw show added" prints a rule
+        # for one IP version like one for both, so the rule files say it (ufw_want_halves). Otherwise an add
+        # failed (ufw skips an IPv6 limit rule the kernel cannot apply and still exits 0) or ufw wrote it
+        # another way: the comparison cannot be trusted, and nothing is deleted. When the rule files cannot
+        # be read, by its key in "ufw show added" alone.
         while IFS= read -r c; do
             ufw_rule_split "$c" && have["$(ufw_rule_key "$UFW_R_SPEC")"]=1
         done <<<"$added"
-        for k in "${UFW_WANT_KEYS[@]}"; do [[ -n ${have[$k]:-} ]] || absent+="${absent:+, }$k"; done
+        ufw_tuples_now
+        for w in "${UFW_WANT[@]}"; do
+            spec="${w%%$'\t'*}"; k="$(ufw_rule_key "$spec")"
+            if halves="$(ufw_want_halves "$spec")"; then
+                wa="$(ufw_rule_action "$spec")"; miss=""; nv=0; nm=0
+                while read -r v a _; do
+                    nv=$((nv + 1))
+                    [[ $a == "$wa" ]] || { nm=$((nm + 1)); miss+="${miss:+ }$v"; }
+                done <<<"$halves"
+                if [[ $nm -eq $nv ]]; then
+                    absent+="${absent:+, }$k"
+                elif [[ $nm -gt 0 ]]; then
+                    absent+="${absent:+, }$k ($(ufw_versions "$miss"))"
+                fi
+            elif [[ -z ${have[$k]:-} ]]; then
+                absent+="${absent:+, }$k"
+            fi
+        done
         if [[ -n $absent ]]; then
             warn "UFW does not show the new rule(s) for ${absent}: the rules of earlier answers are kept (see $LOG_FILE)"
             note "UFW rules of earlier answers kept: no new rule for ${absent}"
@@ -2288,18 +2426,27 @@ ufw_prune_rules() {
 # "WANT_SPEC<tab>WANT_COMMENT<tab>SPEC<tab>COMMENT" for each wanted rule whose key a rule the firewall
 # step does not manage (ufw_fw_owned) holds: the operator's, a panel's, the endlessh step's. The step
 # leaves that rule as it is: adding the wanted one would replace it, comment included, and a later run
-# could then delete it.
+# could then delete it. ufw keeps one rule per key in each IP version, so two rules can show for one key
+# (one for IPv4, one for IPv6, see ufw_tuples): then the one with another action than the wanted rule's.
 ufw_held_rules() {
-    local line w
+    local line w h key pick
     local -A theirs=()
     while IFS= read -r line; do
         ufw_rule_split "$line" || continue
-        ufw_fw_owned "$UFW_R_SPEC" "$UFW_R_COMMENT" ||
-            theirs["$(ufw_rule_key "$UFW_R_SPEC")"]="${UFW_R_SPEC}"$'\t'"${UFW_R_COMMENT}"
+        ufw_fw_owned "$UFW_R_SPEC" "$UFW_R_COMMENT" && continue
+        key="$(ufw_rule_key "$UFW_R_SPEC")"
+        theirs["$key"]+="${UFW_R_SPEC}"$'\t'"${UFW_R_COMMENT}"$'\n'
     done
     for w in "${UFW_WANT[@]}"; do
-        line="${theirs["$(ufw_rule_key "${w%%$'\t'*}")"]:-}"
-        [[ -n $line ]] && printf '%s\t%s\n' "$w" "$line"
+        pick=""
+        while IFS= read -r h; do
+            [[ -n $h ]] || continue
+            [[ -n $pick ]] || pick="$h"
+            if [[ $(ufw_rule_action "${h%%$'\t'*}") != "$(ufw_rule_action "${w%%$'\t'*}")" ]]; then
+                pick="$h"; break
+            fi
+        done <<<"${theirs["$(ufw_rule_key "${w%%$'\t'*}")"]:-}"
+        [[ -n $pick ]] && printf '%s\t%s\n' "$w" "$pick"
     done
     return 0
 }
@@ -2307,12 +2454,133 @@ ufw_held_rules() {
 # ufw_rule_action SPEC: the action of a rule (allow, deny, reject, limit), route or not
 ufw_rule_action() { local s="${1#route }"; printf '%s\n' "${s%% *}"; }
 
-# ufw_keep_held WANT WANT_COMMENT SPEC COMMENT: the firewall step leaves SPEC, a rule it does not manage,
-# in the place of the wanted rule WANT (ufw_held_rules). With the same action, the answer holds: a note.
-# With another one (deny where the answers open a port, allow where they ask for limit), the answer is
-# not applied: a warning, and a to-do with the command that applies it. Returns 1 then.
+# ufw_spec_fields SPEC: SPEC, a rule as "ufw show added" writes it, in the fields of its "### tuple ###"
+# line (ufw_tuples), when it has one of the shapes the firewall step adds (ufw_wanted_rules): "[route ]ACTION
+# PORT/PROTO", "ACTION from ADDR to any port PORT proto PROTO" or "ACTION in on IFACE to any port PORT proto
+# PROTO". Sets UFW_F_ROUTE (route or -), UFW_F_ACTION, UFW_F_IN (the interface, or -), UFW_F_SRC (the
+# source address, or - for any), UFW_F_PORT and UFW_F_PROTO: globals, so the callers need no subshell.
+# False for any other rule.
+ufw_spec_fields() {
+    local a='^(route )?(allow|deny|reject|limit) ' p='([0-9]+(:[0-9]+)?)' pr='(tcp|udp)$'
+    local short="${a}${p}/${pr}" from="${a}from ([0-9A-Fa-f.:/]+) to any port ${p} proto ${pr}"
+    local on="${a}in on ([^ ]+) to any port ${p} proto ${pr}"
+    UFW_F_IN=-; UFW_F_SRC=-
+    if [[ $1 =~ $short ]]; then
+        UFW_F_PORT="${BASH_REMATCH[3]}"; UFW_F_PROTO="${BASH_REMATCH[5]}"
+    elif [[ $1 =~ $from ]]; then
+        UFW_F_SRC="${BASH_REMATCH[3]}"; UFW_F_PORT="${BASH_REMATCH[4]}"; UFW_F_PROTO="${BASH_REMATCH[6]}"
+    elif [[ $1 =~ $on ]]; then
+        UFW_F_IN="${BASH_REMATCH[3]}"; UFW_F_PORT="${BASH_REMATCH[4]}"; UFW_F_PROTO="${BASH_REMATCH[6]}"
+    else
+        return 1
+    fi
+    UFW_F_ROUTE="${BASH_REMATCH[1]:+route}"; UFW_F_ROUTE="${UFW_F_ROUTE:--}"; UFW_F_ACTION="${BASH_REMATCH[2]}"
+}
+
+UFW_TUPLES=""     # ufw_tuples output, read by ufw_tuples_now
+UFW_TUPLES_OK=0   # 1 when it could be read
+UFW_V6=0          # 1 when ufw applies IPv6 rules (ufw_ipv6_on)
+
+# ufw_tuples_now: reads the rule files again into UFW_TUPLES (ufw_tuples). When they cannot be read (a
+# dry run without root), UFW_TUPLES_OK is 0 and the callers go by "ufw show added" alone, as before
+# server-prep read the files.
+ufw_tuples_now() {
+    UFW_TUPLES_OK=0; UFW_V6=0
+    UFW_TUPLES="$(ufw_tuples)" || { UFW_TUPLES=""; return 1; }
+    UFW_TUPLES_OK=1
+    ufw_ipv6_on && UFW_V6=1
+    return 0
+}
+
+# ufw_want_halves SPEC: for each IP version the wanted rule SPEC applies to, "VERSION ACTION OURS": the
+# action of the rule with SPEC's key in that version's rule file, "-" when there is none (ufw keeps one
+# rule per key in each file), and whether the firewall step manages that rule (ufw_fw_owned: 1, so its
+# own add replaces it) or not (0). SPEC applies to the IP version of its source address, or without one
+# to both (IPv4 alone when ufw applies no IPv6 rules). Reads UFW_TUPLES (ufw_tuples_now). False, and
+# prints nothing, when it cannot tell: the files could not be read, SPEC is not one of the shapes the
+# firewall step adds (ufw_spec_fields), or it is an IPv6 rule while ufw applies none.
+ufw_want_halves() {
+    local v any src got rest lg pre="" ver act route log proto dport dst sport tsrc dir tin tout dapp sapp c
+    local -a vers=(4)
+    [[ $UFW_TUPLES_OK -eq 1 ]] && ufw_spec_fields "$1" || return 1
+    if [[ $UFW_F_SRC == - ]]; then
+        [[ $UFW_V6 -eq 1 ]] && vers+=(6)
+    elif [[ $UFW_F_SRC == *:* ]]; then
+        [[ $UFW_V6 -eq 1 ]] || return 1
+        vers=(6)
+    fi
+    [[ $UFW_F_ROUTE == route ]] && pre="route "
+    rest="${1#route }"; rest="${rest#* }"   # SPEC without route and its action
+    for v in "${vers[@]}"; do
+        any=0.0.0.0/0; [[ $v == 6 ]] && any=::/0
+        src="$UFW_F_SRC"; [[ $src == - ]] && src="$any"
+        got="- 0"
+        while IFS=$'\t' read -r ver _ act route log proto dport dst sport tsrc dir tin tout dapp sapp c; do
+            [[ $ver == "$v" && $route == "$UFW_F_ROUTE" && $proto == "$UFW_F_PROTO" && $dport == "$UFW_F_PORT" &&
+                $dst == "$any" && $sport == any && $tsrc == "$src" && $dir == in && $tin == "$UFW_F_IN" &&
+                $tout == - && $dapp == - && $sapp == - ]] || continue
+            # that rule as ufw show added writes it, near enough for ufw_fw_owned
+            lg=""; [[ $log == - ]] || lg=" $log"
+            got="$act 0"
+            ufw_fw_owned "${pre}${act}${lg} ${rest}" "$c" && got="$act 1"
+            break
+        done <<<"$UFW_TUPLES"
+        printf '%s %s\n' "$v" "$got"
+    done
+}
+
+# ufw_held_state WANT SPEC: what the rule files say of the wanted rule WANT, whose key SPEC holds, a rule
+# the firewall step does not manage (ufw_held_rules), from ufw_want_halves:
+#   same     every IP version WANT applies to has a rule with WANT's action: the answer holds
+#   other    one has a rule the step does not manage with another action: the answer is not applied
+#   add 4    (or add 6) SPEC covers IPv6 only (or IPv4 only), and IPv4 (or IPv6) has no rule with WANT's
+#            key, or one the step manages: the step adds WANT for that IP version alone (ufw_half_spec)
+# "ufw show added" prints a rule for one IP version like a rule for both, so SPEC alone cannot tell
+# "same" from "add". When the files cannot tell (ufw_want_halves is false, or they show no rule the step
+# does not manage with WANT's key), by the actions of WANT and SPEC alone, as before: same or other.
+ufw_held_state() {
+    local wa halves v a ours add="" seen=0
+    wa="$(ufw_rule_action "$1")"
+    if halves="$(ufw_want_halves "$1")"; then
+        while read -r v a ours; do
+            if [[ $a == "$wa" ]]; then
+                [[ $ours -eq 1 ]] || seen=1
+            elif [[ $a == - || $ours -eq 1 ]]; then
+                add+=" $v"
+            else
+                echo other; return 0
+            fi
+        done <<<"$halves"
+        if [[ $seen -eq 1 ]]; then
+            if [[ -n $add ]]; then echo "add${add}"; else echo same; fi
+            return 0
+        fi
+    fi
+    if [[ $(ufw_rule_action "$2") == "$wa" ]]; then echo same; else echo other; fi
+}
+
+# ufw_half_spec SPEC VERSION: the rule SPEC (without a source address, see ufw_spec_fields) for one IP
+# version: "from 0.0.0.0/0" (4) or "from ::/0" (6). ufw adds it to that version's file alone, and prints
+# it like SPEC in "ufw show added". False for another rule.
+ufw_half_spec() {
+    local any=0.0.0.0/0 r="" i=""
+    ufw_spec_fields "$1" && [[ $UFW_F_SRC == - ]] || return 1
+    [[ $2 == 6 ]] && any=::/0
+    [[ $UFW_F_ROUTE == route ]] && r="route "
+    [[ $UFW_F_IN == - ]] || i="in on $UFW_F_IN "
+    printf '%s%s %sfrom %s to any port %s proto %s\n' "$r" "$UFW_F_ACTION" "$i" "$any" "$UFW_F_PORT" "$UFW_F_PROTO"
+}
+
+# ufw_versions VERSIONS: "4 6" as "IPv4 and IPv6", for the messages
+ufw_versions() { local s="IPv${1// / and IPv}"; printf '%s\n' "$s"; }
+
+# ufw_keep_held WANT WANT_COMMENT SPEC COMMENT STATE: the firewall step leaves SPEC, a rule it does not
+# manage, in the place of the wanted rule WANT (ufw_held_rules). STATE is ufw_held_state's. same: the
+# answer holds, a note. add 4|6: SPEC covers the other IP version only, a note: step_firewall adds WANT
+# for the IP version SPEC lacks. other (deny where the answers open a port, allow where they ask for
+# limit): the answer is not applied, a warning and a to-do with the command that applies it. Returns 1 then.
 ufw_keep_held() {
-    local want="$1" wc="$2" rule="$3${4:+ # $4}" whose
+    local want="$1" wc="$2" rule="$3${4:+ # $4}" st="$5" whose miss covers=4
     if [[ ${4#"$UFW_TAG"} == "endlessh tarpit" ]]; then
         whose="the endlessh step's UFW rule"
     elif [[ $4 == "$UFW_TAG"* ]]; then
@@ -2320,10 +2588,16 @@ ufw_keep_held() {
     else
         whose="a UFW rule without the server-prep tag"
     fi
-    if [[ $(ufw_rule_action "$3") == "$(ufw_rule_action "$want")" ]]; then
-        note "${whose} left as it is: ${rule}"
-        return 0
-    fi
+    case $st in
+        same)
+            note "${whose} left as it is: ${rule}"
+            return 0 ;;
+        add*)
+            miss="${st#add }"
+            [[ $miss == *4* ]] && covers=6
+            note "${whose} left as it is, but it covers IPv${covers} only: ${rule}. For $(ufw_versions "$miss"), the firewall step adds the rule the answers ask for: ${want}"
+            return 0 ;;
+    esac
     warn "the answers ask for '${want}', but ${whose} is in its place and stays: ${rule}"
     note "not applied: ${want} (${whose} is in its place: ${rule})"
     todo "UFW: the answers ask for '${want}', but ${whose} is in its place: ${rule}. server-prep never changes it. To apply the answers, run (it replaces that rule): sudo ufw ${want} comment '${wc}'"
@@ -2331,23 +2605,28 @@ ufw_keep_held() {
 }
 
 # ufw_unapplied: "ufw show added" on stdin, the wanted rules in UFW_WANT. Prints, ", " between them, the
-# wanted rules that a rule the firewall step does not manage holds with another action (ufw_keep_held
-# returns 1): those answers are not applied. Then the rules of earlier answers must stay, like when a
-# wanted rule is missing: with the operator's "deny from ADDR to any port 822" where ADMIN_IPS asks to
-# allow ADDR, the old server-prep SSH rule may be the only SSH opening left.
+# wanted rules that a rule the firewall step does not manage holds with another action, in either IP
+# version (ufw_held_state other, ufw_keep_held returns 1): those answers are not applied. Then the rules
+# of earlier answers must stay, like when a wanted rule is missing: with the operator's "deny from ADDR to
+# any port 822" where ADMIN_IPS asks to allow ADDR, the old server-prep SSH rule may be the only SSH
+# opening left. A rule of the operator's with the wanted action for one IP version only does not count:
+# step_firewall adds the wanted rule for the other one (ufw_held_state add), and ufw_prune_rules checks
+# both files after its adds.
 ufw_unapplied() {
-    local spec c hspec hc out=""
+    local spec c hspec hc out="" held
+    held="$(ufw_held_rules)"
+    ufw_tuples_now
     while IFS=$'\t' read -r spec c hspec hc; do
         [[ -n $spec ]] || continue
-        [[ $(ufw_rule_action "$hspec") == "$(ufw_rule_action "$spec")" ]] || out+="${out:+, }${spec}"
-    done <<<"$(ufw_held_rules)"
+        [[ $(ufw_held_state "$spec" "$hspec") == other ]] && out+="${out:+, }${spec}"
+    done <<<"$held"
     [[ -z $out ]] || printf '%s\n' "$out"
 }
 
 step_firewall() {
     pkg_install ufw || return 1
-    local before="" was_on=0 spec c hspec hc w e pruned=0 missing=""
-    local -a words=() extra=()
+    local before="" was_on=0 spec c hspec hc w e v pruned=0 missing=""
+    local -a words=() extra=() vers=()
     local -A held=() unapplied=()
     before="$(ufw_state)"
     ufw_status 2>/dev/null | grep -q "Status: active" && was_on=1
@@ -2368,18 +2647,30 @@ step_firewall() {
             warn "no SSH source restriction given: allowing port ${SSH_PORT} from anywhere (rate-limited)"
     done
     # A rule of the operator, a panel or another step with the key of a wanted rule stays as it is
-    # (ufw_held_rules); ufw_keep_held says when the answer is then not applied.
+    # (ufw_held_rules); ufw_keep_held says when the answer is then not applied. The rule files say whether
+    # that rule covers both IP versions (ufw_held_state).
+    ufw_tuples_now
     while IFS=$'\t' read -r spec c hspec hc; do
         [[ -n $spec ]] || continue
-        held["$spec"]=1
-        ufw_keep_held "$spec" "$c" "$hspec" "$hc" || unapplied["$(ufw_rule_key "$spec")"]=1
+        held["$spec"]="$(ufw_held_state "$spec" "$hspec")"
+        ufw_keep_held "$spec" "$c" "$hspec" "$hc" "${held[$spec]}" || unapplied["$(ufw_rule_key "$spec")"]=1
     done <<<"$(ufw_added 2>/dev/null | ufw_held_rules)"
     # Add every wanted rule first, then delete the rules of earlier answers: SSH is never closed.
     for w in "${UFW_WANT[@]}"; do
         spec="${w%%$'\t'*}"
-        [[ -n ${held[$spec]:-} ]] && continue
-        read -ra words <<<"$spec"   # split with read: no pathname expansion of an EXTRA_PORTS entry
-        run ufw "${words[@]}" comment "${w#*$'\t'}"
+        case ${held[$spec]:-} in
+            "")
+                read -ra words <<<"$spec"   # split with read: no pathname expansion of an EXTRA_PORTS entry
+                run ufw "${words[@]}" comment "${w#*$'\t'}" ;;
+            add*)
+                # the held rule covers one IP version: the wanted rule for the other one alone, so ufw
+                # leaves the held rule (and its comment) as it is
+                read -ra vers <<<"${held[$spec]#add}"
+                for v in "${vers[@]}"; do
+                    read -ra words <<<"$(ufw_half_spec "$spec" "$v")"
+                    run ufw "${words[@]}" comment "${w#*$'\t'}"
+                done ;;
+        esac
     done
     if yes_ "$EXPOSE_WEB" && [[ -z ${unapplied[80/tcp]:-}${unapplied[443/tcp]:-}${unapplied[443/udp]:-} ]]; then
         note "80/443 open"

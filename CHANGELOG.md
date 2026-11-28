@@ -28,14 +28,20 @@ Highlights of each release. The full list of merged pull requests is in each
   answers, such as a `deny 80/tcp` with `EXPOSE_WEB=yes`, the run warns and its to-do gives the `ufw` command that
   applies the answers. While such a rule is in the place of a rule the answers ask for, a run that finds rules of
   earlier answers keeps them and fails, so a `deny` of yours for a new SSH source (same address and port) never leaves
-  the server without an SSH rule. An `allow` of yours where the answers ask for `limit` counts too: `ufw show added`
-  prints a rule for IPv6 only (`from ::/0`) like one for both. A wider rule of yours, such as
+  the server without an SSH rule. An `allow` of yours where the answers ask for `limit` counts too, and so does a rule
+  of yours with another action for IPv4 or IPv6 alone. A wider rule of yours, such as
   `deny from 192.168.1.0/24 to any port 822`, is not checked: ufw applies the first rule that matches and adds new rules
   at the end, so read `sudo ufw status numbered` before you change `ADMIN_IPS`. The temporary SSH rules of the old port
   stay while SSH is moving to its new port, also after the automatic login check of `--yes` failed and kept the old
   port: until the SSH step finishes the move. When UFW was on before a run, its `rollback.sh` now also puts back the UFW
   rules and default policies of that time. On a server prepared earlier, run
   `sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only firewall --dry-run` to see what goes.
+- The firewall step reads UFW's rule files (`/etc/ufw/user.rules` for IPv4, `user6.rules` for IPv6) to see whether a
+  rule of yours covers IPv4, IPv6 or both: `ufw show added` prints a rule for one IP version like a rule for both.
+  When a rule of yours has the port and action the answers ask for but covers only one IP version, such as
+  `sudo ufw limit from ::/0 to any port 822 proto tcp`, the step adds the rule the answers ask for the other one and
+  leaves yours as it is: deleting the SSH rules of earlier answers no longer leaves IPv4 without SSH. It also deletes
+  nothing while a new rule is missing for IPv4 or IPv6 ([#248](https://github.com/exceev-consulting/server-prep/issues/248)).
 - `--validate` refuses `0.0.0.0/0` and `::/0` in `ADMIN_IPS` and `PANEL_IP`: they are every address, so SSH would be
   open to everyone and fail2ban and CrowdSec would ban no one. To open SSH to everyone (rate-limited), leave
   `ADMIN_IPS` empty.
