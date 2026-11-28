@@ -561,18 +561,22 @@ sshd_grep() {
 # so each of their values that OWN lacks counts. Only the keywords server-prep sets that decide who
 # logs in and where (ChallengeResponseAuthentication is KbdInteractiveAuthentication's old name), and
 # only global lines: what follows a Match other than "Match all" is conditional, up to the next Match
-# or the end of its file. An included file starts as its Include line stands, so the files of an
-# Include in a conditional block are not read; one that reaches 00-server-prep.conf there still ends
-# the walk, as before (sshd refuses the Port line of 00-server-prep.conf in a Match block). A file
-# read twice counts once, whatever path names it, so an Include loop stops there, and no file is read
-# more than 16 Include levels below the main file. sshd refuses both a loop and a 17th level ("Too
-# many recursive configuration includes"), so these only keep the walk short. A main file with no
-# Include that reaches 00-server-prep.conf makes sshd read none of the settings in that file: the only
-# line is then "MAIN<TAB>Include<TAB>". Without a readable main file, the stock "Include DIR/*.conf"
-# is assumed.
+# or the end of its file. The lines after "Match all" count as global lines, as sshd reads them at
+# start. That is close, not exact: at each connection sshd applies them again over the global values,
+# so the first one for a keyword beats a global line read before it, and one read after
+# 00-server-prep.conf beats that file too, which this walk does not see. An included file starts as
+# its Include line stands, so the files of an Include in a conditional block are not read; one that
+# reaches 00-server-prep.conf there still ends the walk, as before (sshd refuses the Port line of
+# 00-server-prep.conf in a Match block). A file read twice counts once, whatever path names it, so an
+# Include loop stops there, and no file is read more than 16 Include levels below the main file. sshd
+# refuses both a loop and a 17th level ("Too many recursive configuration includes"), so these only
+# keep the walk short. A main file with no Include that reaches 00-server-prep.conf makes sshd read
+# none of the settings in that file: the only line is then "MAIN<TAB>Include<TAB>". Without a readable
+# main file, the stock "Include DIR/*.conf" is assumed.
 # OWN is the text server-prep writes (DIR/00-server-prep.conf by default). That file may not exist
 # yet, or DIR may be a folder that only root can list: a pattern that would match it reaches it all
-# the same (issue #250). Without OWN nothing is printed. Reads files only.
+# the same (issue #250). Any other file in a folder that cannot be listed is missed, since glob gives
+# none of them (the audit says so for DIR only). Without OWN nothing is printed. Reads files only.
 # The same code is in server-prep.sh and server-audit.sh: tests/sshd-dropin-override.sh checks both.
 sshd_dropin_overrides() {
     local dir="$1" own="${2:-$1/00-server-prep.conf}" base="${1%/*}" main="" item d c p f g rec todo=() new=() rd=() IFS=
@@ -605,9 +609,9 @@ sshd_dropin_overrides() {
                     # of an Include line as "I<TAB>COND<TAB>PATTERN", split as sshd does (argv_split):
                     # on blanks outside quotes, a \ keeps a quote, a \ or a blank, and a word that
                     # starts with # starts a comment. Any other global line as "L<TAB>LINE". A Match
-                    # line sets COND to 1 up to the next Match, unless it is "Match all", which sshd
-                    # reads as global. Match lines, blank lines, comments and conditional lines are
-                    # left out.
+                    # line sets COND to 1 up to the next Match, unless it is "Match all", whose lines
+                    # count as global ones (close, not exact: see above). Match lines, blank lines,
+                    # comments and conditional lines other than Include are left out.
                     BEGIN { cond = 0 }
                     {
                         line = $0; sub(/\r$/, "", line); sub(/^[[:space:]]+/, "", line)
@@ -653,7 +657,9 @@ sshd_dropin_overrides() {
                 todo+=("${new[@]}") ;;
         esac
     done | awk '
-        # scan(FILE, LINE): a line sshd reads before 00-server-prep.conf, or one of OWN for FILE ""
+        # scan(FILE, LINE): a line sshd reads before 00-server-prep.conf, or one of OWN for FILE "".
+        # Match lines reach it from OWN only (the walk passes global lines only), so inmatch is reset
+        # after OWN.
         function scan(file, line,    kw, k, val, v, c, t, i) {
             sub(/\r$/, "", line); sub(/^[[:space:]]+/, "", line)
             if (line == "" || line ~ /^#/) return
@@ -757,8 +763,10 @@ else
     ROOT_GLOBAL=${ROOT_GLOBAL,,}; ROOT_EXT=${ROOT_EXT,,}; ROOT_LO=${ROOT_LO,,}
     # The settings of server-prep's 00-server-prep.conf that a file sshd reads first replaces, such as
     # Dokploy's 00-dokploy.conf (issue #204), and the file that sets PermitRootLogin, if one does. Not
-    # when the audit cannot list sshd_config.d (mode 0711, without root): its drop-ins cannot be seen,
-    # so ssh.dropin_override says so instead (issue #250).
+    # when the audit cannot list sshd_config.d (mode 0711 or 0700, without root): its drop-ins cannot be
+    # seen, so ssh.dropin_override says so instead (issue #250). That covers sshd_config.d only: the
+    # files of another folder that an Include names and only root can list are missed without a word,
+    # which the "run as root" note of the PASS stands for.
     SSH_OVR=""
     [[ -r /etc/ssh/sshd_config.d/00-server-prep.conf && -r /etc/ssh/sshd_config.d ]] &&
         SSH_OVR="$(sshd_dropin_overrides /etc/ssh/sshd_config.d)"
@@ -839,13 +847,16 @@ else
     fi
 
     # step: ssh
-    # sshd keeps the first value it reads: a file read before 00-server-prep.conf decides (issue #204)
-    if [[ ! -e /etc/ssh/sshd_config.d/00-server-prep.conf ]]; then
+    # sshd keeps the first value it reads: a file read before 00-server-prep.conf decides (issue #204).
+    # Without root, a sshd_config.d of mode 0711 hides its drop-ins, and one of mode 0700 hides
+    # 00-server-prep.conf too: whether the SSH step ran cannot be told then either.
+    if [[ -d /etc/ssh/sshd_config.d && ! -x /etc/ssh/sshd_config.d ]] ||
+        [[ -r /etc/ssh/sshd_config.d/00-server-prep.conf && ! -r /etc/ssh/sshd_config.d ]]; then
+        result ssh.dropin_override INFO "SSH settings override" "Cannot list the files in /etc/ssh/sshd_config.d, so a drop-in read before 00-server-prep.conf cannot be seen$(need_root_note)"
+    elif [[ ! -e /etc/ssh/sshd_config.d/00-server-prep.conf ]]; then
         result ssh.dropin_override INFO "SSH settings override" "No /etc/ssh/sshd_config.d/00-server-prep.conf: server-prep's SSH step has not run here"
     elif [[ ! -r /etc/ssh/sshd_config.d/00-server-prep.conf ]]; then
         result ssh.dropin_override INFO "SSH settings override" "Cannot read /etc/ssh/sshd_config.d/00-server-prep.conf$(need_root_note)"
-    elif [[ ! -r /etc/ssh/sshd_config.d ]]; then
-        result ssh.dropin_override INFO "SSH settings override" "Cannot list the files in /etc/ssh/sshd_config.d, so a drop-in read before 00-server-prep.conf cannot be seen$(need_root_note)"
     elif [[ $SSH_OVR == *$'\t'Include$'\t'* ]]; then
         result ssh.dropin_override WARN "SSH settings override" "$(sshd_override_text <<<"$SSH_OVR")" \
             "Add the line 'Include /etc/ssh/sshd_config.d/*.conf' at the top of /etc/ssh/sshd_config, then: sudo sshd -t && sudo systemctl reload ssh"

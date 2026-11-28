@@ -86,6 +86,13 @@ expect() {   # expect LABEL WANT [OWN-FILE]: the phrase of sshd_override_text ("
     [[ $got == "$2" ]] || fail "$1: got '$got', want '$2'"
     pass "$1"
 }
+ends() {   # ends LABEL WANT: like expect, but the walk must end within 20 seconds (a loop must not hang it)
+    local got
+    got="$(timeout 20 bash -c "$audit_fns"$'\n''sshd_dropin_overrides "$1" | sshd_override_text' _ "$ssh/sshd_config.d")" ||
+        fail "$1: the walk did not end (status $?)"
+    [[ $got == "$2" ]] || fail "$1: got '$got', want '$2'"
+    pass "$1"
+}
 # What sshd does with the values: it keeps the first value of most keywords, and adds up Port and AllowUsers
 KEEP=': sshd keeps these values, not those of 00-server-prep.conf'
 ADDS=': sshd uses these values as well as those of 00-server-prep.conf'
@@ -147,7 +154,7 @@ setup; put sshd_config.d/00-a.conf 'Match User deploy
     PasswordAuthentication yes
 Match all
 PermitRootLogin yes'
-expect "sshd reads the lines after 'Match all' as global" "00-a.conf is read first and sets PermitRootLogin yes$KEEP"
+expect "the lines after 'Match all' count: sshd applies them to every connection" "00-a.conf is read first and sets PermitRootLogin yes$KEEP"
 
 setup; put sshd_config.d/00-a.conf 'Port 822
 Port 2222
@@ -316,12 +323,12 @@ setup; put sshd_config "Match all
 Include extra.conf
 PermitRootLogin yes
 $GLOB"; put extra.conf 'PasswordAuthentication yes'
-expect "an Include and a line after 'Match all' are global" \
+expect "an Include and a line after 'Match all' count" \
     "$ssh/extra.conf is read first and sets PasswordAuthentication yes; sshd_config sets PermitRootLogin yes before its Include line$KEEP"
 
 setup; put sshd_config.d/00-a.conf 'Include /etc/ssh/sshd_config.d/00-a.conf
 MaxAuthTries 6'
-expect 'a drop-in that includes itself counts once (sshd refuses such a loop), then the glob goes on' \
+ends 'a drop-in that includes itself counts once (sshd refuses such a loop), then the glob goes on' \
     "00-a.conf is read first and sets MaxAuthTries 6$KEEP"
 
 # No 00-server-prep.conf yet: the SSH step passes the text it is about to write (OWN)
@@ -370,13 +377,6 @@ sshd_agrees() {   # sshd_agrees LABEL: sshd -T keeps the values that the functio
     done
     pass "$1: sshd -T keeps the same values"
 }
-ends() {   # ends LABEL WANT: like expect, but the walk must end within 20 seconds (a loop must not hang it)
-    local got
-    got="$(timeout 20 bash -c "$audit_fns"$'\n''sshd_dropin_overrides "$1" | sshd_override_text' _ "$ssh/sshd_config.d")" ||
-        fail "$1: the walk did not end (status $?)"
-    [[ $got == "$2" ]] || fail "$1: got '$got', want '$2'"
-    pass "$1"
-}
 
 setup; mkdir "$ssh/extra"; put sshd_config.d/00-a.conf 'Include /etc/ssh/extra/*.conf'; put extra/root.conf 'PermitRootLogin yes'
 expect 'an Include inside a drop-in: sshd reads its files there, before 00-server-prep.conf' \
@@ -418,7 +418,7 @@ setup; mkdir "$ssh/extra"; put sshd_config.d/00-a.conf 'Match User git
     Include /etc/ssh/extra/git.conf
 Match all
 Include /etc/ssh/extra/all.conf'; put extra/git.conf 'PasswordAuthentication yes'; put extra/all.conf 'MaxAuthTries 6'
-expect "inside a drop-in, an Include in a Match block is conditional, and one after 'Match all' is global" \
+expect "inside a drop-in, an Include in a Match block is conditional, and one after 'Match all' counts" \
     "$ssh/extra/all.conf is read first and sets MaxAuthTries 6$KEEP"
 sshd_agrees 'Include lines in and after a Match block of a drop-in'
 setup; mkdir "$ssh/extra"; put sshd_config "Match User git
@@ -478,6 +478,12 @@ $GLOB"; chmod 0311 "$ssh/sshd_config.d"
     expect "a sshd_config.d that cannot be listed: the glob still reaches 00-server-prep.conf, so no 'no Include line'" \
         "sshd_config sets PermitRootLogin yes before its Include line$KEEP"
     audit_says 'the audit says it cannot list the drop-ins (INFO), and ssh.root_login names no file' \
+        'ssh.dropin_override INFO|Cannot list the files in /etc/ssh/sshd_config.d, so a drop-in read before 00-server-prep.conf cannot be seen (run as root for an exact result)' ''
+    # mode 0700 seen by another user (0200 here): 00-server-prep.conf cannot be seen either, so whether
+    # the SSH step ran cannot be told, and the audit must not say it has not run
+    chmod 0200 "$ssh/sshd_config.d"
+    [[ ! -e $ssh/sshd_config.d/00-server-prep.conf ]] || fail 'a file in a folder of mode 0200 can still be seen here'
+    audit_says 'a sshd_config.d that cannot even be opened: the same INFO, not "has not run here"' \
         'ssh.dropin_override INFO|Cannot list the files in /etc/ssh/sshd_config.d, so a drop-in read before 00-server-prep.conf cannot be seen (run as root for an exact result)' ''
     chmod 0755 "$ssh/sshd_config.d"
 fi

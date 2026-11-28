@@ -79,7 +79,8 @@ Highlights of each release. The full list of merged pull requests is in each
   and name the file that sets the value (`ssh.root_login` names it too). An audit run without root also warned that
   `sshd_config` "has no Include line for 00-server-prep.conf", and said to add a line that was already there, when it
   could not list `/etc/ssh/sshd_config.d` (a folder of mode `0711`). It cannot see the drop-ins then, so
-  `ssh.dropin_override` is now INFO and says so: run the audit as root for the real result.
+  `ssh.dropin_override` is now INFO and says so: run the audit as root for the real result. A folder it could not
+  even open (mode `0700`) gave INFO "server-prep's SSH step has not run here"; it now gives the same INFO.
 - Fix: with `PANEL_ACCESS=tailscale`, the `ips` step whitelisted only the tailnet's IPv4 range (`100.64.0.0/10`) in
   fail2ban and CrowdSec, while SSH also trusts its IPv6 range (`fd7a:115c:a1e0::/48`). A tailnet device that connected
   over IPv6 (MagicDNS can give that address first) could be banned after a few failed logins. Both ranges are now
