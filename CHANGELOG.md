@@ -28,14 +28,13 @@ Highlights of each release. The full list of merged pull requests is in each
   answers, such as a `deny 80/tcp` with `EXPOSE_WEB=yes`, the run warns and its to-do gives the `ufw` command that
   applies the answers. While such a rule is in the place of a rule the answers ask for, a run that finds rules of
   earlier answers keeps them and fails, so a `deny` of yours for a new SSH source (same address and port) never leaves
-  the server without an SSH rule. An `allow` of yours where the answers ask for `limit` counts too, and so does a rule
-  of yours with the right action that UFW has for IPv4 or IPv6 only (`from 0.0.0.0/0` or `from ::/0`): `ufw show added`
-  prints it like one for both, so the run reads UFW's rule files (`/etc/ufw/user.rules` and `user6.rules`) to tell. A
-  wider rule of yours, such as `deny from 192.168.1.0/24 to any port 822`, is not checked: ufw applies the first rule
-  that matches and adds new rules at the end, so read `sudo ufw status numbered` before you change `ADMIN_IPS`. The
-  temporary SSH rules of the old port stay while SSH is moving to its new port, also after the automatic login check of
-  `--yes` failed and kept the old port: until the SSH step finishes the move. When UFW was on before a run, its
-  `rollback.sh` now also puts back the UFW rules and default policies of that time. On a server prepared earlier, run
+  the server without an SSH rule. An `allow` of yours where the answers ask for `limit` counts too: `ufw show added`
+  prints a rule for IPv6 only (`from ::/0`) like one for both. A wider rule of yours, such as
+  `deny from 192.168.1.0/24 to any port 822`, is not checked: ufw applies the first rule that matches and adds new rules
+  at the end, so read `sudo ufw status numbered` before you change `ADMIN_IPS`. The temporary SSH rules of the old port
+  stay while SSH is moving to its new port, also after the automatic login check of `--yes` failed and kept the old
+  port: until the SSH step finishes the move. When UFW was on before a run, its `rollback.sh` now also puts back the UFW
+  rules and default policies of that time. On a server prepared earlier, run
   `sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only firewall --dry-run` to see what goes.
 - `--validate` refuses `0.0.0.0/0` and `::/0` in `ADMIN_IPS` and `PANEL_IP`: they are every address, so SSH would be
   open to everyone and fail2ban and CrowdSec would ban no one. To open SSH to everyone (rate-limited), leave
