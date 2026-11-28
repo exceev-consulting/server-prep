@@ -742,7 +742,8 @@ sc_openship_paths() {
     # 31_aide_apt waits up to 100 s while /var/lib/apt/lists/partial is not empty, and a failed apt-get
     # update leaves the files apt refused there (a mirror out of sync, issue #241). So each call gets
     # 300 s, and the path checks run side by side: in a row, the 120 s limit stopped them after one.
-    got="$(as_root 'ls -A /var/lib/apt/lists/partial' < /dev/null 2>&1)"
+    # stderr is dropped on both ends, so an error never lands under the "not empty" heading below
+    got="$(as_root 'ls -A /var/lib/apt/lists/partial 2>/dev/null' < /dev/null 2>/dev/null)"
     [[ -n $got ]] && printf 'apt lists/partial is not empty, so each aide call waits up to 100 s (31_aide_apt):\n%s\n' \
         "$got" >> "$OUT/$SC_ID.log"
     SSH_LIMIT=300 as_root 'aide --config /etc/aide/aide.conf --config-check' < /dev/null 2>&1 | log_to > /dev/null
