@@ -54,11 +54,11 @@ Highlights of each release. The full list of merged pull requests is in each
   and its number in `sudo ufw status numbered`, and the to-do gives the commands that put the SSH rules above it.
   Meanwhile the plan, `--dry-run` and the run keep the rules of earlier answers, and the run fails. With no rules of
   earlier answers, the run only warns. When UFW is off, the run leaves it off and fails: turning it on would refuse
-  those new SSH logins. The run also keeps an old SSH rule that comes before such a rule of yours and lets in an
-  address the new answers let in. Example: `allow from 192.168.1.50` before your `deny from 192.168.1.0/24`, with new
-  answers that open SSH to everyone. Deleting the old rule would refuse that address, and the to-do says how to keep
-  it in or refuse it. server-prep never moves or changes your rules
-  ([#247](https://github.com/exceev-consulting/server-prep/issues/247)).
+  those new SSH logins. The run also keeps an old rule of server-prep's on the SSH port (an SSH rule, or an extra port
+  or range that holds it) that comes before such a rule of yours and lets in an address the new answers let in.
+  Example: `allow from 192.168.1.50` before your `deny from 192.168.1.0/24`, with new answers that open SSH to
+  everyone. Deleting the old rule would refuse that address, and the to-do says how to keep it in or refuse it.
+  server-prep never moves or changes your rules ([#247](https://github.com/exceev-consulting/server-prep/issues/247)).
 - `--validate` refuses `0.0.0.0/0` and `::/0` in `ADMIN_IPS` and `PANEL_IP`: they are every address, so SSH would be
   open to everyone and fail2ban and CrowdSec would ban no one. To open SSH to everyone (rate-limited), leave
   `ADMIN_IPS` empty.
