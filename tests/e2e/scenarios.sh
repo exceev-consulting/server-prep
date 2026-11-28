@@ -762,8 +762,8 @@ sc_dokploy_overrides() {
 
 # Issue #67: a firewall re-run with other answers deletes the UFW rules server-prep added for the old
 # ones, and only those: the operator's rule and a look-alike (a server-prep comment on another shape)
-# stay. Both sets of answers keep 198.51.100.2, the harness's SSH route, and the CI answers come back
-# at the end for the scenarios after this one.
+# stay. Answers A and B keep 198.51.100.2, the harness's SSH route (answers C drop it: the harness then
+# keeps its own rule for it), and the CI answers come back at the end for the scenarios after this one.
 sc_firewall_rerun() {
     begin firewall-rerun
     local a=/var/tmp/e2e/fw-a.cfg b=/var/tmp/e2e/fw-b.cfg c=/var/tmp/e2e/fw-c.cfg rc sum rule tuples c_ran=0
@@ -825,26 +825,43 @@ sc_firewall_rerun() {
     rule="$(as_root 'ufw status' < /dev/null 2>&1 | grep -E '^(80|443|51820)/(tcp|udp)')"
     [[ -z $rule ]]; check "after B, ufw status has no IPv4 or IPv6 rule for 80, 443 or 51820" $? "$(paste -sd';' <<<"$rule")"
 
-    # Issue #248: the operator's rate-limited SSH rule for IPv6 only ("limit from ::/0", which ufw show
-    # added prints like "limit 822/tcp"), and answers C (B's without SSH sources), which ask for limit
-    # 822/tcp. The step adds it for IPv4 itself before it deletes the old SSH rules. The harness keeps its
+    # Issue #248: rules of the operator for one IP version, which ufw show added prints like rules for both
+    # ("limit from ::/0 to any port 822 proto tcp" as "limit 822/tcp", "allow from 0.0.0.0/0 to any port
+    # 9443 proto tcp" as "allow 9443/tcp"), in the place of rules that answers C ask for: B's answers
+    # without SSH sources (so limit 822/tcp), with 9443/tcp in place of 8080/tcp. The run adds each wanted
+    # rule for the IP version the operator's rule leaves out, leaves the operator's rules as they are, then
+    # deletes the rules of earlier answers (the tailscale0 SSH rule, B's extra port). The harness keeps its
     # own rule for 198.51.100.2 (comment 'e2e harness', so not server-prep's), above the new rate-limited
     # one: SSH stays open to it, and ufw's limit never counts its many connections, with or without the
-    # fix. C keeps B's extra port, so the run with the CI answers still has it to delete.
+    # fix. With IPv6 off in ufw, there is no IPv6 rule to plant: the check is skipped.
     if as_root "grep -qiE '^IPV6=\"?yes\"?[[:space:]]*$' /etc/default/ufw" < /dev/null; then
         c_ran=1
         as_root "sed -e 's|^ADMIN_IPS=.*|ADMIN_IPS=\"\"|' -e 's|^PANEL_ACCESS=.*|PANEL_ACCESS=\"\"|' \
-            -e 's|^PANEL_IP=.*|PANEL_IP=\"\"|' $b > $c &&
+            -e 's|^PANEL_IP=.*|PANEL_IP=\"\"|' -e 's|^EXTRA_PORTS=.*|EXTRA_PORTS=\"9443/tcp\"|' $b > $c &&
             ufw allow from 198.51.100.2 to any port 822 proto tcp comment 'e2e harness' &&
-            ufw limit from ::/0 to any port 822 proto tcp" < /dev/null 2>&1 | log_to > /dev/null
-        check "the answers C, the harness rule and the operator's IPv6-only limit rule are in place" "${PIPESTATUS[0]}"
+            ufw limit from ::/0 to any port 822 proto tcp &&
+            ufw allow from 0.0.0.0/0 to any port 9443 proto tcp" < /dev/null 2>&1 | log_to > /dev/null
+        check "the answers C, the harness rule and the operator's rules for one IP version are in place" "${PIPESTATUS[0]}"
+        UFW_ADDED="$(as_root 'ufw show added' < /dev/null 2>&1)"
+        rule="$(as_root 'ufw status' < /dev/null 2>&1 | grep -E '^9443/tcp( \(v6\))? +ALLOW +Anywhere')"
+        ufw_added_has 'limit 822/tcp' && ufw_added_has 'allow 9443/tcp' && [[ $(grep -c . <<<"$rule") -eq 1 ]]
+        check "ufw show added prints the operator's rules as 'limit 822/tcp' and 'allow 9443/tcp', and ufw status has no IPv6 copy of 9443/tcp" $? \
+            "$(paste -sd';' <<<"$rule")"
         run_prep fw-c-dry --config "$c" --yes --only firewall --dry-run; rc=$?
         check_eq "a dry run with answers C exits 0" "$rc" 0
         grep -qF '[dry-run] ufw limit from 0.0.0.0/0 to any port 822 proto tcp comment server-prep: ssh' "$OUT/$SC_ID.log"
         check "the dry run adds limit 822/tcp for IPv4 alone" $?
+        grep -qF '[dry-run] ufw allow from ::/0 to any port 9443 proto tcp comment server-prep: extra' "$OUT/$SC_ID.log"
+        check "the dry run adds 9443/tcp for IPv6 alone" $?
+        grep -qF '[dry-run] ufw --force delete allow 8080/tcp comment server-prep: extra' "$OUT/$SC_ID.log"
+        check "the dry run prints the delete of B's extra port" $?
         run_prep fw-c --config "$c" --yes --only firewall; rc=$?
         check_eq "the firewall run with answers C exits 0" "$rc" 0
         check_eq "the admin still logs in on 822" "$(ssh_as admin admin "$P822" 'id -un' 2>&1)" admin
+        rule="$(jq -r '.steps[] | select(.name == "firewall") | .details' "$PREP_JSON" 2>/dev/null)"
+        [[ $rule == *'it covers IPv6 only: limit from ::/0 to any port 822 proto tcp.'* &&
+            $rule == *'it covers IPv4 only: allow from 0.0.0.0/0 to any port 9443 proto tcp.'* && $rule != *'not applied'* ]]
+        check "the firewall step notes that each rule of the operator covers one IP version" $? "$rule"
         tuples="$(as_root "grep -h '^### tuple ###' /etc/ufw/user.rules; echo '-- user6.rules'; grep -h '^### tuple ###' /etc/ufw/user6.rules" < /dev/null 2>&1)"
         printf 'tuples after C:\n%s\n' "$tuples" >> "$OUT/$SC_ID.log"
         rule="### tuple ### limit tcp 822 0.0.0.0/0 any 0.0.0.0/0 in comment=$(printf 'server-prep: ssh' | od -An -v -tx1 | tr -d ' \n')"
@@ -852,19 +869,33 @@ sc_firewall_rerun() {
         check "after C, user.rules has server-prep's limit 822/tcp for IPv4" $?
         grep -qxF '### tuple ### limit tcp 822 ::/0 any ::/0 in' <<<"${tuples#*-- user6.rules}"
         check "after C, user6.rules still has the operator's limit rule, without a comment" $?
+        rule="### tuple ### allow tcp 9443 ::/0 any ::/0 in comment=$(printf 'server-prep: extra' | od -An -v -tx1 | tr -d ' \n')"
+        grep -qxF -- "$rule" <<<"${tuples#*-- user6.rules}"
+        check "after C, user6.rules has server-prep's 9443/tcp for IPv6" $?
+        grep -qxF '### tuple ### allow tcp 9443 0.0.0.0/0 any 0.0.0.0/0 in' <<<"${tuples%%-- user6.rules*}"
+        check "after C, user.rules still has the operator's 9443/tcp rule, without a comment" $?
         ! grep -qF 'in_tailscale0' <<<"$tuples"; check "after C, the tailscale0 SSH rule of the CI answers is gone" $?
-        grep -qF '### tuple ### allow tcp 8080 ' <<<"$tuples"; check "after C, B's extra port 8080/tcp is still there" $?
-        # back: the harness rule gets server-prep's comment again. The operator's IPv6-only rule stays for the
-        # run with the CI answers, whose delete of server-prep's IPv4 limit rule (by its words and comment, for
-        # both IP versions) must leave it.
+        ! grep -qF ' 8080 ' <<<"$tuples"; check "after C, B's extra port 8080/tcp is gone" $?
+        rule="$(as_root 'ufw status' < /dev/null 2>&1 | grep -E '^9443/tcp( \(v6\))? +ALLOW +Anywhere')"
+        [[ $(grep -c . <<<"$rule") -eq 2 ]]
+        check "after C, ufw status allows 9443/tcp for IPv4 and IPv6" $? "$(paste -sd';' <<<"$rule")"
+        # the next run reads the step's halves as its own: it adds and deletes nothing
+        sum="$(as_root 'cat /etc/ufw/user.rules /etc/ufw/user6.rules | sha256sum' < /dev/null)"
+        run_prep fw-c2 --config "$c" --yes --only firewall; rc=$?
+        check_eq "a second firewall run with answers C exits 0" "$rc" 0
+        check_eq "the second run with answers C changes no UFW rule" \
+            "$(as_root 'cat /etc/ufw/user.rules /etc/ufw/user6.rules | sha256sum' < /dev/null)" "$sum"
+        # back: the harness rule gets server-prep's comment again. The operator's rules for one IP version stay
+        # for the run with the CI answers, whose deletes of server-prep's halves (by their words and comment,
+        # for both IP versions) must leave them.
         as_root "ufw allow from 198.51.100.2 to any port 822 proto tcp comment 'server-prep: ssh admin'" \
             < /dev/null 2>&1 | log_to > /dev/null
         check "the admin rule has its comment back" "${PIPESTATUS[0]}"
     else
-        printf 'IPV6 is not yes in /etc/default/ufw: the check of an IPv6-only rule (issue #248) is skipped\n' >> "$OUT/$SC_ID.log"
+        printf 'IPV6 is not yes in /etc/default/ufw: the check of rules for one IP version (issue #248) is skipped\n' >> "$OUT/$SC_ID.log"
     fi
 
-    # Back to the CI answers: the planted rules go by hand, B's extra port with the run
+    # Back to the CI answers: the planted rules go by hand, the extra port of B (or C) with the run
     as_root "ufw delete allow from 192.0.2.10 to any port 9100 proto tcp && ufw delete allow 8443/tcp" \
         < /dev/null 2>&1 | log_to > /dev/null
     run_prep fw-ci --config "$VM_CFG" --yes --only firewall; rc=$?
@@ -873,16 +904,23 @@ sc_firewall_rerun() {
     printf 'ufw show added after the CI answers:\n%s\n' "$UFW_ADDED" >> "$OUT/$SC_ID.log"
     ! grep -qF '8080/tcp' <<<"$UFW_ADDED"; check "with the CI answers again, B's extra port is gone" $?
     if [[ $c_ran -eq 1 ]]; then
-        ! grep -qF "limit 822/tcp comment 'server-prep: ssh'" <<<"$UFW_ADDED"
-        check "with the CI answers again, the limit 822/tcp rule of answers C is gone" $?
+        ! grep -qE "^ufw (limit 822/tcp|allow 9443/tcp|route allow 9443/tcp) comment 'server-prep: " <<<"$UFW_ADDED"
+        check "with the CI answers again, the rules of answers C are gone" $?
         tuples="$(as_root "grep -h '^### tuple ###' /etc/ufw/user.rules; echo '-- user6.rules'; grep -h '^### tuple ###' /etc/ufw/user6.rules" < /dev/null 2>&1)"
         printf 'tuples after the CI answers:\n%s\n' "$tuples" >> "$OUT/$SC_ID.log"
         ! grep -qF '### tuple ### limit tcp 822 ' <<<"${tuples%%-- user6.rules*}"
         check "with the CI answers again, user.rules has no limit rule for 822" $?
         grep -qxF '### tuple ### limit tcp 822 ::/0 any ::/0 in' <<<"${tuples#*-- user6.rules}"
         check "with the CI answers again, user6.rules still has the operator's limit rule (no comment)" $?
-        as_root "ufw delete limit from ::/0 to any port 822 proto tcp" < /dev/null 2>&1 | log_to > /dev/null
-        check "the operator's IPv6-only rule is deleted" "${PIPESTATUS[0]}"
+        ! grep -qF ' 9443 ' <<<"${tuples#*-- user6.rules}"
+        check "with the CI answers again, user6.rules has no rule for 9443" $?
+        grep -qxF '### tuple ### allow tcp 9443 0.0.0.0/0 any 0.0.0.0/0 in' <<<"${tuples%%-- user6.rules*}"
+        check "with the CI answers again, user.rules still has the operator's 9443/tcp rule (no comment)" $?
+        as_root "ufw delete limit from ::/0 to any port 822 proto tcp &&
+            ufw delete allow from 0.0.0.0/0 to any port 9443 proto tcp" < /dev/null 2>&1 | log_to > /dev/null
+        check "the operator's rules for one IP version are deleted" "${PIPESTATUS[0]}"
+        UFW_ADDED="$(as_root 'ufw show added' < /dev/null 2>&1)"
+        ! grep -qE '(9443/tcp|limit 822/tcp)' <<<"$UFW_ADDED"; check "no rule for 9443/tcp or limit 822/tcp is left" $?
     fi
     finish
 }
