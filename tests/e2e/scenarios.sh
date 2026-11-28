@@ -638,7 +638,7 @@ f2b_whitelist() {   # the sshd jail's ignoreip as fail2ban has it, one entry per
 # step put the whitelist back. Dokploy's files go at the end, so later scenarios see the prepared server.
 sc_dokploy_overrides() {
     begin dokploy-overrides
-    local rc st msg got ip bad
+    local rc st msg got ip bad mode
     # sshd -T and the audit read the files, so SSH needs no reload. Dokploy restarts fail2ban.
     as_root 'install -m 644 /dev/stdin /etc/ssh/sshd_config.d/00-dokploy.conf' <<<"$DOKPLOY_SSHD"
     check "Dokploy's 00-dokploy.conf is in place" $?
@@ -696,6 +696,36 @@ sc_dokploy_overrides() {
     for ip in 100.64.0.0/10 fd7a:115c:a1e0::/48 198.51.100.2; do grep -qxF -- "$ip" <<<"$got" || bad+=" missing $ip"; done
     grep -qxF 203.0.113.5 <<<"$got" && bad+=" still 203.0.113.5"
     [[ -z $bad ]]; check "without dokploy.local, the whitelist is server-prep's again" $? "$bad"
+
+    # Issue #250: an Include inside a drop-in, and a sshd_config.d that only root can list. SSH is not
+    # reloaded (only sshd -t, sshd -T and the audit read these files), and they go before the end.
+    mode="$(as_root 'stat -c %a /etc/ssh/sshd_config.d' < /dev/null)"
+    [[ $mode =~ ^[0-7]{3,4}$ ]] || mode=755   # the mode of Debian and Ubuntu
+    as_root 'install -d -m 755 /etc/ssh/e2e-nested.d &&
+        echo "Include /etc/ssh/e2e-nested.d/*.conf" | install -m 644 /dev/stdin /etc/ssh/sshd_config.d/00-e2e-nested.conf &&
+        echo "MaxAuthTries 6" | install -m 644 /dev/stdin /etc/ssh/e2e-nested.d/max.conf && sshd -t' < /dev/null 2>&1 | log_to > /dev/null
+    check "a drop-in that includes /etc/ssh/e2e-nested.d/*.conf is in place, and sshd -t passes" "${PIPESTATUS[0]}"
+    run_audit nested
+    if [[ -n "$AUDIT_JSON" ]]; then
+        st="$(audit_status ssh.dropin_override)"; msg="$(audit_message ssh.dropin_override)"
+        [[ $st == WARN && $msg == *"/etc/ssh/e2e-nested.d/max.conf is read first and sets MaxAuthTries 6"* ]]
+        check "ssh.dropin_override names the file that the drop-in includes: /etc/ssh/e2e-nested.d/max.conf" $? "$st: ${msg:0:300}"
+    else
+        check "the audit writes a JSON report" 1
+    fi
+    # Without root, a sshd_config.d of mode 0711 cannot be listed: INFO, not a false "no Include line".
+    # The mode goes back on its own line, whatever happens before it.
+    as_root "chmod 0711 /etc/ssh/sshd_config.d && install -m 755 $VM_REPO/server-audit.sh /var/tmp/e2e/server-audit-user.sh &&
+        rm -f /tmp/e2e-audit-user.json && (cd / && runuser -u nobody -- bash /var/tmp/e2e/server-audit-user.sh \
+            --no-color --no-network --json /tmp/e2e-audit-user.json > /dev/null 2>&1)
+        chmod $mode /etc/ssh/sshd_config.d; cat /tmp/e2e-audit-user.json" < /dev/null > "$OUT/audit-user.json" 2>> "$OUT/$SC_ID.log"
+    st="$(jq -r '[.checks[] | select(.id == "ssh.dropin_override") | .status] | first // "absent"' "$OUT/audit-user.json" 2>/dev/null)"
+    msg="$(jq -r '[.checks[] | select(.id == "ssh.dropin_override") | .message] | first // "absent"' "$OUT/audit-user.json" 2>/dev/null)"
+    [[ $st == INFO && $msg == "Cannot list the files in /etc/ssh/sshd_config.d"* ]]
+    check "an audit without root, sshd_config.d at mode 0711: ssh.dropin_override says it cannot list the drop-ins (INFO)" $? "$st: ${msg:0:300}"
+    got="$(as_root 'rm -rf /etc/ssh/e2e-nested.d /etc/ssh/sshd_config.d/00-e2e-nested.conf /var/tmp/e2e/server-audit-user.sh /tmp/e2e-audit-user.json &&
+        stat -c %a /etc/ssh/sshd_config.d' < /dev/null)"
+    check_eq "the nested Include files are deleted, and sshd_config.d has its mode back" "$got" "$mode"
     finish
 }
 
