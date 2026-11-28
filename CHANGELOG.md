@@ -5,6 +5,21 @@ Highlights of each release. The full list of merged pull requests is in each
 
 ## [Unreleased]
 
+- Security: `server-prep.sh --yes` answered yes to every question, even the safety ones whose default is no, and
+  closed the old SSH port without any login test ([#65](https://github.com/exceev-consulting/server-prep/issues/65)).
+  It went on with the SSH step when the admin had no SSH key (only the console could log in afterwards), restarted
+  running containers to apply Docker's log rotation, and stopped the SSH step's 10-minute rollback at once. `--yes`
+  now answers each question with its default: the SSH step is skipped when the admin has no key, and the Docker restart
+  becomes a to-do. The new `--force` answers yes to those questions, with `--yes` only (alone, it does nothing). Instead
+  of the operator's test from a second terminal, a run with `--yes` now checks the login on the server before it closes
+  the old port, and logs each check: sshd listens on the new port, `sshd -T` allows the admin a key login (`AllowUsers`,
+  `DenyUsers`, the groups, `Match`), the admin has a key, UFW (when it is on) lets the new port in, and an SSH handshake
+  on `127.0.0.1` works. If one fails, the old port and its temporary UFW rules stay, the rollback timer puts back the
+  SSH configuration from before the run after 10 minutes, and the step fails with a to-do that names the check and says
+  to finish with an interactive run of `--only ssh,endlessh`. When `--force` went on with no key for the admin, the
+  check skips only the key check, as the `s` answer of an interactive run skips the test, logs it (the admin can then
+  log in only on the console) and adds a to-do to add a key. The check cannot see a firewall outside the server (a cloud
+  security group) or the operator's key: keep the first run on a server interactive.
 - `server-preconfig.sh --check --json` names the SSH boot check `pre.ssh_boot` on Ubuntu 24.04 and 26.04 too, as the
   guide says. Where SSH starts from `ssh.socket`, the id was `pre.ssh.socket_boot`; now only the message names `ssh.socket`.
 - `server-preconfig.sh` no longer fails with `--yes` (or Enter) when the server's current name has capitals or a
@@ -15,8 +30,83 @@ Highlights of each release. The full list of merged pull requests is in each
   `manage_etc_hosts: false`) so the next boot does not undo the hostname or `/etc/hosts`, and `--check` reports it
   (`pre.cloud_init_hostname`, INFO when cloud-init is disabled, as on Ubuntu installed from the ISO). A `cloud.cfg.d`
   file read after the drop-in still wins: the run and `--check` name it.
+- Fix: a re-run from the saved answers
+  (`sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only <step> --yes`) now does what the first run
+  did. When you keep every service, the answers say `DISABLE_SERVICES=none` instead of an empty value, which a `--yes`
+  run read as "disable them all"; the saved list holds the services you chose to disable. When none of them is
+  installed, nothing is asked and the answers keep the whole list, so a re-run disables one installed later: the
+  questions say so. The `telegram` step keeps the bot token already in `/etc/server-prep/telegram.env`, quoted or not,
+  without showing it. At a question that shows `(- = ...)`, type `-` (or `none`) to empty an answer, such as the extra
+  ports or the allowed SSH sources; on a re-run from the saved answers, Enter keeps it empty. The firewall step still
+  only adds rules: the to-do names the ports and sources you removed, with the commands to delete their rules. With no
+  allowed SSH source and only the panel's public IP, the plan warns that you will be locked out and `Proceed?`
+  defaults to no, so a `--yes` run stops there before any change: add your IP or network to `ADMIN_IPS`, or use
+  `--yes --force` only with a console at hand. Answers saved by 1.1.1 or older hold an empty `DISABLE_SERVICES` when
+  you kept every service: set `DISABLE_SERVICES=none` there before a `--yes` re-run. `--validate`, the plan and the
+  to-do of a run from those answers say so, and the questions warn before the first service. A `--yes` run without the
+  `services` step keeps that empty value in the answers, so the next run with it still warns.
+- Fix: saving the SSH or Fail2ban tab of Dokploy's server Security dialog (Dokploy 0.31 and later) undid two
+  protections of server-prep without a word. `00-dokploy.conf` is read before `00-server-prep.conf`, so root could log
+  in with a key from any address (`PermitRootLogin prohibit-password`), and `jail.d/dokploy.local` replaced fail2ban's
+  whitelist, so the office IP or a tailnet device could be banned. The `ips` step now also writes
+  `/etc/fail2ban/jail.d/zz-server-prep.local`, read after such files, which keeps their whitelist and adds the tailnet
+  range, `PANEL_IP` and `ADMIN_IPS` back to the sshd jail. It needs `jail.local`: delete both or neither, or fail2ban
+  does not start. `rollback.sh` deletes it, and restarts fail2ban once it has put back fail2ban's files. The SSH step
+  warns and adds a to-do when a file read first changes one of its login settings or adds users, or when
+  `sshd_config` has no `Include` of `sshd_config.d`, even when it stops because the admin has no SSH key. In a run
+  with `--yes`, the to-do of a failed automatic login check points to that file: the check reads `sshd -T`, which
+  applies it. The audit has two new checks, both WARN in those cases:
+  `ssh.dropin_override` names the file and the settings (`ssh.root_login` names it too), and `ips.f2b_ignoreip` lists
+  the addresses missing from the whitelist and the file that set it, or says that `zz-server-prep.local` is left
+  without `jail.local`. It and `ips.f2b_sshd_jail` read the jail files as fail2ban does: a value goes on over lines
+  indented deeper than its option, and ` ;` starts a comment. The wiki's Panels page says which tabs of the dialog to
+  use on a prepared server and how to undo a save. On a server prepared earlier, run
+  `sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only ips --yes`.
+- Fix: the SSH step and the audit check `ssh.dropin_override` missed the SSH settings read after a selective `Include`
+  in `sshd_config`, such as `Include /etc/ssh/sshd_config.d/50-cloud-init.conf` above the `Include` of
+  `sshd_config.d/*.conf`. They stopped reading the main file at that first `Include`, so a `PermitRootLogin yes` between
+  the two lines went unreported, and so did the lines of the file it names, which sshd reads there, before
+  `00-server-prep.conf`, even though its name sorts after it. They now read each `Include` where it stands, as sshd
+  does, up to the one that reaches `00-server-prep.conf`. A file outside `sshd_config.d` is named by its full path, and
+  the step reports its `Port` lines, which it does not comment out. When no `Include` reaches `00-server-prep.conf`, the
+  message now says that `sshd_config` has no `Include` line for it. A line after `Match all`, which sshd reads as global
+  again, now counts too, and an `Include` inside a `Match` block is read as conditional. The stock `sshd_config` of
+  Debian and Ubuntu has a single `Include` of `sshd_config.d/*.conf`, so only hand-made layouts were affected.
+- Fix: with `PANEL_ACCESS=tailscale`, the `ips` step whitelisted only the tailnet's IPv4 range (`100.64.0.0/10`) in
+  fail2ban and CrowdSec, while SSH also trusts its IPv6 range (`fd7a:115c:a1e0::/48`). A tailnet device that connected
+  over IPv6 (MagicDNS can give that address first) could be banned after a few failed logins. Both ranges are now
+  whitelisted, and the audit's `ips.f2b_ignoreip` warns when the IPv6 one is missing. On a server prepared earlier, run
+  `sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only ips --dry-run`, then the same command with
+  `--yes`. The `PANEL_ACCESS` help in `server-prep.conf.example` and the setup console now names both ranges.
+- Fix: on a server whose containers log to the journal or to a log server (`"log-driver": "journald"`, `syslog`,
+  `gelf`... in `/etc/docker/daemon.json`), the `docker` step added `max-size` and `max-file` to that driver, which
+  refuses them, so Docker did not start again: right after the run, or at the next restart, update or reboot when
+  containers were running. The step still said CHANGED, and the audit's `dock.log_rotation` passed. The step now
+  adds log rotation only for the `json-file` (Docker's default) and `local` drivers, and leaves `daemon.json` as it is
+  for another driver. A logging plugin, such as Loki's, no longer gets them either: when it keeps a copy of the logs on
+  the server, set its `max-size` and `max-file` yourself. When `max-size` or `max-file` is already set for a driver
+  that refuses them, the step fails and adds a to-do with the command that removes them. A failed Docker restart also
+  fails the step, with a to-do.
+  `dock.log_rotation` reads the driver: PASS for `local` and `journald`, which limit their own size, FAIL when Docker
+  will not start because of these options, and INFO for another driver.
+- `server-audit.sh`: a control character, such as the escape character, in a file or process name that a check
+  reports (`kern.suid`, `kern.world_writable`, `net.exposure`) no longer makes the `--json` report invalid or reaches
+  your terminal as an escape sequence. Any local user can create such a name. The JSON report writes these characters
+  as `\u00XX` escapes, so `jq -r` still gives back the exact name, and the screen shows each one as `?` (a tab or a
+  newline as a space). The screen does the same for the C1 controls in UTF-8, such as U+009B, which xterm and GNOME
+  Terminal read as the start of an escape sequence.
+- The saved answers (`/etc/server-prep/server-prep.conf`) now keep `LAPTOP_MODE`, so a re-run with `--config` keeps
+  laptop server mode on a machine without a battery (an older saved file gets the line at its next run). The file
+  overrides the environment, so the audit's `sys.laptop` fix hint now says to set `LAPTOP_MODE=yes` in it instead of
+  using `sudo env LAPTOP_MODE=yes`. `server-prep.conf.example` now lists `AUDIT_SCRIPT` (empty = found automatically).
+  The new `scripts/check-consistency.sh` fails when any of these drift apart: the step list, the `run_step` calls, the
+  step functions, the README step table, the config example, the saved answers, the plan summary, the secret prompts
+  and the audit checks (each step's check is marked with a `# step:` comment). `scripts/check.sh` and
+  `tests/exit-status.sh` run it (#35).
 - The setup console, the brand guidelines and the E2E reports moved to <https://server-prep.exceev.com/>. Links to
   the old address, `exceev-consulting.github.io/server-prep/`, redirect there.
+- The README and the wiki said the audit has 59 checks, an old count. `scripts/gen-data.sh` now writes the real number
+  into them, and `scripts/gen-data.sh --check` fails, with the file and line, when one gives another number.
 - `rollback.sh` could lock you out after a run that moved SSH: SSH went back to its old port (often 22), but UFW,
   which the run turned on, no longer allowed that port, and Endlessh still held port 22 when another run had installed
   it. Before it restarts SSH, it now stops Endlessh whenever it is on and SSH goes back to 22, allows the old SSH port in
@@ -172,6 +262,16 @@ Highlights of each release. The full list of merged pull requests is in each
   (`ufw allow proto tcp from any to any`, shown as `Anywhere/tcp`) now counts too. On servers with such rules the count
   can rise to a WARN (4 ports or more) or a FAIL (6 or more); on a FAIL, `server-audit.sh` exits 1. Servers set up
   only by server-prep are not affected: its firewall step adds port rules, not profiles.
+- **Security fix:** the audit's "Exposed TCP ports" check listed a port as firewalled when a UFW rule opened it to one
+  of the server's own addresses (`ufw allow to 203.0.113.10 port 80 proto tcp`, shown as `203.0.113.10 80/tcp`) or to
+  a network that holds one, so it did not count a port open to the internet. Such a rule now counts like a rule to any
+  address for the sockets that listen on that address, or on all addresses of its family (an IPv4 rule never opens a
+  socket bound to an IPv6 address, and the reverse). Private and tailnet addresses count too: behind 1:1 NAT or a port
+  forward, the internet reaches the server on one. A rule to an address the server does not have, or to a link-local
+  one (`fe80::`), still opens nothing.
+  On servers with such rules the count can rise to a WARN (4 ports or more) or a FAIL (6 or more); on a FAIL,
+  `server-audit.sh` exits 1. Servers set up only by server-prep are not affected: its firewall step adds rules without
+  a destination address.
 - `server-prep.sh` exits 1 when a step fails or the run stops early, and an unknown `--only` or
   `--skip` name exits 2 with the valid steps.
 - Avoid an unset-variable error when `server-prep.sh` is passed to bash through standard input or `bash -c`.
@@ -214,6 +314,16 @@ Highlights of each release. The full list of merged pull requests is in each
 - Codex now finds the four skills (`new-server`, `audit-review`, `monitoring`, `add-step`): `.agents/skills` is a link
   to `.claude/skills`, so Claude Code and Codex read the same files. In Codex, type `$new-server` or pick a skill from
   `/skills`. On Windows, clone with symlinks turned on (see `AGENTS.md`).
+- Fix: `server-preconfig.sh --static-ip` left part of the old interface block active in `/etc/network/interfaces`
+  when the block had a comment, a blank line or an unindented line in the middle, as in the block the Debian installer
+  writes for a fixed IP. The lines after it, such as `dns-nameservers`, then became options of the loopback interface
+  `lo`. The script now comments out every line of the old block, up to the next `iface`, `auto`, `allow-*`, `source` or
+  other stanza line, and leaves comments and blank lines as they are. A re-run also repairs a file an older version
+  left half commented out.
+- `scripts/check.sh --only docs` checks the workflows and the Markdown files: actionlint on `.github/workflows/`,
+  yamllint on `.github/`, markdownlint-cli2 on the Markdown files, and lychee (offline) on relative links and their
+  anchors. Their settings are in `.yamllint.yml`, `.markdownlint-cli2.yaml` and `lychee.toml`. No CI job runs this
+  section yet (part of #39).
 
 ## [1.1.1] - 2026-10-19
 

@@ -115,6 +115,17 @@ CURRENT_CAT="general"
 
 out() { [[ $QUIET -eq 1 ]] || printf '%s\n' "$*"; }
 
+# tty_safe TEXT: TEXT for the terminal. Tabs and newlines become spaces and any other control character a '?',
+# as ls shows them, so an escape sequence in a file or process name never reaches the screen. Under LC_ALL=C,
+# [[:cntrl:]] matches the C0 controls and DEL only, so the C1 controls in UTF-8 (U+0080 to U+009F, the bytes
+# C2 80 to C2 9F) are replaced first: xterm and VTE terminals read U+009B as CSI and U+009D as OSC. Other UTF-8
+# characters, such as 'é' or a no-break space, stay.
+tty_safe() {
+    local s="${1//[$'\t\n']/ }"
+    s=${s//$'\xc2'[$'\x80'-$'\x9f']/?}
+    printf '%s' "${s//[[:cntrl:]]/?}"
+}
+
 section() {
     CURRENT_CAT="$1"
     out ""
@@ -129,9 +140,9 @@ result() {
     case "$status" in
         PASS) color=$C_GREEN ;; WARN) color=$C_YELLOW ;; FAIL) color=$C_RED ;; *) color=$C_GRAY ;;
     esac
-    out "${color}[${status}]${C_0} ${title} ${C_GRAY}- ${msg}${C_0}"
+    out "${color}[${status}]${C_0} $(tty_safe "$title") ${C_GRAY}- $(tty_safe "$msg")${C_0}"
     if [[ -n "$fix" && "$status" != "PASS" && "$status" != "INFO" ]]; then
-        out "       ${C_GRAY}fix: ${fix}${C_0}"
+        out "       ${C_GRAY}fix: $(tty_safe "$fix")${C_0}"
     fi
 }
 
@@ -314,6 +325,7 @@ else
     result sys.reboot PASS "Reboot required" "No reboot pending"
 fi
 
+# step: update
 if have timedatectl; then
     if [[ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" == "yes" ]]; then
         result sys.time PASS "Time sync" "Clock is NTP-synchronized"
@@ -342,6 +354,7 @@ lid_ignored() {
 # Laptop server mode (the laptop step). server-preconfig.sh masks the same sleep targets and sets
 # HandleLidSwitch=ignore on every server, so the check runs only on a machine with a battery or with
 # the laptop step's own drop-in (LAPTOP_MODE=yes), never as a "laptop" line on a VPS.
+# step: laptop
 HAS_BAT=0; ls /sys/class/power_supply/BAT* >/dev/null 2>&1 && HAS_BAT=1
 if [[ $HAS_BAT -eq 1 || -f /etc/systemd/logind.conf.d/50-server-prep-lid.conf ]]; then
     # the configured files, not the running logind: the laptop step applies the lid setting at the next reboot
@@ -366,9 +379,15 @@ if [[ $HAS_BAT -eq 1 || -f /etc/systemd/logind.conf.d/50-server-prep-lid.conf ]]
     if [[ $LID_OK -eq 1 && ${#LAPTOP_BAD[@]} -eq 0 ]]; then
         result sys.laptop INFO "Laptop server mode" "$laptop_msg"
     else
-        # without a battery the step runs only with LAPTOP_MODE=yes, and the saved answers do not keep it
-        laptop_env=""; [[ $HAS_BAT -eq 1 ]] || laptop_env="env LAPTOP_MODE=yes "
-        result sys.laptop INFO "Laptop server mode" "$laptop_msg" "sudo ${laptop_env}./server-prep.sh --config /etc/server-prep/server-prep.conf --only laptop --yes"
+        # The step runs with a battery unless LAPTOP_MODE=no, and without one only with LAPTOP_MODE=yes. The
+        # saved answers keep LAPTOP_MODE and are read after the environment, so "env LAPTOP_MODE=yes" would
+        # not override them: the hint says to set it in that file. The file is root only: without root the
+        # grep finds nothing.
+        laptop_fix="sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only laptop --yes"
+        if [[ $HAS_BAT -eq 0 ]] || grep -qsE "^LAPTOP_MODE=(no|\"no\"|'no')[[:space:]]*(#.*)?\$" /etc/server-prep/server-prep.conf; then
+            laptop_fix="set LAPTOP_MODE=yes in /etc/server-prep/server-prep.conf (add the line if it is missing), then run: ${laptop_fix}"
+        fi
+        result sys.laptop INFO "Laptop server mode" "$laptop_msg" "$laptop_fix"
     fi
 fi
 
@@ -389,6 +408,7 @@ if have apt-get; then
         [[ -n "$newest" ]] && LISTS_AGE=$(( ( $(date +%s) - ${newest%.*} ) / 3600 ))
     fi
     age_note=""; [[ -n "$LISTS_AGE" ]] && age_note=" (package lists ${LISTS_AGE}h old)"
+    # step: update
     if [[ $SEC_UPD -gt 0 ]]; then
         result upd.security FAIL "Security updates" "${SEC_UPD} security update(s) pending, ${TOTAL_UPD} total${age_note}" "sudo apt update && sudo apt full-upgrade"
     elif [[ $TOTAL_UPD -gt 0 ]]; then
@@ -397,6 +417,7 @@ if have apt-get; then
         result upd.security PASS "Security updates" "System is up to date${age_note}"
     fi
 
+    # step: unattended
     if dpkg-query -W -f='${Status}' unattended-upgrades 2>/dev/null | grep -q "ok installed"; then
         if apt-config dump 2>/dev/null | grep -q 'APT::Periodic::Unattended-Upgrade "1"'; then
             result upd.unattended PASS "Automatic security updates" "unattended-upgrades is installed and enabled"
@@ -528,10 +549,167 @@ sshd_grep() {
     grep -hiE "^[[:space:]]*${key}[[:space:]]" /etc/ssh/sshd_config.d/*.conf /etc/ssh/sshd_config 2>/dev/null \
         | head -1 | awk '{print $2}'
 }
+# sshd_dropin_overrides DIR [OWN]: the lines sshd reads before server-prep's DIR/00-server-prep.conf
+# and keeps instead of its values, one "FILE<TAB>Keyword<TAB>value" line each, in sshd's read order.
+# sshd keeps the first value it reads for a keyword. It reads the main sshd_config next to DIR line by
+# line, and the files of an Include line where that line stands: each pattern in turn (one without a
+# leading / is in the main file's folder), its files in byte (C) order. So a line wins when sshd
+# reads it before the Include that reaches 00-server-prep.conf (DIR/*.conf, or that file by name): in
+# the main file, in a drop-in whose name sorts first (Dokploy's 00-dokploy.conf), or in a file that
+# an earlier Include names, even one whose name sorts after it (issue #238). Port and AllowUsers add
+# up instead, so each of their values that OWN lacks counts. Only the keywords server-prep sets that
+# decide who logs in and where (ChallengeResponseAuthentication is KbdInteractiveAuthentication's old
+# name), and only global lines: what follows a Match other than "Match all" is conditional, up to the
+# next Match or the end of its file. An included file starts as its Include line stands, so the files
+# of an Include in a conditional block are not read; one that reaches 00-server-prep.conf there still
+# ends the walk, as before (sshd refuses the Port line of 00-server-prep.conf in a Match block). A
+# file read twice counts once, whatever path names it. An Include inside an included file is not
+# followed (no stock layout has one). A main file with no Include that reaches 00-server-prep.conf
+# makes sshd read none of the settings in that file: the only line is then "MAIN<TAB>Include<TAB>".
+# Without a readable main file, the stock "Include DIR/*.conf" is assumed.
+# OWN is the text server-prep writes (DIR/00-server-prep.conf by default). That file may not exist
+# yet: a pattern that would match it reaches it all the same. Without OWN nothing is printed. Reads
+# files only.
+# The same code is in server-prep.sh and server-audit.sh: tests/sshd-dropin-override.sh checks both.
+sshd_dropin_overrides() {
+    local dir="$1" own="${2:-$1/00-server-prep.conf}" base="${1%/*}" main="" l p f d i hits incs=() IFS=
+    [[ -r $own ]] || return 0
+    [[ -f $base/sshd_config && -r $base/sshd_config ]] && main="$base/sshd_config"
+    # The files each Include line of the main file reads, as "LINE FILE" pairs, up to 00-server-prep.conf
+    # (an empty FILE). IFS is empty, so a pattern only goes through glob, as in sshd.
+    while IFS=$'\t' read -r l p; do
+        [[ -n $p && $p != '~'* ]] || continue   # sshd does not expand ~: such a pattern matches nothing
+        [[ $p == /* ]] || p="$base/$p"
+        hits="$({ for f in $p; do printf '%s\n' "$f"; done
+            [[ -e $dir/00-server-prep.conf ]] || for d in ${p%/*}; do
+                # shellcheck disable=SC2053   # the name part of the pattern is a pattern on purpose
+                [[ ($d -ef $dir || $d == "$dir") && 00-server-prep.conf == ${p##*/} ]] && printf '%s\n' "$d/00-server-prep.conf"
+            done; } | LC_ALL=C sort -u)"
+        while IFS= read -r f; do
+            if [[ ${f##*/} == 00-server-prep.conf && (${f%/*} -ef $dir || ${f%/*} == "$dir") ]]; then
+                incs+=("$l" ""); break 2
+            fi
+            [[ -f $f && -r $f ]] || continue
+            # a file already listed under another path (// or /./ in it, a link) keeps that path: it counts once
+            for ((i = 1; i < ${#incs[@]}; i += 2)); do [[ $f -ef ${incs[i]} ]] && f="${incs[i]}" && break; done
+            incs+=("$l" "$f")
+        done <<<"$hits"
+    done < <(if [[ -z $main ]]; then printf '0\t%s/*.conf\n' "$dir"; else awk '
+        # The patterns of each Include line, split as sshd does (argv_split): on blanks outside
+        # quotes, a \ keeps a quote, a \ or a blank, and a word that starts with # starts a comment.
+        {
+            line = $0; sub(/\r$/, "", line); sub(/^[[:space:]]+/, "", line)
+            kw = line; sub(/[[:space:]=].*$/, "", kw)
+            if (tolower(kw) != "include") next
+            s = substr(line, length(kw) + 1); sub(/^[[:space:]]*=?[[:space:]]*/, "", s)
+            a = ""; q = ""; w = 0
+            for (i = 1; i <= length(s); i++) {
+                c = substr(s, i, 1); e = substr(s, i + 1, 1)
+                if (c == "\\" && e != "" && index(q == "" ? "\"\047\\ " : "\"\047\\", e)) { a = a e; i++; w = 1 }
+                else if (q == "" && (c == " " || c == "\t")) { if (w) print FNR "\t" a; a = ""; w = 0 }
+                else if (q == "" && !w && c == "#") break
+                else if (q == "" && (c == "\"" || c == "\047")) { q = c; w = 1 }
+                else if (c == q) q = ""
+                else { a = a c; w = 1 }
+            }
+            if (w) print FNR "\t" a
+        }' "$main"; fi)
+    awk '
+        # scan(FILE, LINE): a line sshd reads before 00-server-prep.conf, or one of OWN for FILE ""
+        function scan(file, line,    kw, k, val, v, c, t, i) {
+            sub(/\r$/, "", line); sub(/^[[:space:]]+/, "", line)
+            if (line == "" || line ~ /^#/) return
+            kw = line; sub(/[[:space:]=].*$/, "", kw); k = tolower(kw)
+            val = substr(line, length(kw) + 1); sub(/^[[:space:]]*=?[[:space:]]*/, "", val)
+            sub(/[[:space:]]+#.*$/, "", val); sub(/[[:space:]]+$/, "", val)
+            if (k == "challengeresponseauthentication") k = "kbdinteractiveauthentication"
+            if (k == "match") inmatch = (tolower(val) != "all")   # sshd reads "Match all" as global at start
+            if (inmatch || !(k in managed)) return
+            v = val; gsub(/[[:space:]]+/, " ", v)
+            if (k != "allowusers") v = tolower(v)
+            if (k == "permitrootlogin" && v == "without-password") v = "prohibit-password"
+            if (file == "") {
+                if (k == "port") ownport[v] = 1
+                else if (k == "allowusers") { c = split(v, t, " "); for (i = 1; i <= c; i++) ownuser[t[i]] = 1 }
+                else if (!(k in own)) own[k] = v
+            } else if (k == "port") { if (!(v in ownport)) out[++nout] = file "\t" kw "\t" val }
+            else if (k == "allowusers") {
+                c = split(v, t, " ")
+                for (i = 1; i <= c; i++) if (!(t[i] in ownuser)) { out[++nout] = file "\t" kw "\t" val; break }
+            } else if (!(k in seen)) { seen[k] = 1; if ((k in own) && own[k] != v) out[++nout] = file "\t" kw "\t" val }
+        }
+        # readinc(LINE, COND): the files the Include at LINE of the main file reads, each from the top.
+        # COND: that line is in a conditional Match block, so are its files: none is read (or marked read)
+        function readinc(l, cond,    i, f, line) {
+            for (i = 1; i <= nfiles[l]; i++) {
+                if ((f = files[l, i]) == "") { reached = 1; return }
+                if (cond || (f in done)) continue
+                done[f] = 1; inmatch = 0
+                while ((getline line < f) > 0) scan(f, line)
+                close(f)
+            }
+        }
+        BEGIN {
+            n = split("permitrootlogin passwordauthentication kbdinteractiveauthentication authenticationmethods allowusers maxauthtries port", m, " ")
+            for (i = 1; i <= n; i++) managed[m[i]] = 1
+            for (i = 3; i < ARGC; i += 2) files[ARGV[i], ++nfiles[ARGV[i]]] = ARGV[i + 1]
+            while ((getline line < ARGV[1]) > 0) scan("", line)
+            main = ARGV[2]; inmatch = 0
+            if (main == "") readinc(0, 0)
+            else {
+                done[main] = 1
+                while (!reached && (getline line < main) > 0) {
+                    ln++
+                    if (ln in nfiles) { mm = inmatch; readinc(ln, inmatch); inmatch = mm }
+                    else scan(main, line)
+                }
+            }
+            # Without 00-server-prep.conf in the order, sshd reads none of its settings: only that is said
+            if (reached) for (i = 1; i <= nout; i++) print out[i]
+            else if (main != "") print main "\tInclude\t"
+            exit
+        }' "$own" "$main" "${incs[@]}"
+}
+# sshd_override_text: the lines of sshd_dropin_overrides on stdin as one sentence, nothing for no input.
+# A phrase per file, joined with "; ", then what sshd does with the values. A file is named by its name
+# when it is the main sshd_config or in a sshd_config.d folder, by its full path otherwise (a file
+# that an Include names elsewhere). sshd keeps the first value of most keywords ("sets"), but adds up
+# those of Port and AllowUsers ("adds"):
+#   00-dokploy.conf is read first and sets PermitRootLogin prohibit-password, MaxAuthTries 6: sshd keeps these values, not those of 00-server-prep.conf
+#   00-ops.conf is read first and adds AllowUsers deploy: sshd uses these values as well as those of 00-server-prep.conf
+#   sshd_config sets PermitRootLogin yes before its Include line: sshd keeps these values, ...
+#   sshd_config has no Include line for 00-server-prep.conf: sshd reads none of the settings in 00-server-prep.conf
+sshd_override_text() {
+    awk -F'\t' '
+        NF >= 3 {
+            name = $1; if (name ~ /(^|\/)sshd_config(\.d(\/\.?)*\/[^\/]+)?$/) sub(/.*\//, "", name)
+            if (!(name in seen)) { seen[name] = 1; order[++n] = name }
+            k = tolower($2)
+            if (k == "include") noinc[name] = 1
+            else if (k == "port" || k == "allowusers") { add[name] = add[name] (add[name] == "" ? "" : ", ") $2 " " $3; nadd++ }
+            else { set[name] = set[name] (set[name] == "" ? "" : ", ") $2 " " $3; nset++ }
+        }
+        END {
+            for (i = 1; i <= n; i++) {
+                s = order[i]; p = ""
+                if (set[s] != "") p = "sets " set[s]
+                if (add[s] != "") p = p (p == "" ? "" : " and ") "adds " add[s]
+                if (s in noinc) p = "has no Include line for 00-server-prep.conf: sshd reads none of the settings in 00-server-prep.conf"
+                else if (s == "sshd_config") p = p " before its Include line"
+                else p = "is read first and " p
+                out = out (i > 1 ? "; " : "") s " " p
+            }
+            if (nset && nadd) out = out ": sshd keeps the values set instead of those of 00-server-prep.conf, and uses the values added along with them"
+            else if (nset) out = out ": sshd keeps these values, not those of 00-server-prep.conf"
+            else if (nadd) out = out ": sshd uses these values as well as those of 00-server-prep.conf"
+            if (n) print out
+        }'
+}
 
 if ! have sshd && [[ ! -f /etc/ssh/sshd_config ]]; then
     result ssh.installed INFO "SSH server" "OpenSSH server is not installed"
 else
+    # step: ssh
     EXT_SPEC="user=root,host=audit.example,addr=198.51.100.7"
     LO_SPEC="user=root,host=localhost,addr=127.0.0.1"
     if [[ -n "$SSHD_T" ]]; then
@@ -557,6 +735,12 @@ else
         ALLOWU=$(sshd_grep AllowUsers)
     fi
     ROOT_GLOBAL=${ROOT_GLOBAL,,}; ROOT_EXT=${ROOT_EXT,,}; ROOT_LO=${ROOT_LO,,}
+    # The settings of server-prep's 00-server-prep.conf that a file sshd reads first replaces, such as
+    # Dokploy's 00-dokploy.conf (issue #204), and the file that sets PermitRootLogin, if one does
+    SSH_OVR=""
+    [[ -r /etc/ssh/sshd_config.d/00-server-prep.conf ]] && SSH_OVR="$(sshd_dropin_overrides /etc/ssh/sshd_config.d)"
+    ROOT_BY="$(awk -F'\t' 'tolower($2) == "permitrootlogin" { n = $1; if (n ~ /(^|\/)sshd_config(\.d(\/\.?)*\/[^\/]+)?$/) sub(/.*\//, "", n); print n; exit }' <<<"$SSH_OVR")"
+    ROOT_BY_MSG="${ROOT_BY:+, set by ${ROOT_BY}, which sshd reads before 00-server-prep.conf}"
 
     if [[ "$ROOT_EXT" == "no" ]]; then
         if [[ -n "$ROOT_LO" && "$ROOT_LO" != "no" ]]; then
@@ -565,11 +749,22 @@ else
             result ssh.root_login PASS "SSH root login" "Root login is disabled"
         fi
     elif [[ "$ROOT_EXT" == "prohibit-password" || "$ROOT_EXT" == "without-password" || "$ROOT_EXT" == "forced-commands-only" ]]; then
-        result ssh.root_login WARN "SSH root login" "Root can log in with a key from any address (PermitRootLogin ${ROOT_EXT})$(need_root_note)" \
-            "PermitRootLogin no + a 'Match Address <trusted>' block allowing prohibit-password"
+        if [[ -n "$ROOT_BY" ]]; then
+            root_fix="Remove PermitRootLogin from ${ROOT_BY}: server-prep's PermitRootLogin no + Match Address block then decides (see ssh.dropin_override)"
+        else
+            root_fix="PermitRootLogin no + a 'Match Address <trusted>' block allowing prohibit-password"
+        fi
+        result ssh.root_login WARN "SSH root login" "Root can log in with a key from any address (PermitRootLogin ${ROOT_EXT}${ROOT_BY_MSG})$(need_root_note)" \
+            "$root_fix"
     else
-        result ssh.root_login FAIL "SSH root login" "Root login with password is allowed (PermitRootLogin ${ROOT_EXT:-yes})" \
-            "Set PermitRootLogin no in /etc/ssh/sshd_config.d/00-hardening.conf"
+        # A file read first decides: a line in 00-hardening.conf would change nothing
+        if [[ -n "$ROOT_BY" ]]; then
+            root_fix="Remove PermitRootLogin from ${ROOT_BY}: server-prep's PermitRootLogin no + Match Address block then decides (see ssh.dropin_override)"
+        else
+            root_fix="Set PermitRootLogin no in /etc/ssh/sshd_config.d/00-hardening.conf"
+        fi
+        result ssh.root_login FAIL "SSH root login" "Root login with password is allowed (PermitRootLogin ${ROOT_EXT:-yes}${ROOT_BY_MSG})" \
+            "$root_fix"
     fi
 
     if [[ "${PASS_EXT,,}" == "no" ]]; then
@@ -609,6 +804,7 @@ else
         result ssh.allow_users WARN "SSH user allow-list" "No AllowUsers/AllowGroups - every account with a key can log in" "AllowUsers <admin> root@<trusted-ip>"
     fi
 
+    # step: users
     if [[ $IS_ROOT -eq 1 && -s /root/.ssh/authorized_keys ]]; then
         nkeys=$(grep -cE '^[^#[:space:]]' /root/.ssh/authorized_keys || true)
         nfrom=$(grep -cE '^[^#]*from="' /root/.ssh/authorized_keys || true)
@@ -618,6 +814,23 @@ else
             result ssh.root_keys PASS "Root authorized_keys" "${nkeys} key(s) (${nfrom} restricted with from=)"
         fi
     fi
+
+    # step: ssh
+    # sshd keeps the first value it reads: a file read before 00-server-prep.conf decides (issue #204)
+    if [[ ! -e /etc/ssh/sshd_config.d/00-server-prep.conf ]]; then
+        result ssh.dropin_override INFO "SSH settings override" "No /etc/ssh/sshd_config.d/00-server-prep.conf: server-prep's SSH step has not run here"
+    elif [[ ! -r /etc/ssh/sshd_config.d/00-server-prep.conf ]]; then
+        result ssh.dropin_override INFO "SSH settings override" "Cannot read /etc/ssh/sshd_config.d/00-server-prep.conf$(need_root_note)"
+    elif [[ $SSH_OVR == *$'\t'Include$'\t'* ]]; then
+        result ssh.dropin_override WARN "SSH settings override" "$(sshd_override_text <<<"$SSH_OVR")" \
+            "Add the line 'Include /etc/ssh/sshd_config.d/*.conf' at the top of /etc/ssh/sshd_config, then: sudo sshd -t && sudo systemctl reload ssh"
+    elif [[ -n "$SSH_OVR" ]]; then
+        ovr_files="$(awk -F'\t' '!seen[$1]++ { printf "%s%s", (n++ ? ", " : ""), $1 }' <<<"$SSH_OVR")"
+        result ssh.dropin_override WARN "SSH settings override" "$(sshd_override_text <<<"$SSH_OVR")" \
+            "Remove these settings from ${ovr_files} (or the whole file if a panel wrote it, such as 00-dokploy.conf), then: sudo sshd -t && sudo systemctl reload ssh"
+    else
+        result ssh.dropin_override PASS "SSH settings override" "No file read before 00-server-prep.conf changes its login settings$(need_root_note)"
+    fi
 fi
 
 # ----------------------------------------------------------------------------
@@ -625,6 +838,7 @@ fi
 # ----------------------------------------------------------------------------
 section firewall "Firewall & network exposure"
 
+# step: firewall
 UFW_ACTIVE=0
 UFW_STATUS=""
 if have ufw && [[ $IS_ROOT -eq 1 ]]; then
@@ -660,6 +874,7 @@ docker_user_filtered() {
         grep -qE -- '^-A DOCKER-USER( .*)? -j ufw-docker-logging-deny( |$)' <<<"$rules"
 }
 
+# step: firewall
 # Is Docker prevented from bypassing the firewall?
 DOCKER_ACTIVE=0
 DOCKER_PROTECTED=1
@@ -685,21 +900,31 @@ if have docker && systemctl is-active --quiet docker 2>/dev/null; then
 fi
 
 # ufw_rule_fields LINE: splits one rule line of `ufw status [verbose]` into the globals UFW_R_TO,
-# UFW_R_FROM and UFW_R_IFACE. Fails for lines that are not ALLOW/LIMIT rules (DENY, REJECT) and for
-# route (FWD) and outgoing (OUT) rules, found by the word after the action, so a profile label such as
-# (FWD Proxy) still counts. It sets globals instead of printing, so callers need no subshell. ufw
-# prints To with "%-26s ", so a To value of 26 characters or more (80,443/tcp (Nginx Full (v6))) has
-# only one space before the action. To never holds "#", which starts a rule comment, so a comment
+# UFW_R_FROM, UFW_R_IFACE and UFW_R_DST. Fails for lines that are not ALLOW/LIMIT rules (DENY, REJECT)
+# and for route (FWD) and outgoing (OUT) rules, found by the word after the action, so a profile label
+# such as (FWD Proxy) still counts. It sets globals instead of printing, so callers need no subshell.
+# ufw prints To with "%-26s ", so a To value of 26 characters or more (80,443/tcp (Nginx Full (v6)))
+# has only one space before the action. To never holds "#", which starts a rule comment, so a comment
 # cannot move the split. Profile rules lose their label: 22/tcp (OpenSSH) and 22/tcp (OpenSSH (v6))
 # give 22/tcp, the ports ufw loaded for that profile. A bare profile name (plain `ufw status`) is
-# kept as it is.
+# kept as it is. A rule to one address (`ufw allow to 203.0.113.10 port 80 proto tcp`) prints that
+# address first in To: 203.0.113.10 80/tcp, 2001:db8::1 2222/tcp, 192.168.1.50/tcp for a whole
+# protocol, a bare 192.168.1.50 for everything, or 203.0.113.0/24 80/tcp for a network. The address
+# (with its /prefix) goes to UFW_R_DST and UFW_R_TO keeps the port spec or profile, or Anywhere/PROTO
+# or Anywhere when there is none, so the port is matched as for a rule to any address. UFW_R_DST is
+# empty for a rule to any address. An IPv6 address needs two colons and no comma, so a port range
+# (60000:61000/tcp, 1000:2000,3000:4000/tcp) is never taken for one. ufw keeps a dotted netmask only
+# when it is not a prefix (203.0.113.0/255.255.0.255): such a To value is left whole and matches nothing.
 ufw_rule_fields() {
     local line="$1" rule_re='^([^#]*[^#[:space:]])[[:space:]]+(ALLOW|LIMIT)[[:space:]]+(IN[[:space:]]+)?(.+)$'
     local iface_re='^(.+) on ([^[:space:]()]+)$' label_re='^(.+[^[:space:]]) \([A-Za-z0-9][A-Za-z0-9 _.+-]*( \(v6\))?\)$'
+    # Groups: 1 the address (IPv4, or IPv6 with two colons or more), 2 an optional /prefix (digits),
+    # 3 a /proto (starts with a letter, so it is never a prefix) or " SPEC", 4 that SPEC.
+    local dst_re='^([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+|[0-9A-Fa-f]*:[0-9A-Fa-f:]*:[0-9A-Fa-f.:]*)(/[0-9]+)?(/[a-z][a-z0-9]*| (.+))?$'
     [[ "$line" =~ $rule_re ]] || return 1
     # A glob, not =~, so BASH_REMATCH keeps the groups read below.
     [[ -z "${BASH_REMATCH[3]}" && ( "${BASH_REMATCH[4]}" == FWD[[:space:]]* || "${BASH_REMATCH[4]}" == OUT[[:space:]]* ) ]] && return 1
-    UFW_R_TO="${BASH_REMATCH[1]}"; UFW_R_FROM="${BASH_REMATCH[4]}"; UFW_R_IFACE=""
+    UFW_R_TO="${BASH_REMATCH[1]}"; UFW_R_FROM="${BASH_REMATCH[4]}"; UFW_R_IFACE=""; UFW_R_DST=""
     UFW_R_FROM="${UFW_R_FROM%"${UFW_R_FROM##*[![:space:]]}"}"
     # " on <iface>" comes last, after the label and after " (v6)". Anchored at the end with no spaces
     # or parentheses, so a profile name such as "Web on Demand" stays inside its label.
@@ -709,6 +934,15 @@ ufw_rule_fields() {
     UFW_R_TO="${UFW_R_TO% (v6)}"; UFW_R_FROM="${UFW_R_FROM% (v6)}"
     if [[ "$UFW_R_TO" =~ $label_re ]]; then
         UFW_R_TO="${BASH_REMATCH[1]}"
+    fi
+    # After the label, so 203.0.113.10 22/tcp (OpenSSH) gives 203.0.113.10 and 22/tcp.
+    if [[ "$UFW_R_TO" =~ $dst_re ]]; then
+        UFW_R_DST="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
+        case "${BASH_REMATCH[3]}" in
+            /*) UFW_R_TO="Anywhere${BASH_REMATCH[3]}" ;;
+            ' '*) UFW_R_TO="${BASH_REMATCH[4]}" ;;
+            *) UFW_R_TO=Anywhere ;;
+        esac
     fi
     return 0
 }
@@ -763,17 +997,148 @@ ufw_cache_apps() {
     return 0
 }
 
-# UFW port matching: is PORT/PROTO allowed from "Anywhere"? echo any|restricted|none, or nofw when
-# UFW is inactive or its rules cannot be read (no root, nftables only). Rules added through an
-# application profile count by their ports (22/tcp (OpenSSH), or the bare name OpenSSH looked up
-# in UFW_APP_PORTS). A rule for a whole protocol (`ufw allow proto tcp from any to any`) prints
-# Anywhere/tcp in To and From, and covers every port of that protocol. An interface or a source other
-# than Anywhere gives restricted.
+# addr_hex ADDR: sets the global ADDR_HEX to ADDR as lower-case hex digits: 8 for IPv4 (203.0.113.10
+# gives cb00710a) and 32 for IPv6, with each group padded to 4 digits, "::" filled with zero groups
+# and an IPv4 tail (::ffff:203.0.113.10) turned into two groups. Two spellings of one IPv6 address
+# then compare equal, the length gives the family, and hex_prefix_eq compares the first bits of a
+# network. Fails, with ADDR_HEX empty, for anything else. A global, not an echo, so callers need no
+# subshell.
+addr_hex() {
+    local a="${1,,}" digits="" head tail g i fill v4_re='^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$'
+    local -a groups=() tgroups=()
+    ADDR_HEX=""
+    if [[ "$a" =~ $v4_re ]]; then
+        for i in 1 2 3 4; do
+            (( 10#${BASH_REMATCH[i]} <= 255 )) || return 1
+        done
+        printf -v ADDR_HEX '%02x%02x%02x%02x' "$((10#${BASH_REMATCH[1]}))" "$((10#${BASH_REMATCH[2]}))" \
+            "$((10#${BASH_REMATCH[3]}))" "$((10#${BASH_REMATCH[4]}))"
+        return 0
+    fi
+    [[ "$a" == *:* && "$a" =~ ^[0-9a-f:.]+$ ]] || return 1
+    if [[ "${a##*:}" == *.* ]]; then
+        addr_hex "${a##*:}" || return 1
+        a="${a%:*}:${ADDR_HEX:0:4}:${ADDR_HEX:4:4}"; ADDR_HEX=""
+    fi
+    [[ "$a" != *.* ]] || return 1
+    # One colon at either end is only valid as part of "::".
+    [[ ( "$a" != :* || "$a" == ::* ) && ( "$a" != *: || "$a" == *:: ) ]] || return 1
+    if [[ "$a" == *::* ]]; then
+        head="${a%%::*}"; tail="${a#*::}"
+        [[ "$tail" != *::* ]] || return 1
+        IFS=: read -ra groups <<<"$head"
+        IFS=: read -ra tgroups <<<"$tail"
+        fill=$(( 8 - ${#groups[@]} - ${#tgroups[@]} ))
+        (( fill >= 1 )) || return 1
+        for (( i = 0; i < fill; i++ )); do groups+=(0); done
+        groups+=("${tgroups[@]}")
+    else
+        IFS=: read -ra groups <<<"$a"
+    fi
+    [[ ${#groups[@]} -eq 8 ]] || return 1
+    for g in "${groups[@]}"; do
+        [[ "$g" =~ ^[0-9a-f]{1,4}$ ]] || return 1
+        printf -v g '%04x' "$((16#$g))"
+        digits+="$g"
+    done
+    ADDR_HEX="$digits"
+    return 0
+}
+
+# hex_prefix_eq A B BITS: are A and B, two addr_hex values, of the same family (length), and do they
+# start with the same BITS bits? BITS must not be more than the address has.
+hex_prefix_eq() {
+    local a="$1" b="$2" n=$(( $3 / 4 )) r=$(( $3 % 4 ))
+    [[ ${#a} -eq ${#b} && "${a:0:n}" == "${b:0:n}" ]] || return 1
+    (( r == 0 )) && return 0
+    (( (16#${a:n:1} >> (4 - r)) == (16#${b:n:1} >> (4 - r)) ))
+}
+
+# The server's own addresses, as addr_hex values between spaces. Filled once per run by ufw_cache_addrs.
+UFW_OWN_ADDRS=" "
+
+# ufw_cache_addrs: reads the server's own addresses once, in the main shell, with `ip -o addr show`,
+# so the $(ufw_port_access ...) subshells of the exposure loop find them in UFW_OWN_ADDRS. Private and
+# tailnet addresses count too: behind 1:1 NAT or a port forward, the internet reaches the server on a
+# private address. Loopback and link-local (fe80::/10) addresses are left out, as no packet from
+# outside the server (loopback) or from beyond its link (link-local) reaches them: a rule to one then
+# opens nothing, like a rule to an address the server does not have, and a socket bound to a
+# link-local address is already listed as LAN only by classify_addr. Without `ip` the list stays
+# empty, and a rule to an address then only counts for a socket bound to that address. The list is
+# reset first, so a second call adds nothing twice. Field 3 is inet or inet6, field 4 the address
+# with its prefix (or alone, before "peer" on a point-to-point link).
+ufw_cache_addrs() {
+    local fam addr
+    UFW_OWN_ADDRS=" "
+    [[ $UFW_ACTIVE -eq 1 && -n "$UFW_STATUS" ]] || return 0
+    have ip || return 0
+    while read -r _ _ fam addr _; do
+        [[ "$fam" == inet || "$fam" == inet6 ]] || continue
+        addr="${addr%%/*}"
+        [[ "$addr" != 127.* && "$addr" != ::1 ]] || continue
+        addr_hex "$addr" || continue
+        # Link-local: fe80::/10, the first 10 bits, so fe80 to febf in any spelling.
+        [[ ${#ADDR_HEX} -ne 32 || "${ADDR_HEX:0:3}" != fe[89ab] ]] || continue
+        UFW_OWN_ADDRS+="$ADDR_HEX "
+    done < <(ip -o addr show 2>/dev/null)
+    return 0
+}
+
+# ufw_dst_open DST SCOPE: does a rule to DST (UFW_R_DST: one address, or a network such as
+# 203.0.113.0/24 or 2001:db8::/64) reach a socket that listens on SCOPE? SCOPE is "all" for a socket
+# on every IPv4 and IPv6 address (::, * or an address that cannot be read), "v4" for one on every
+# IPv4 address (0.0.0.0), or else the addr_hex of the one address the socket listens on. For all and
+# v4, DST must cover one of the server's own addresses (UFW_OWN_ADDRS) that the socket receives, so
+# an IPv4 rule never reaches a socket on [2001:db8::1] and an IPv6 rule never reaches one on 0.0.0.0.
+# Fails for an address or a network the server does not have, and for a DST it cannot read.
+ufw_dst_open() {
+    local bits own
+    addr_hex "${1%/*}" || return 1
+    bits=$(( ${#ADDR_HEX} * 4 ))
+    if [[ "$1" == */* ]]; then
+        [[ "${1##*/}" =~ ^[0-9]{1,3}$ ]] || return 1
+        (( 10#${1##*/} <= bits )) || return 1
+        bits=$(( 10#${1##*/} ))
+    fi
+    case "$2" in
+        all|v4) ;;
+        # A socket can only bind to an address the server has.
+        *) hex_prefix_eq "$2" "$ADDR_HEX" "$bits"; return ;;
+    esac
+    for own in $UFW_OWN_ADDRS; do
+        [[ "$2" == all || ${#own} -eq 8 ]] || continue
+        hex_prefix_eq "$own" "$ADDR_HEX" "$bits" && return 0
+    done
+    return 1
+}
+
+# ufw_port_access PORT PROTO [LISTEN]: is PORT/PROTO allowed from "Anywhere"? echo
+# any|restricted|none, or nofw when UFW is inactive or its rules cannot be read (no root, nftables
+# only). LISTEN is the address the socket listens on, as ss prints it (0.0.0.0, [::], *,
+# 203.0.113.10, [2001:db8::1], with or without a %interface); left out, it means every address.
+# Rules added through an application profile count by their ports (22/tcp (OpenSSH), or the bare
+# name OpenSSH looked up in UFW_APP_PORTS). A rule for a whole protocol (`ufw allow proto tcp from
+# any to any`) prints Anywhere/tcp in To and From, and covers every port of that protocol. A rule to
+# an address or a network (UFW_R_DST) counts like a rule to Anywhere when it reaches the socket
+# (ufw_dst_open): when it covers one of the server's own addresses that the socket listens on, or
+# any of them for a socket on every address. Otherwise it matches nothing. An interface or a source
+# other than Anywhere gives restricted.
 ufw_port_access() {
-    local port="$1" proto="$2" line e matched best="none"
+    local port="$1" proto="$2" listen="${3:-*}" scope=all line e matched best="none"
     [[ $UFW_ACTIVE -eq 1 && -n "$UFW_STATUS" ]] || { echo "nofw"; return; }
+    # As ss prints it: the interface first (0.0.0.0%eth0, [fe80::1]%eth0), then the brackets.
+    listen="${listen%%\%*}"; listen="${listen#[}"; listen="${listen%]}"
+    # :: and * can receive IPv4 too (a dual-stack socket), so they keep scope=all.
+    if [[ "$listen" == 0.0.0.0 ]]; then
+        scope=v4
+    elif [[ "$listen" != :: && "$listen" != '*' ]] && addr_hex "$listen"; then
+        scope="$ADDR_HEX"
+        # An IPv4-mapped socket (::ffff:203.0.113.10) receives IPv4 for that address.
+        [[ "$scope" == 00000000000000000000ffff* ]] && scope="${scope:24}"
+    fi
     while IFS= read -r line; do
         ufw_rule_fields "$line" || continue
+        [[ -z "$UFW_R_DST" ]] || ufw_dst_open "$UFW_R_DST" "$scope" || continue
         matched=0
         if [[ "$UFW_R_TO" == Anywhere || "$UFW_R_TO" == "Anywhere/$proto" ]] ||
             ufw_spec_match "$UFW_R_TO" "$port" "$proto"; then
@@ -803,14 +1168,16 @@ classify_addr() {
 }
 
 if have ss; then
-    EXPOSED=(); FILTERED=(); LOCALONLY=(); PRIVATE=()
-    declare -A SEEN=()
+    EXPOSED=(); FILTERED=(); LOCALONLY=(); PRIVATE=(); XPORTS=()
+    declare -A SEEN=() XRANK=() XLABEL=()
     DOCKER_PORTS=" "
     if [[ $DOCKER_ACTIVE -eq 1 && $IS_ROOT -eq 1 ]]; then
         DOCKER_PORTS+=$(docker ps --format '{{.Ports}}' 2>/dev/null | grep -oE '(0\.0\.0\.0|\[::\]|::):[0-9]+->' | grep -oE ':[0-9]+->' | tr -d ':>-' | sort -un | tr '\n' ' ')
     fi
-    # Profile names are resolved here, in the main shell, because ufw_port_access runs in $(...).
+    # Profile names and the server's own addresses are read here, in the main shell, because
+    # ufw_port_access runs in $(...).
     ufw_cache_apps
+    ufw_cache_addrs
     while read -r local proc; do
         port="${local##*:}"; addr="${local%:*}"
         [[ "$port" =~ ^[0-9]+$ ]] || continue
@@ -821,21 +1188,41 @@ if have ss; then
             local) [[ -n "${SEEN[l$key]:-}" ]] || LOCALONLY+=("$port"); SEEN[l$key]=1; continue ;;
             tailnet|private) [[ -n "${SEEN[p$key]:-}" ]] || PRIVATE+=("$port${name:+($name)}"); SEEN[p$key]=1; continue ;;
         esac
-        [[ -n "${SEEN[x$key]:-}" ]] && continue
-        SEEN[x$key]=1
+        # A rule to one address opens the port only on the sockets that receive that address, so
+        # each socket of a port is checked and the port keeps its most open result (3 exposed,
+        # 2 restricted, 1 firewalled), with the label of the first socket that gave it. A port already
+        # exposed needs no other check.
+        [[ ${XRANK[$port]:-0} -lt 3 ]] || continue
+        label="$name"
         if [[ "$DOCKER_PORTS" == *" $port "* ]]; then
-            if [[ $DOCKER_PROTECTED -eq 0 ]]; then EXPOSED+=("$port(docker,bypasses fw)")
-            elif grep -qE "^${port}(/tcp)?[[:space:]].*ALLOW FWD[[:space:]]+Anywhere" <<<"$UFW_STATUS"; then EXPOSED+=("$port(docker)")
-            else FILTERED+=("$port(docker)")
+            # Chosen by port, so every socket of a published port comes here, in any order of ss. Its
+            # rank depends on the port and the FWD rules, never on the socket: it is ranked once.
+            [[ -n "${XRANK[$port]:-}" ]] && continue
+            label=docker
+            if [[ $DOCKER_PROTECTED -eq 0 ]]; then rank=3; label="docker,bypasses fw"
+            elif grep -qE "^${port}(/tcp)?[[:space:]].*ALLOW FWD[[:space:]]+Anywhere" <<<"$UFW_STATUS"; then rank=3
+            else rank=1
             fi
-            continue
+        else
+            case "$(ufw_port_access "$port" tcp "$addr")" in
+                any|nofw) rank=3 ;;
+                restricted) rank=2 ;;
+                *) rank=1 ;;
+            esac
         fi
-        case "$(ufw_port_access "$port" tcp)" in
-            any|nofw) EXPOSED+=("$port${name:+($name)}") ;;
-            restricted) FILTERED+=("$port${name:+($name)},restricted") ;;
-            none) FILTERED+=("$port${name:+($name)}") ;;
-        esac
+        [[ -n "${XRANK[$port]:-}" ]] || XPORTS+=("$port")
+        if (( rank > ${XRANK[$port]:-0} )); then
+            XRANK[$port]=$rank; XLABEL[$port]="$label"
+        fi
     done < <(ss -H -ltnp 2>/dev/null | awk '{print $4, $6}')
+    for port in "${XPORTS[@]}"; do
+        label="${XLABEL[$port]}"
+        case "${XRANK[$port]}" in
+            3) EXPOSED+=("$port${label:+($label)}") ;;
+            2) FILTERED+=("$port${label:+($label)},restricted") ;;
+            *) FILTERED+=("$port${label:+($label)}") ;;
+        esac
+    done
 
     n=${#EXPOSED[@]}
     detail="internet-exposed: ${EXPOSED[*]:-none}; firewalled: ${FILTERED[*]:-none}; tailnet/LAN only: ${PRIVATE[*]:-none}; localhost only: ${LOCALONLY[*]:-none}"
@@ -853,6 +1240,7 @@ fi
 # ----------------------------------------------------------------------------
 section ips "Intrusion prevention"
 
+# step: ips
 F2B=0; CS=0
 if have fail2ban-client || dpkg-query -W fail2ban >/dev/null 2>&1; then
     if systemctl is-active --quiet fail2ban 2>/dev/null; then
@@ -900,17 +1288,192 @@ else
 fi
 
 # fail2ban [sshd] jail must watch the port sshd really listens on
-get_jail_option() {
-    local section="$1" option="$2" file value result=""
-    for file in /etc/fail2ban/jail.conf /etc/fail2ban/jail.d/*.conf /etc/fail2ban/jail.local /etc/fail2ban/jail.d/*.local; do
+# jail_option_set SECTION OPTION: "FILE<TAB>VALUE" for the file that sets OPTION in [SECTION] last in
+# fail2ban's read order (jail.conf, jail.d/*.conf, jail.local, jail.d/*.local), so the value fail2ban
+# uses; nothing when no file sets it. The file is read as fail2ban's parser (Python's configparser)
+# reads it: a line indented deeper than the option line before it goes on with that option's value,
+# a line indented as much is the next option, a blank or comment line ("#" or ";" first) does not end
+# a value, " ;" starts a comment, and "=" or ":" ends the option name. Values that go on over lines
+# are joined with spaces. F2B_DIR is /etc/fail2ban, another folder only in tests. With BEFORE (a
+# file path as this function prints it), only the files read before that one count: what fail2ban
+# had for OPTION when it read BEFORE.
+jail_option_set() {
+    local section="$1" option="$2" before="${3:-}" d="${F2B_DIR:-/etc/fail2ban}" file value result=""
+    for file in "$d"/jail.conf "$d"/jail.d/*.conf "$d"/jail.local "$d"/jail.d/*.local; do
+        [[ -n "$before" && "$file" == "$before" ]] && break
         [[ -f "$file" ]] || continue
         value=$(awk -v sect="$section" -v opt="$option" '
-            /^[[:space:]]*\[/ { in_sect = ($0 ~ "^[[:space:]]*\\[" sect "\\][[:space:]]*$"); next }
-            in_sect && $0 ~ "^[[:space:]]*" opt "[[:space:]]*=" { sub(/^[^=]*=[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); val = $0 }
+            {   # the line without its indent, comment and trailing blanks
+                sub(/\r$/, ""); c = $0; sub(/^[[:space:]]+/, "", c)
+                if (c ~ /^[#;]/) c = ""
+                sub(/[[:space:]];.*$/, "", c); sub(/[[:space:]]+$/, "", c)
+            }
+            c == "" { next }
+            { ind = match($0, /[^[:space:]]/) - 1 }
+            # deeper than the last option line: more of its value (a section header ends the option)
+            inopt && ind > lvl { if (mine) val = (val == "" ? c : val " " c); next }
+            { lvl = ind; inopt = 0; mine = 0 }
+            c ~ /^\[/ { in_sect = (c == "[" sect "]"); next }
+            { inopt = 1 }
+            in_sect && tolower(c) ~ "^" opt "[[:space:]]*[=:]" {
+                val = c; sub(/^[^=:]*[=:][[:space:]]*/, "", val); mine = 1
+            }
             END { if (val != "") print val }' "$file" 2>/dev/null)
-        [[ -n "$value" ]] && result="$value"
+        [[ -n "$value" ]] && result="${file}"$'\t'"${value}"
     done
-    echo "$result"
+    [[ -n "$result" ]] && printf '%s\n' "$result"
+    return 0
+}
+get_jail_option() {   # get_jail_option SECTION OPTION: the value of jail_option_set, "" when unset
+    local r
+    r="$(jail_option_set "$1" "$2")"
+    printf '%s\n' "${r#*$'\t'}"
+}
+# f2b_files_ignoreip: the sshd jail's whitelist as the files set it, "FILE<TAB>LIST". [sshd] ignoreip
+# wins over [DEFAULT]'s. In [sshd], %(known/ignoreip)s is the value a file read earlier gave [sshd]
+# (fail2ban's KNOWN/sshd section), else the [DEFAULT] one, which is the usual case: no file but
+# server-prep's zz-server-prep.local sets [sshd] ignoreip. FILE is the one that set the list that
+# [sshd] only extends: that earlier file, else [DEFAULT]'s.
+f2b_files_ignoreip() {
+    local d s k kv="" sv known='%(known/ignoreip)s'
+    d="$(jail_option_set DEFAULT ignoreip)"
+    s="$(jail_option_set sshd ignoreip)"
+    sv="${s#*$'\t'}"
+    if [[ -z "$s" ]]; then
+        [[ -n "$d" ]] && printf '%s\n' "$d"
+    elif [[ "$sv" == *"$known"* ]]; then
+        k="$(jail_option_set sshd ignoreip "${s%%$'\t'*}")"
+        [[ -n "$k" ]] || k="$d"
+        [[ -n "$k" ]] && kv="${k#*$'\t'}"
+        printf '%s\t%s\n' "${k%%$'\t'*}" "${sv//"$known"/"$kv"}"
+    else
+        printf '%s\n' "$s"
+    fi
+    return 0
+}
+# f2b_unset_known: the file whose [sshd] ignoreip extends the list with %(known/ignoreip)s (server-prep's
+# zz-server-prep.local) when no file sets a [DEFAULT] ignoreip and no file read before it sets an
+# [sshd] one, as after jail.local was deleted without it. fail2ban then has no value for
+# %(known/ignoreip)s and rejects its whole configuration ("Bad value substitution ... 'known/ignoreip'"):
+# it does not start, or not after its next restart. Nothing when the list resolves, also from an
+# [sshd] ignoreip that an operator wrote in jail.local in place of the [DEFAULT] one.
+f2b_unset_known() {
+    local s
+    s="$(jail_option_set sshd ignoreip)"
+    [[ ${s#*$'\t'} == *'%(known/ignoreip)s'* && -z "$(jail_option_set sshd ignoreip "${s%%$'\t'*}")" \
+        && -z "$(jail_option_set DEFAULT ignoreip)" ]] && printf '%s\n' "${s%%$'\t'*}"
+    return 0
+}
+# ip_bits ADDR: an IPv4 or IPv6 address, without a prefix, as its 32 or 128 bits (a string of 0 and 1);
+# nothing when ADDR is not one (a host name, an IPv4-mapped IPv6 address).
+ip_bits() {
+    local a="${1,,}" bits="" n i b g h=() t=() parts=()
+    if [[ $a =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]]; then
+        for i in 1 2 3 4; do
+            n=$((10#${BASH_REMATCH[i]}))
+            ((n <= 255)) || return 0
+            for ((b = 7; b >= 0; b--)); do bits+=$(((n >> b) & 1)); done
+        done
+    elif [[ $a =~ ^[0-9a-f:]+$ && $a == *:* ]]; then
+        if [[ $a == *::* ]]; then   # "::" stands for the zero groups that are left out
+            [[ ${a#*::} == *::* ]] && return 0
+            IFS=: read -r -a h <<<"${a%%::*}"
+            IFS=: read -r -a t <<<"${a#*::}"
+            n=$((8 - ${#h[@]} - ${#t[@]}))
+            ((n >= 1)) || return 0
+            parts=("${h[@]}")
+            for ((i = 0; i < n; i++)); do parts+=(0); done
+            parts+=("${t[@]}")
+        else
+            IFS=: read -r -a parts <<<"$a"
+        fi
+        [[ ${#parts[@]} -eq 8 ]] || return 0
+        for g in "${parts[@]}"; do
+            [[ $g =~ ^[0-9a-f]{1,4}$ ]] || return 0
+            n=$((16#$g))
+            for ((b = 15; b >= 0; b--)); do bits+=$(((n >> b) & 1)); done
+        done
+    fi
+    printf '%s' "$bits"
+}
+# f2b_missing "WANTED" "LIST": the entries of WANTED that no entry of LIST holds, separated by spaces.
+# Both are addresses or networks (ADDR/PREFIX) separated by spaces, commas or newlines. As fail2ban
+# matches ignoreip, an address or network is held by the same one or a larger network of the same
+# family (127.0.0.0/8 holds 127.0.0.1/8 and 127.0.0.1). An entry that is not an IP address (a host
+# name) must be in LIST as written.
+f2b_missing() {
+    local w l b p i hit miss="" wl=() ll=() lb=() lp=()
+    IFS=$' \t\n,' read -r -d '' -a wl <<<"$1"
+    IFS=$' \t\n,' read -r -d '' -a ll <<<"$2"
+    for l in "${ll[@]}"; do   # each LIST entry's bits and prefix length, worked out once
+        b="$(ip_bits "${l%%/*}")"; p="${#b}"
+        [[ $l == */* ]] && p="${l#*/}"
+        if [[ -n $b && $p =~ ^[0-9]{1,3}$ ]] && ((10#$p <= ${#b})); then p=$((10#$p)); else b="" p=0; fi
+        lb+=("$b"); lp+=("$p")
+    done
+    for w in "${wl[@]}"; do
+        b="$(ip_bits "${w%%/*}")"; p="${#b}"
+        [[ $w == */* ]] && p="${w#*/}"
+        if [[ -n $b && $p =~ ^[0-9]{1,3}$ ]] && ((10#$p <= ${#b})); then p=$((10#$p)); else b="" p=0; fi
+        hit=0
+        for i in "${!ll[@]}"; do
+            if [[ -n $b && -n ${lb[i]} ]]; then
+                # same family, LIST's network no smaller, and the same first bits
+                if [[ ${#b} -eq ${#lb[i]} ]] && ((lp[i] <= p)) && [[ ${b:0:lp[i]} == "${lb[i]:0:lp[i]}" ]]; then
+                    hit=1; break
+                fi
+            elif [[ ${w,,} == "${ll[i],,}" ]]; then
+                hit=1; break
+            fi
+        done
+        [[ $hit -eq 1 ]] || miss+="$w "
+    done
+    printf '%s' "${miss% }"
+}
+# prep_conf_value KEY: KEY's value in server-prep's saved answers (PREP_CONF), read and never sourced:
+# the last KEY= line, its quoting undone as bash would. save_answers writes printf %q: backslashes
+# (a\ b\,c), or $'...' with \t, \n, \' and \\ for a value that holds such characters. A file edited
+# by hand can also have '...', "..." and a comment after the value.
+PREP_CONF=/etc/server-prep/server-prep.conf
+prep_conf_value() {
+    local v out="" dq=0 q="'" bs='\'
+    local re_sq="^'([^']*)'" re_ansi="^[\$]'((\\\\.|[^\\\\'])*)'" re_dq='^"((\\.|[^\\"])*)"' re_esc='^([^\\]*)\\(.)(.*)$'
+    v="$(sed -nE "s/^$1=(.*)\$/\\1/p" "$PREP_CONF" 2>/dev/null | tail -n 1)"
+    if [[ $v =~ $re_sq ]]; then          # '...': as written
+        printf '%s' "${BASH_REMATCH[1]}"; return 0
+    elif [[ $v =~ $re_ansi ]]; then      # $'...': \' is ', the other escapes as printf %b reads them
+        v="${BASH_REMATCH[1]}"
+        printf '%b' "${v//"$bs$q"/$q}"; return 0
+    elif [[ $v =~ $re_dq ]]; then        # "...": a backslash goes only before $ ` " and \ itself
+        v="${BASH_REMATCH[1]}"; dq=1
+    else                                 # printf %q without quotes: \X is X; " #" starts a comment
+        v="${v%%[[:space:]]#*}"
+    fi
+    while [[ $v =~ $re_esc ]]; do
+        out+="${BASH_REMATCH[1]}"
+        [[ $dq -eq 1 && ${BASH_REMATCH[2]} != [\$\`\"\\] ]] && out+="$bs"
+        out+="${BASH_REMATCH[2]}"; v="${BASH_REMATCH[3]}"
+    done
+    printf '%s' "$out$v"
+}
+# f2b_wanted: the addresses the ips step whitelists in fail2ban (ips_whitelist in server-prep.sh), one per
+# line, from the saved answers (PREP_CONF), without the loopback: Tailscale's IPv4 and IPv6 ranges when
+# PANEL_ACCESS has tailscale (TAILNET_RANGES in server-prep.sh, tests/f2b-ignoreip.sh checks they are
+# the same), PANEL_IP and each ADMIN_IPS entry. The old COOLIFY_* names count too, as in server-prep.sh.
+f2b_wanted() {
+    local access panel admin=() tailnet=(100.64.0.0/10 fd7a:115c:a1e0::/48)
+    access="$(prep_conf_value PANEL_ACCESS)"; [[ -n "$access" ]] || access="$(prep_conf_value COOLIFY_ACCESS)"
+    panel="$(prep_conf_value PANEL_IP)"; [[ -n "$panel" ]] || panel="$(prep_conf_value COOLIFY_IP)"
+    [[ "$access" == *tailscale* ]] && printf '%s\n' "${tailnet[@]}"
+    [[ -n "$panel" ]] && printf '%s\n' "$panel"
+    IFS=$' \t\n,' read -r -d '' -a admin <<<"$(prep_conf_value ADMIN_IPS)"
+    [[ ${#admin[@]} -gt 0 ]] && printf '%s\n' "${admin[@]}"
+    return 0
+}
+# prep_conf_missing: true when PREP_CONF is not there. Without root, the folder that server-prep
+# makes for it (/etc/server-prep, mode 0700) hides whether it is: then it is unreadable, not missing.
+prep_conf_missing() {
+    [[ ! -e $PREP_CONF ]] && { [[ -x ${PREP_CONF%/*} ]] || [[ ! -e ${PREP_CONF%/*} ]]; }
 }
 port_in_list() {
     local list="$1" target="$2" tok a b IFS=','
@@ -947,6 +1510,43 @@ if [[ $F2B -ge 1 && -d /etc/fail2ban ]]; then
                 "port = ${SSH_PORTS// /,} in the [sshd] section of /etc/fail2ban/jail.local"
         fi
     fi
+
+    # step: ips
+    # The addresses the ips step whitelists (f2b_wanted: both tailnet ranges, PANEL_IP, ADMIN_IPS) must
+    # still be in the sshd jail's ignoreip: a jail.d/*.local file read after jail.local, such as Dokploy's
+    # dokploy.local, can replace the list (issue #204), and a server prepared before issue #227 has the
+    # tailnet's IPv4 range only. fail2ban's own list when it answers, else the files. First,
+    # zz-server-prep.local left without the jail.local it extends, which stops fail2ban (f2b_unset_known).
+    f2b_unset="$(f2b_unset_known)"
+    if [[ -n "$f2b_unset" ]]; then
+        result ips.f2b_ignoreip WARN "fail2ban whitelist" "fail2ban rejects its configuration, so no jail runs (or none after its next restart): ${f2b_unset} adds to a [DEFAULT] ignoreip that no file sets, as when jail.local is deleted" \
+            "Write jail.local back: sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only ips --yes. Or delete ${f2b_unset##*/} with it: sudo rm ${f2b_unset} && sudo systemctl restart fail2ban"
+    elif prep_conf_missing; then
+        result ips.f2b_ignoreip INFO "fail2ban whitelist" "No saved server-prep answers (${PREP_CONF}): no address to look for"
+    elif [[ ! -r "$PREP_CONF" ]]; then
+        result ips.f2b_ignoreip INFO "fail2ban whitelist" "Cannot read ${PREP_CONF}, which lists the addresses to look for$(need_root_note)"
+    elif f2b_inst="$(prep_conf_value INSTALL_FAIL2BAN)" && [[ -n "$f2b_inst" && ! "${f2b_inst,,}" =~ ^(y|yes|true|1)$ ]]; then
+        result ips.f2b_ignoreip INFO "fail2ban whitelist" "server-prep does not set up fail2ban here (INSTALL_FAIL2BAN=${f2b_inst})"
+    else
+        mapfile -t f2b_want < <(f2b_wanted)
+        if [[ ${#f2b_want[@]} -eq 0 ]]; then
+            result ips.f2b_ignoreip INFO "fail2ban whitelist" "No tailnet, PANEL_IP or ADMIN_IPS in the saved answers: no address to look for"
+        else
+            f2b_src="$(f2b_files_ignoreip)"
+            f2b_by="${f2b_src%%$'\t'*}"; f2b_list="${f2b_src#*$'\t'}"
+            if [[ $IS_ROOT -eq 1 && $F2B -eq 2 ]] && f2b_out="$(fail2ban-client get sshd ignoreip 2>/dev/null)" \
+                && [[ "$f2b_out" == *"ignored"* ]]; then
+                f2b_list="$(sed -nE 's/^[|`]- //p' <<<"$f2b_out")"
+            fi
+            f2b_miss="$(f2b_missing "${f2b_want[*]}" "$f2b_list")"
+            if [[ -n "$f2b_miss" ]]; then
+                result ips.f2b_ignoreip WARN "fail2ban whitelist" "The sshd jail can ban trusted addresses: its whitelist (ignoreip) misses ${f2b_miss}${f2b_by:+ (list set by ${f2b_by})}" \
+                    "sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only ips --yes (adds them back in /etc/fail2ban/jail.d/zz-server-prep.local${f2b_by:+, read after ${f2b_by##*/}})"
+            else
+                result ips.f2b_ignoreip PASS "fail2ban whitelist" "The sshd jail's whitelist (ignoreip) holds server-prep's addresses: ${f2b_want[*]}"
+            fi
+        fi
+    fi
 fi
 
 # Failed SSH logins (last 24h)
@@ -971,6 +1571,7 @@ fi
 # ----------------------------------------------------------------------------
 section accounts "Accounts & authentication"
 
+# step: auth
 if sudo --version 2>/dev/null | head -1 | grep -qi 'sudo-rs'; then
     result acc.sudo_log PASS "Sudo logging" "sudo-rs logs every command to the journal (journalctl _COMM=sudo)"
 elif grep -qsE '^[[:space:]]*Defaults.*logfile' /etc/sudoers /etc/sudoers.d/* 2>/dev/null; then
@@ -1034,6 +1635,7 @@ fi
 # ----------------------------------------------------------------------------
 section kernel "Kernel & system settings"
 
+# step: sysctl
 # key expected (">=N" means numeric minimum, "a|b" means any of)
 SYSCTL_EXPECT=(
     "net.ipv4.tcp_syncookies 1"
@@ -1090,6 +1692,7 @@ if [[ $IS_ROOT -eq 1 ]]; then
         result kern.world_writable PASS "World-writable files in /etc" "None"
     fi
 
+    # step: suid
     COMMON_SUID='^/usr/bin/|^/bin/|^/sbin/|^/usr/sbin/|^/usr/lib|^/usr/libexec'
     mapfile -t SUIDS < <(find / -xdev \( -path /var/lib/docker -o -path /var/lib/containerd \) -prune -o -type f -perm -4000 -print 2>/dev/null | grep -vE "$COMMON_SUID")
     UNOWNED=()
@@ -1109,6 +1712,7 @@ fi
 # ----------------------------------------------------------------------------
 section monitoring "Logging & monitoring"
 
+# step: auditd
 if systemctl is-active --quiet auditd 2>/dev/null; then
     rules=""
     [[ $IS_ROOT -eq 1 ]] && rules=$(auditctl -l 2>/dev/null | grep -vc '^No rules' || true)
@@ -1117,12 +1721,14 @@ else
     result mon.auditd WARN "auditd" "Not running - no audit trail of sensitive changes" "apt install auditd"
 fi
 
+# step: rkhunter
 if have rkhunter; then
     result mon.rkhunter PASS "rkhunter" "Installed"
 else
     result mon.rkhunter WARN "rkhunter" "Not installed (rootkit scanner)" "apt install rkhunter"
 fi
 
+# step: aide
 if ls /var/lib/aide/aide.db* >/dev/null 2>&1; then
     result mon.aide PASS "AIDE" "File-integrity database present"
 elif have aide; then
@@ -1134,6 +1740,7 @@ fi
 # Openship (#54): with PANEL=openship, the auditd step watches the folders where the Openship API keeps
 # SSH private keys (OPENSHIP_KEY_DIRS in server-prep.sh), and the aide step leaves out its deploy files.
 # Optional, so INFO only. The key folders exist only on the server that runs the Openship API.
+# step: auditd
 OS_KEY_DIRS=()
 for os_dir in /etc/openship/ssh-keys /var/lib/openship/ssh-keys /var/lib/openship/host-ssh; do
     [[ -e $os_dir ]] && OS_KEY_DIRS+=("$os_dir")
@@ -1158,6 +1765,7 @@ if [[ ${#OS_KEY_DIRS[@]} -gt 0 ]] && systemctl is-active --quiet auditd 2>/dev/n
     fi
 fi
 # Openship's deploy files are on every server it manages; the aide step writes this drop-in.
+# step: aide
 if [[ -d /var/lib/openship || -d /etc/openship ]] && have aide; then
     if grep -qs '^!/var/lib/openship/' /etc/aide/aide.conf.d/99_server-prep; then
         result mon.aide_panel INFO "AIDE and Openship" "Openship's deploy files are left out of AIDE; its SSH key folders stay checked"
@@ -1167,6 +1775,7 @@ if [[ -d /var/lib/openship || -d /etc/openship ]] && have aide; then
     fi
 fi
 
+# step: logging
 if [[ -d /var/log/journal ]] || grep -qsE '^[[:space:]]*Storage=persistent' /etc/systemd/journald.conf /etc/systemd/journald.conf.d/*.conf; then
     result mon.journal PASS "Persistent logs" "journald keeps logs across reboots"
 else
@@ -1203,6 +1812,7 @@ if [[ -d "$PREP_LOGS" || -f "$PREP_NOTIFY" ]]; then
 fi
 
 # metrics agent: informational only (optional component)
+# step: telegraf
 if have telegraf; then
     TG_VER=$(telegraf --version 2>/dev/null | awk '{print $2}')
     if systemctl is-active --quiet telegraf 2>/dev/null; then
@@ -1216,6 +1826,7 @@ fi
 # Telegram alerts (the telegram step): informational only. /etc/server-prep is root only (mode 700),
 # so the step is found by its world-readable traces. telegram.env holds the bot token: stat it, never
 # read or source it.
+# step: telegram
 TG_ENV=/etc/server-prep/telegram.env TG_HOOK=0
 grep -qsE '^[[:space:]]*-?session[[:space:]].*pam_exec\.so.*server-prep-ssh-alert' /etc/pam.d/sshd && TG_HOOK=1
 if [[ $TG_HOOK -eq 1 || -f /usr/local/sbin/server-prep-ssh-alert || -f /etc/systemd/system/server-prep-daily-report.timer || -f $TG_ENV ]]; then
@@ -1274,6 +1885,7 @@ else
     result svc.count FAIL "Running services" "${SERVICES} running - large attack surface"
 fi
 
+# step: services
 UNNEEDED=()
 for s in $UNNEEDED_SERVICES; do
     systemctl is-active --quiet "$s" 2>/dev/null && UNNEEDED+=("$s")
@@ -1284,6 +1896,7 @@ else
     result svc.unneeded PASS "Unneeded services" "None of the usual desktop/legacy services are running"
 fi
 
+# step: endlessh
 if systemctl is-active --quiet endlessh 2>/dev/null || systemctl is-active --quiet endlessh-go 2>/dev/null; then
     result svc.endlessh INFO "Endlessh" "SSH tarpit is running"
 fi
@@ -1307,6 +1920,7 @@ elif [[ $MEM_PCT -lt $RESOURCE_FAIL ]]; then result res.memory WARN "Memory usag
 else result res.memory FAIL "Memory usage" "${MEM_PCT}% (${MEM_TXT})"
 fi
 
+# step: logging
 SWAP_TOTAL=$(free | awk '/^Swap:/ {print $2}')
 if [[ ${SWAP_TOTAL:-0} -gt 0 ]]; then
     result res.swap PASS "Swap" "$(free -h | awk '/^Swap:/ {print $2}') configured"
@@ -1324,23 +1938,90 @@ else
     result res.load FAIL "CPU load" "load ${LOAD1} on ${CORES} cores"
 fi
 
+# The built-in Docker log drivers that refuse max-size and max-file: dockerd does not start when its
+# default driver is one of them and log-opts sets either (issue #239). json-file and local take them,
+# none takes any option, and a plugin driver gets them as they are. The same list is in server-prep.sh
+# (tests/audit-docker-logs.sh checks that they match).
+DOCKER_NO_ROTATION_DRIVERS="journald syslog gelf fluentd awslogs splunk gcplogs logentries"
+# The command that removes max-size and max-file from log-opts, then restarts Docker: jq runs as root
+# and the file is written only when jq read it (a pipe from jq to "sudo tee" would empty daemon.json when
+# jq fails, and still restart Docker). The same line is in server-prep.sh (tests/audit-docker-logs.sh).
+DOCKER_LOG_OPTS_FIX="daemon_json=\"\$(sudo jq 'del(.[\"log-opts\"][\"max-size\", \"max-file\"])' /etc/docker/daemon.json)\" && sudo cp /etc/docker/daemon.json /etc/docker/daemon.json.bak && printf '%s\n' \"\$daemon_json\" | sudo tee /etc/docker/daemon.json > /dev/null && sudo systemctl restart docker"
+
+# docker_log_rotation FILE: the dock.log_rotation result for the Docker daemon config FILE
+# (/etc/docker/daemon.json; missing, empty or unreadable means Docker's defaults). Sets DLR_STATUS
+# (PASS, WARN, FAIL or INFO), DLR_MSG and DLR_FIX (empty when there is nothing to fix). It reads the
+# default log driver ("log-driver", json-file when unset) and the max-size and max-file of "log-opts"
+# with jq, or with sed and grep on the text when jq is missing or cannot read the file. Only json-file
+# and local take max-size and max-file, local rotates by default (20m x 5) and journald limits its own
+# size, so the driver decides and max-size alone never passes. Test: tests/audit-docker-logs.sh.
+docker_log_rotation() {
+    local f="$1" text="" flat driver="" size="" opts=no fields byjq=0
+    DLR_STATUS=""; DLR_MSG=""; DLR_FIX=""
+    [[ -r $f ]] && text="$(cat -- "$f" 2>/dev/null)"
+    if [[ -n ${text//[[:space:]]/} ]] && have jq &&
+        fields="$(jq -r '(.["log-driver"] // "json-file" | tostring),
+                         (.["log-opts"] | if type == "object" then .["max-size"] // "" | tostring else "" end),
+                         (.["log-opts"] | if type == "object" and (has("max-size") or has("max-file")) then "yes" else "no" end)' \
+                  <<<"$text" 2>/dev/null)"; then
+        { read -r driver; read -r size; read -r opts; } <<<"$fields"
+        byjq=1
+    else
+        flat="$(tr '\r\n\t' '   ' <<<"$text")"
+        driver="$(sed -nE 's/.*"log-driver"[[:space:]]*:[[:space:]]*"([^"]*)".*/\1/p' <<<"$flat")"
+        size="$(sed -nE 's/.*"max-size"[[:space:]]*:[[:space:]]*"([^"]*)".*/\1/p' <<<"$flat")"
+        grep -qE '"max-(size|file)"[[:space:]]*:' <<<"$flat" && opts=yes
+    fi
+    [[ -n $driver ]] || driver="json-file"
+    case $driver in
+        json-file)
+            if [[ -n $size ]]; then
+                DLR_STATUS=PASS; DLR_MSG="json-file driver, max-size ${size} in ${f}"
+            else
+                DLR_STATUS=WARN; DLR_MSG="Container logs grow without limit (json-file driver, no max-size in ${f})"
+                DLR_FIX='"log-driver":"json-file","log-opts":{"max-size":"10m","max-file":"3"} in /etc/docker/daemon.json'
+            fi ;;
+        local)
+            DLR_STATUS=PASS
+            if [[ -n $size ]]; then DLR_MSG="local driver, max-size ${size} in ${f}"; else DLR_MSG="local driver: rotates by default (20m x 5)"; fi ;;
+        none)
+            DLR_STATUS=INFO; DLR_MSG="log driver none: containers keep no logs" ;;
+        *)
+            if [[ " $DOCKER_NO_ROTATION_DRIVERS " == *" $driver "* && $opts == yes ]]; then
+                DLR_STATUS=FAIL
+                DLR_MSG="max-size or max-file set in ${f} for the ${driver} log driver, which refuses them: Docker will not start (the fix restarts Docker and its running containers)"
+                # jq could not read the file (missing, or not valid JSON): the command would stop at jq
+                if [[ $byjq -eq 1 ]]; then DLR_FIX="$DOCKER_LOG_OPTS_FIX"
+                else DLR_FIX="remove max-size and max-file from log-opts in ${f} by hand, then restart Docker and its running containers: sudo systemctl restart docker"; fi
+            elif [[ $driver == journald ]]; then
+                DLR_STATUS=PASS; DLR_MSG="journald driver: the journal limits its own size (SystemMaxUse)"
+            else
+                DLR_STATUS=INFO; DLR_MSG="logs go to ${driver}: rotation is up to that system"
+            fi ;;
+    esac
+}
+
 # ----------------------------------------------------------------------------
 # Docker
 # ----------------------------------------------------------------------------
 if have docker; then
     section docker "Docker"
+    # step: docker
     if [[ $DOCKER_ACTIVE -eq 1 ]]; then
         dver=$(docker version --format '{{.Server.Version}}' 2>/dev/null | head -1)
         result dock.running PASS "Docker engine" "Running${dver:+ (v${dver})}"
     else
         result dock.running WARN "Docker engine" "Installed but not running"
     fi
-    if [[ -f /etc/docker/daemon.json ]] && grep -q 'max-size' /etc/docker/daemon.json; then
-        result dock.log_rotation PASS "Container log rotation" "max-size set in /etc/docker/daemon.json"
-    else
-        result dock.log_rotation WARN "Container log rotation" "Container logs grow without limit" \
-            '"log-driver":"json-file","log-opts":{"max-size":"10m","max-file":"3"} in /etc/docker/daemon.json'
-    fi
+    docker_log_rotation /etc/docker/daemon.json
+    # a daemon.json only root can read (600) looks like no file: say so
+    [[ -e /etc/docker/daemon.json && ! -r /etc/docker/daemon.json ]] && DLR_MSG+="$(need_root_note)"
+    case $DLR_STATUS in
+        PASS) result dock.log_rotation PASS "Container log rotation" "$DLR_MSG" ;;
+        WARN) result dock.log_rotation WARN "Container log rotation" "$DLR_MSG" "$DLR_FIX" ;;
+        FAIL) result dock.log_rotation FAIL "Container log rotation" "$DLR_MSG" "$DLR_FIX" ;;
+        *)    result dock.log_rotation INFO "Container log rotation" "$DLR_MSG" ;;
+    esac
     if [[ $DOCKER_ACTIVE -eq 1 && $IS_ROOT -eq 1 ]]; then
         PRIV=()
         while read -r cid; do
@@ -1382,6 +2063,7 @@ else
     result panel.docker INFO "Docker + Compose" "Docker not running - most panels install it when the server is added"
 fi
 
+# step: users
 if [[ $IS_ROOT -eq 1 ]]; then
     if [[ -s /root/.ssh/authorized_keys ]]; then
         result panel.root_key PASS "Panel SSH access" "root has authorized key(s) - use the matching private key in the panel"
@@ -1403,6 +2085,7 @@ fi
 # Cloudflare Tunnel (the cloudflared step): informational only. For apps, cloudflared usually runs as
 # a panel Service, a container that Coolify gives a generated name, so match the image
 # (cloudflare/cloudflared, any tag or digest) or a name that contains cloudflared.
+# step: cloudflared
 CF_SVC=0 CF_CTR=""
 systemctl is-active --quiet cloudflared 2>/dev/null && CF_SVC=1
 if [[ $DOCKER_ACTIVE -eq 1 && $IS_ROOT -eq 1 ]]; then
@@ -1445,8 +2128,18 @@ out ""
 out "${C_BOLD}Score: ${SCORE}/100${C_0} - ${C_GREEN}${N_PASS} PASS${C_0}, ${C_YELLOW}${N_WARN} WARN${C_0}, ${C_RED}${N_FAIL} FAIL${C_0}, ${N_INFO} INFO"
 
 json_esc() {
-    local s="$1"
+    local s="$1" i hex c rep
     s=${s//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\n'/\\n}; s=${s//$'\t'/\\t}; s=${s//$'\r'/}
+    # JSON forbids raw 0x01-0x1F and a file name can hold ESC, so each one left becomes \u00XX.
+    if [[ $s == *[[:cntrl:]]* ]]; then
+        for ((i = 1; i < 32; i++)); do
+            printf -v hex '%02x' "$i"
+            printf -v c '%b' "\\x$hex"
+            [[ $s == *"$c"* ]] || continue
+            printf -v rep '\\u%04x' "$i"
+            s=${s//"$c"/"$rep"}
+        done
+    fi
     printf '%s' "$s"
 }
 

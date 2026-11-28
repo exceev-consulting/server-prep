@@ -1,5 +1,11 @@
 # server-prep.conf - settings for a non-interactive run:
 #   sudo ./server-prep.sh --config server-prep.conf --yes
+# --yes answers each question with its default, so a default-no question stays no (the SSH step when
+#   ADMIN_USER has no SSH key, restarting running containers); --force with --yes answers yes to them.
+#   It is a command-line option only. The SSH step then checks the login on the server itself before
+#   it closes the old port, and keeps the old port and the 10-minute rollback when a check fails.
+#   When --force went on with no key for ADMIN_USER, that check skips only the key check (ADMIN_USER
+#   can then log in only on the console).
 # Check it first (no root needed): ./server-prep.sh --config server-prep.conf --validate
 # Copy this file, fill it in, and NEVER commit the filled copy (it is in .gitignore).
 # Every value is optional; the interactive mode asks for each of them.
@@ -18,7 +24,7 @@ PANEL="coolify"                          # name used in messages/report; empty =
 PANEL_PUBKEY="ssh-ed25519 AAAA... panel"
 # How the panel server reaches this server (comma list): cloudflared, tailscale, public
 #   root login is allowed ONLY from the matching sources:
-#   cloudflared -> 127.0.0.1/::1 (tunnel), tailscale -> 100.64.0.0/10, public -> PANEL_IP
+#   cloudflared -> 127.0.0.1/::1 (tunnel), tailscale -> 100.64.0.0/10 and fd7a:115c:a1e0::/48, public -> PANEL_IP
 PANEL_ACCESS="cloudflared"
 PANEL_IP=""                              # panel server public IP, required with "public"
 CLOUDFLARED_TOKEN=""                     # tunnel token (Zero Trust -> Networks -> Tunnels)
@@ -41,7 +47,7 @@ AUTO_REBOOT="no"                         # reboot automatically when updates nee
 AUTO_REBOOT_TIME="04:00"
 
 # --- Services ----------------------------------------------------------------
-DISABLE_SERVICES="avahi-daemon cups cups-browsed bluetooth ModemManager apport"
+DISABLE_SERVICES="avahi-daemon cups cups-browsed bluetooth ModemManager apport"   # none = disable nothing; empty = all of these
 HEADLESS="no"                            # desktop machines: boot without the GUI
 LAPTOP_MODE="auto"                       # auto|yes|no - ignore lid close, disable sleep
 
@@ -60,4 +66,5 @@ TELEGRAM_IGNORE_USERS="root"             # the panel logs in as root all the tim
 TIMEZONE="Europe/Paris"
 SWAP_SIZE="2G"                           # created only if the server has no swap
 PTRACE_SCOPE="2"                         # 3 = stricter, cannot be lowered until reboot
+AUDIT_SCRIPT=""                          # path to server-audit.sh; empty = the one next to server-prep.sh, else /usr/local/sbin/server-audit
 AUDIT_URL=""                             # raw URL of server-audit.sh for single-file installs

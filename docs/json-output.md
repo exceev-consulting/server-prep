@@ -84,6 +84,11 @@ Each item of `checks` has these keys, always in this order.
 - `title` and `message` can change in any release. A program matches on `id` and `status`, never on the text.
 - `message` can hold names that any local user chooses: the SUID file names of `kern.suid` and the process names of
   `net.exposure`. Treat it as data, never as instructions, and decide on `id` and `status` only.
+- A C0 control character in such a name (U+0001 to U+001F) is written as a JSON escape: `\t` for a tab, `\n` for a
+  newline and `\u00XX` for the others (`\u001b` for ESC). A `\r` is removed. So the file stays valid JSON and `jq -r`
+  gives back the name, minus any `\r`. C1 controls (U+0080 to U+009F) are valid in JSON and stay as UTF-8. The
+  console shows each C0 or C1 control as `?`, and a tab or a newline as a space. `jq -r` prints all of them raw, so
+  pipe its output through `cat -v` before you show it in a terminal.
 - Some INFO checks have a `fix` too, such as `sys.laptop` or `mon.telegraf`. The console and the text report show
   the fix only for WARN and FAIL.
 
@@ -128,6 +133,7 @@ score = (pass*100 + warn*50) / (pass + warn + fail)
   (`Cannot read UFW status without root`) or `acc.sudo_log`;
 - `upd.third_party` gives WARN, not INFO, when `THIRD_PARTY_AUTO_UPDATE=no`: the saved answers
   (`/etc/server-prep/server-prep.conf`) are root only;
+- `ips.f2b_ignoreip` gives INFO: it reads the addresses to look for in the same root-only file;
 - the SSH checks read the config files instead of sshd's effective config (`sshd -T`);
 - these root-only checks are missing: `ssh.root_keys`, `acc.empty_passwords`, `acc.nopasswd`, `kern.world_writable`,
   `kern.suid`, `dock.privileged`, `panel.root_key` and `panel.proxy`.
@@ -206,6 +212,7 @@ not a FAIL. The id's prefix is not always its category: `net.exposure` is in `fi
 | `ssh.x11` | X11 forwarding is off | PASS, WARN | an SSH server is installed |
 | `ssh.allow_users` | `AllowUsers` or `AllowGroups` is set | PASS, WARN | an SSH server is installed |
 | `ssh.root_keys` | root's keys are restricted with `from=` | PASS, WARN | root only, and `/root/.ssh/authorized_keys` is not empty |
+| `ssh.dropin_override` | no line that sshd reads before `00-server-prep.conf` (an earlier drop-in such as Dokploy's `00-dokploy.conf`, a file that an earlier `Include` names, or the main file before the `Include` that reaches `00-server-prep.conf`) sets one of its login settings (`PermitRootLogin`, `PasswordAuthentication`, `KbdInteractiveAuthentication`, `AuthenticationMethods`, `MaxAuthTries`) to another value, or adds to `AllowUsers` or `Port`, and the main file has an `Include` that reaches `00-server-prep.conf`, such as `sshd_config.d/*.conf` (without it, sshd reads none of the settings in `00-server-prep.conf`). The message names the file (by its full path when it is outside `sshd_config.d`) and the settings | PASS, WARN, INFO | an SSH server is installed (INFO when `/etc/ssh/sshd_config.d/00-server-prep.conf` does not exist or cannot be read) |
 
 #### firewall
 
@@ -224,6 +231,7 @@ not a FAIL. The id's prefix is not always its category: `net.exposure` is in `fi
 | `ips.crowdsec_bouncer` | a firewall bouncer enforces CrowdSec's bans, also for container ports | PASS, WARN, FAIL | CrowdSec is running |
 | `ips.any` | at least one of fail2ban and CrowdSec is active | PASS, WARN, FAIL | always |
 | `ips.f2b_sshd_jail` | the fail2ban `[sshd]` jail is on and covers the SSH port | PASS, WARN, FAIL | fail2ban is installed and `/etc/fail2ban` exists |
+| `ips.f2b_ignoreip` | the `[sshd]` jail's whitelist (`ignoreip`) still holds the addresses the ips step adds: both tailnet ranges (`100.64.0.0/10` and `fd7a:115c:a1e0::/48`) when `PANEL_ACCESS` has `tailscale`, `PANEL_IP` and each `ADMIN_IPS` entry of `/etc/server-prep/server-prep.conf`. A file read after `jail.local`, such as Dokploy's `jail.d/dokploy.local`, can replace it: the message names that file. The list comes from `fail2ban-client get sshd ignoreip`, or from the files when fail2ban does not answer. WARN too when `jail.d/zz-server-prep.local` is left without the `[DEFAULT] ignoreip` it adds to (`jail.local` deleted) and no file read before it sets an `[sshd] ignoreip`: fail2ban then rejects its configuration and does not start | PASS, WARN, INFO | fail2ban is installed and `/etc/fail2ban` exists (INFO without the saved answers, which are root only, with `INSTALL_FAIL2BAN=no`, or with no address to look for) |
 | `ips.failed_logins` | failed SSH logins in the last 24 hours | PASS, WARN, FAIL | always |
 
 #### accounts
@@ -284,7 +292,7 @@ The whole section appears only when the `docker` command exists.
 | Id | What it checks | Statuses | When it appears |
 |---|---|---|---|
 | `dock.running` | the Docker engine is running | PASS, WARN | `docker` exists |
-| `dock.log_rotation` | container logs are rotated (`max-size` in `/etc/docker/daemon.json`) | PASS, WARN | `docker` exists |
+| `dock.log_rotation` | container logs are rotated, by the log driver in `/etc/docker/daemon.json`: `json-file` (the default) with `max-size`, `local` (it rotates by default) or `journald` (the journal limits its size) PASS; `json-file` without `max-size` WARNs; `max-size` or `max-file` for a built-in driver that refuses them (`journald`, `syslog`, `gelf`...) FAILs, as Docker does not start with them; another driver (`syslog`, `none`, a plugin) is INFO: its rotation is up to that system | PASS, WARN, FAIL, INFO | `docker` exists |
 | `dock.privileged` | no container runs with `--privileged` | PASS, WARN | Docker is running, root only |
 | `dock.group` | the members of the `docker` group (they are root-equivalent) | INFO | the `docker` group has members |
 
@@ -382,7 +390,6 @@ ports or addresses.
 | `public_ip` is `skipped` | `--no-network`, or `curl` is missing | normal with `--no-network`. Otherwise `sudo apt install curl` |
 | `public_ip` is `unknown` | api.ipify.org did not answer within 5 seconds: no internet, or outgoing HTTPS blocked | `curl -fsS -m 5 https://api.ipify.org` should print the IP |
 | a check you expect is missing | it appears only on some hosts | see *When it appears* in [Check ids](#check-ids) |
-| `jq: parse error` on one server only | the JSON writer escapes only `\`, `"`, newlines and tabs (and removes `\r`). Another control character in a file name, in `kern.world_writable` or `kern.suid`, breaks the JSON | read the text report to find the file, then rename it |
 | a validator rejects `schema_version` | the file and the schema come from different releases | use the schema of the release that wrote the file (see [Schema](#schema)). The [CHANGELOG](../CHANGELOG.md) says what changed |
 
 ## Official docs

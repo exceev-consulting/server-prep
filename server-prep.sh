@@ -60,7 +60,7 @@ DOCKER_AUTO_UPDATE="${DOCKER_AUTO_UPDATE:-yes}"
 THIRD_PARTY_AUTO_UPDATE="${THIRD_PARTY_AUTO_UPDATE:-yes}"   # CrowdSec, cloudflared, Telegraf, Tailscale in unattended-upgrades
 AUTO_REBOOT="${AUTO_REBOOT:-no}"
 AUTO_REBOOT_TIME="${AUTO_REBOOT_TIME:-04:00}"
-DISABLE_SERVICES="${DISABLE_SERVICES:-}"      # filled interactively; default = all candidates
+DISABLE_SERVICES="${DISABLE_SERVICES:-}"      # filled interactively; empty = all candidates, none = nothing
 HEADLESS="${HEADLESS:-no}"
 LAPTOP_MODE="${LAPTOP_MODE:-auto}"
 INSTALL_AUDITD="${INSTALL_AUDITD:-yes}"
@@ -93,9 +93,12 @@ SERVICE_CANDIDATES="avahi-daemon cups cups-browsed bluetooth ModemManager apport
 DRY_RUN=0
 INTERACTIVE=1
 ASSUME_YES=0
+FORCE=0   # --force: with --yes, yes to the questions whose default is no (confirm)
 ONLY=""
 SKIP=""
 CONFIG_FILE=""
+SAVED_ANSWERS=0   # 1 when --config is an answers file that save_answers wrote
+OLD_EMPTY_SERVICES=0   # 1 when those answers hold an empty DISABLE_SERVICES, as 1.1.1 or older saved "keep every service"
 VALIDATE=0
 UPGRADE=0
 
@@ -109,7 +112,10 @@ Usage: sudo $0 [options]
   --validate           check the --config FILE and exit (no root, runs nothing, writes nothing)
   --upgrade            replace these scripts with the latest release, after checking every file against
                        the release's SHA256SUMS (asks first; --yes to skip the question, --dry-run to only show)
-  --yes                non-interactive: use config/env values and defaults
+  --yes                non-interactive: use config/env values and each question's default (a default-no
+                       question stays no); the SSH step checks the login itself before it closes the old port
+  --force              with --yes: also yes to the default-no questions (Docker restart, no SSH key for the
+                       admin: the login check skips its key check, console login only). Without --yes: nothing
   --dry-run            show what would change, change nothing
   --only a,b,c         run only these steps
   --skip a,b,c         skip these steps
@@ -138,6 +144,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --config) [[ $# -ge 2 ]] || { echo "--config needs a value" >&2; exit 2; }; CONFIG_FILE="$2"; shift 2 ;;
         --yes|-y) ASSUME_YES=1; INTERACTIVE=0; shift ;;
+        --force) FORCE=1; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
         --validate) VALIDATE=1; shift ;;
         --upgrade) UPGRADE=1; shift ;;
@@ -162,6 +169,9 @@ check_step_names() {   # check_step_names NAMES...
 read -ra parsed_only <<< "$ONLY"
 read -ra parsed_skip <<< "$SKIP"
 check_step_names "${parsed_only[@]}" "${parsed_skip[@]}"
+if [[ $FORCE -eq 1 && $ASSUME_YES -eq 0 && $VALIDATE -eq 0 && $UPGRADE -eq 0 ]]; then
+    echo "--force does nothing without --yes: each question still asks." >&2
+fi
 
 # ----------------------------------------------------------------------------
 # Config check (--validate): runs before the file is sourced, never runs it, writes nothing
@@ -277,7 +287,7 @@ valid_ip() {   # valid_ip ADDR[/PREFIX]: an IPv4 or IPv6 address or network
 # validate_config FILE: check a config file in two phases and print one line per finding, then a total.
 # Phase 1 reads the text and runs nothing. Phase 2 loads the known settings in a subshell and checks them.
 validate_config() {
-    local v_file="$1" v_errors=0 v_warns=0 v_notes=0 v_dash=0 n=0 i line key value best best_d best_d_new d name chunk
+    local v_file="$1" v_errors=0 v_warns=0 v_notes=0 v_dash=0 v_saved=0 n=0 i line key value best best_d best_d_new d name chunk
     local LC_ALL=C   # byte-wise matching, the same result in every locale
     local -A v_line=()
     local -a v_assign=() v_assign_line=() v_lines=()
@@ -296,6 +306,7 @@ validate_config() {
         vtotal; return 1
     fi
     mapfile -t v_lines < "$v_file"
+    [[ "${v_lines[0]:-}" == '# server-prep answers - '* ]] && v_saved=1   # the first line save_answers writes
     # A pasted private key, a BOM or Windows line endings: one error for the whole file, then stop
     for line in "${v_lines[@]}"; do
         n=$((n + 1))
@@ -524,9 +535,19 @@ validate_values() {
     done
     read -rd '' -a list <<< "$DISABLE_SERVICES"
     for item in "${list[@]}"; do
+        if [[ ${item,,} == none ]]; then
+            [[ ${#list[@]} -eq 1 ]] ||
+                vsay WARN "$(vline DISABLE_SERVICES)" "DISABLE_SERVICES has none next to service names: write none alone to disable no service, or list only the services to disable"
+            continue
+        fi
         [[ " $SERVICE_CANDIDATES " == *" $item "* ]] ||
             vsay WARN "$(vline DISABLE_SERVICES)" "DISABLE_SERVICES has $(vq "$item"), which is not one of: ${SERVICE_CANDIDATES}. The service of that name will be disabled: check the name"
     done
+    # save_answers writes none or a list since #74: an empty value in saved answers comes from 1.1.1 or older,
+    # which saved "keep every service" that way, and a --yes re-run reads it as every candidate
+    if [[ ${v_saved:-0} -eq 1 && -z "${DISABLE_SERVICES//[[:space:]]/}" ]]; then
+        vsay WARN "$(vline DISABLE_SERVICES)" "DISABLE_SERVICES is empty, which disables every candidate (${SERVICE_CANDIDATES}). Answers saved by 1.1.1 or older hold it empty when you kept every service: if you did, write DISABLE_SERVICES=none, or list only the services to disable"
+    fi
     for k in ONLY SKIP; do
         [[ -n "${v_line[$k]:-}" ]] || continue
         read -rd '' -a list <<< "${!k}"
@@ -682,8 +703,18 @@ fi
 
 if [[ -n "$CONFIG_FILE" ]]; then
     [[ -r "$CONFIG_FILE" ]] || { echo "Cannot read $CONFIG_FILE" >&2; exit 2; }
+    # The first line save_answers writes. Only from a regular file: reading a line of a pipe
+    # (--config <(...)) would take it away from the source below.
+    if [[ -f "$CONFIG_FILE" ]]; then
+        saved_head=""
+        IFS= read -r saved_head < "$CONFIG_FILE" || :
+        [[ $saved_head == '# server-prep answers - '* ]] && SAVED_ANSWERS=1
+        unset saved_head
+    fi
     # shellcheck disable=SC1090
     . "$CONFIG_FILE"
+    # save_answers writes none or a list since #74: empty saved answers come from 1.1.1 or older
+    [[ $SAVED_ANSWERS -eq 1 && -z "${DISABLE_SERVICES//[[:space:]]/}" ]] && OLD_EMPTY_SERVICES=1
 fi
 # Configs written before 1.1 used COOLIFY_* names
 PANEL_PUBKEY="${PANEL_PUBKEY:-${COOLIFY_PUBKEY:-}}"
@@ -766,10 +797,18 @@ tailscale_ipv4() {
 # ----------------------------------------------------------------------------
 # Interactive prompts (read from /dev/tty so "curl | bash" also works)
 # ----------------------------------------------------------------------------
-ask() {   # ask VAR "question" "default"
-    local __var="$1" q="$2" def="${!1:-${3:-}}" ans=""
+ask() {   # ask VAR "question" "default" [optional]: on an optional question, - or none empties the answer
+    local __var="$1" q="$2" def="${!1:-${3:-}}" opt="${4:-}" ans=""
     if [[ $INTERACTIVE -eq 1 ]]; then
-        read -r -p "${C_BOLD}?${C_0} ${q} ${C_D}[${def}]${C_0}: " ans < /dev/tty || true
+        # Enter keeps the default, so - (or none) is the only way to empty a saved answer. A question
+        # that needs a value asks again. At the end of input ans stays empty and the default is kept.
+        while true; do
+            ans=""
+            read -r -p "${C_BOLD}?${C_0} ${q} ${C_D}[${def}]${C_0}: " ans < /dev/tty || true
+            [[ $ans == - || ${ans,,} == none ]] || break
+            [[ $opt == optional ]] && { printf -v "$__var" ''; return 0; }
+            warn "This answer cannot be empty: type a value, or press Enter to keep [${def}]"
+        done
         printf -v "$__var" '%s' "${ans:-$def}"
     else
         printf -v "$__var" '%s' "$def"
@@ -798,9 +837,22 @@ ask_secret() {   # ask_secret VAR "question"
     fi
     return 0
 }
-confirm() {   # confirm "question" -> 0 yes / 1 no
-    [[ $ASSUME_YES -eq 1 ]] && return 0
-    local a; ask_yn a "$1" "${2:-no}"; [[ $a == yes ]]
+# confirm "question" yes|no: 0 for yes, 1 for no. The default is what Enter answers and what --yes answers,
+# so --yes never turns a default-no safety question into yes (issue #65). Only --yes --force answers yes to
+# every question.
+confirm() {
+    local a def="${2:-}"
+    [[ $def == yes || $def == no ]] || die "confirm: no default (yes or no) for: $1"
+    if [[ $ASSUME_YES -eq 1 ]]; then
+        if [[ $FORCE -eq 1 ]]; then
+            info "$1 yes (--force)"
+            return 0
+        fi
+        info "$1 ${def} (--yes keeps the default)"
+        [[ $def == yes ]]
+        return
+    fi
+    ask_yn a "$1" "$def"; [[ $a == yes ]]
 }
 
 # ----------------------------------------------------------------------------
@@ -1120,6 +1172,19 @@ explain() {
     for l in "$@"; do printf '%s\n' "  ${C_D}${l}${C_0}"; done
 }
 
+removed_words() {   # removed_words LABEL OLD NEW: a "LABEL item" line for each item of the list OLD that NEW no longer has
+    local w new seen=" "
+    local -a o=() n=()
+    read -ra o <<< "${2//,/ }"
+    read -ra n <<< "${3//,/ }"
+    new=" ${n[*]} "
+    for w in "${o[@]}"; do
+        [[ $new == *" $w "* || $seen == *" $w "* ]] && continue
+        seen+="$w "
+        printf '%s %s\n' "$1" "$w"
+    done
+}
+
 service_help() {
     case "$1" in
         avahi-daemon) echo "Avahi: announces this machine on the local network (printers, .local names). Useless on a server, and it listens on UDP 5353." ;;
@@ -1136,7 +1201,10 @@ questions() {
     [[ $INTERACTIVE -eq 1 ]] || return 0
     title "Server preparation - questions"
     echo "  Host: ${HOST_SHORT} | ${OS_PRETTY} | laptop: $([[ $IS_LAPTOP == 1 ]] && echo yes || echo no) | docker: $([[ $HAS_DOCKER == 1 ]] && echo yes || echo no) | tailscale: $([[ $HAS_TAILSCALE == 1 ]] && echo yes || echo no) | cloudflared: $([[ $HAS_CLOUDFLARED == 1 ]] && echo yes || echo no)"
-    echo "  Press Enter to accept the [default]. Nothing changes until you confirm the plan at the end."
+    echo "  Press Enter to accept the [default]. Where a question shows (- = ...), type - to leave it empty."
+    echo "  Nothing changes until you confirm the plan at the end."
+    # what opened firewall rules before the answers below: step_firewall only adds rules
+    local old_ips="$ADMIN_IPS" old_ports="$EXTRA_PORTS" old_access="$PANEL_ACCESS" old_panel_ip="$PANEL_IP" old_web="$EXPOSE_WEB"
 
     # ---------------------------------------------------------------- 1
     echo; echo "${C_BOLD}1. Admin account${C_0}"
@@ -1153,7 +1221,7 @@ questions() {
             "(no key yet? create one there with:  ssh-keygen -t ed25519). Paste the whole line." \
             "Never paste the private key (the file without .pub)."
     while true; do
-        ask ADMIN_PUBKEY "Admin SSH public key (empty = keep current keys)" "${ADMIN_PUBKEY:-}"
+        ask ADMIN_PUBKEY "Admin SSH public key (- = none, keep current keys)" "${ADMIN_PUBKEY:-}" optional
         [[ -z "$ADMIN_PUBKEY" ]] || valid_pubkey "$ADMIN_PUBKEY" && break
         warn "That is not a valid public key (expected one line like: ssh-ed25519 AAAA... comment)"
         ADMIN_PUBKEY=""
@@ -1165,14 +1233,14 @@ questions() {
             "apps here by connecting over SSH as root with its own key. The name is used in messages, and two" \
             "names also change settings: coolify creates /data/coolify; openship leaves Openship's deploy files" \
             "out of AIDE and has auditd watch its SSH key folders."
-    ask PANEL "Panel (coolify, dokploy, openship, other name; empty = none)" "${PANEL:-}"
+    ask PANEL "Panel (coolify, dokploy, openship, other name; - = none)" "${PANEL:-}" optional
     set_panel_label
     explain "${PANEL_LABEL^}'s SSH public key: open the SSH key the panel uses for servers and copy its" \
             "public part (Coolify: Keys & Tokens -> Private Keys -> the key -> Public Key)." \
             "It is installed in /root/.ssh/authorized_keys and only accepted from the sources chosen below." \
             "Leave empty if this server will not be managed by a panel."
     while true; do
-        ask PANEL_PUBKEY "${PANEL_LABEL^} SSH public key (empty = skip)" "${PANEL_PUBKEY:-}"
+        ask PANEL_PUBKEY "${PANEL_LABEL^} SSH public key (- = skip)" "${PANEL_PUBKEY:-}" optional
         [[ -z "$PANEL_PUBKEY" ]] || valid_pubkey "$PANEL_PUBKEY" && break
         warn "Invalid public key"; PANEL_PUBKEY=""
     done
@@ -1186,7 +1254,9 @@ questions() {
             "  public      : straight to this server's public IP - typical for a VPS. Only the panel" \
             "                server's IP will be allowed to log in as root." \
             "Root login is refused from every other address, even with the right key."
-    ask PANEL_ACCESS "Access methods" "${PANEL_ACCESS:-$def_access}"
+    # From the saved answers, an access emptied with - stays empty when you press Enter
+    [[ $SAVED_ANSWERS -eq 1 ]] && def_access="$PANEL_ACCESS"
+    ask PANEL_ACCESS "Access methods (- = none)" "${PANEL_ACCESS:-$def_access}" optional
     if [[ "$PANEL_ACCESS" == *public* ]]; then
         explain "The public IPv4 of the server running ${PANEL_LABEL}. On that server run:  curl -4 ifconfig.me"
         ask PANEL_IP "${PANEL_LABEL^} server public IP" "$PANEL_IP"
@@ -1207,11 +1277,14 @@ questions() {
             "Current SSH port(s): ${CURRENT_SSH_PORTS}"
     ask SSH_PORT "New SSH port" "$SSH_PORT"
     local def_ips="${ADMIN_IPS:-$LAN_CIDR}"
+    # From the saved answers, sources emptied with - stay empty when you press Enter
+    [[ $SAVED_ANSWERS -eq 1 ]] && def_ips="$ADMIN_IPS"
     explain "Addresses allowed to reach the SSH port directly (space-separated IPs or networks)." \
             "Suggested: your local network ${LAN_CIDR:-?} and your office/home public IP if it is fixed." \
             "The tunnel, Tailscale and the panel IP chosen above are allowed automatically." \
-            "Empty + no tunnel/tailscale/panel IP = SSH open to everyone (rate-limited, keys only)."
-    ask ADMIN_IPS "Allowed SSH sources" "$def_ips"
+            "None (-) + no tunnel/tailscale/panel IP = SSH open to everyone (rate-limited, keys only)." \
+            "None (-) + only the panel IP = only the panel server reaches SSH: you are locked out."
+    ask ADMIN_IPS "Allowed SSH sources (- = none)" "$def_ips" optional
     local def_web=no; [[ "$PANEL_ACCESS" == *public* ]] && def_web=yes
     explain "Ports 80/443 are where your deployed apps answer (the panel's reverse proxy, e.g. Traefik or Caddy)." \
             "  yes : visitors reach the apps directly on this server's IP (normal for a VPS)." \
@@ -1219,8 +1292,23 @@ questions() {
             "        Nothing is exposed on the internet - recommended behind a home box."
     ask_yn EXPOSE_WEB "Open 80/443 to the internet?" "${EXPOSE_WEB:-$def_web}"
     explain "Other ports to open to everyone, e.g. a database you must reach from outside (5432/tcp)." \
-            "Format: port/proto separated by spaces. Most setups need none - keep it empty unless sure."
-    ask EXTRA_PORTS "Extra ports" "$EXTRA_PORTS"
+            "Format: port/proto separated by spaces. Most setups need none - keep it empty unless sure." \
+            "Removing a port or an SSH source does not delete the rule an earlier run added: see the to-do."
+    ask EXTRA_PORTS "Extra ports (- = none)" "$EXTRA_PORTS" optional
+    # step_firewall only adds rules: name the ones an earlier run may have added for an answer
+    # removed here (#74). cloudflared has no rule: the tunnel arrives on loopback.
+    local gone=""
+    gone="$(
+        yes_ "$old_web" && ! yes_ "$EXPOSE_WEB" && echo "ports 80/443"
+        removed_words port "$old_ports" "$EXTRA_PORTS"
+        removed_words "SSH source" "$old_ips" "$ADMIN_IPS"
+        removed_words access "${old_access//cloudflared/}" "$PANEL_ACCESS"
+        [[ "$PANEL_ACCESS" == *public* ]] && removed_words "panel IP" "$old_panel_ip" "$PANEL_IP"
+    )"
+    if [[ -n "$gone" ]]; then
+        gone="$(paste -sd ';' <<< "$gone")"
+        todo "The firewall step does not delete rules: if an earlier run opened what you removed from the answers (${gone//;/, }), UFW still allows it. List the rules with: sudo ufw status numbered, then delete each one you no longer need, highest number first: sudo ufw delete <number>"
+    fi
 
     # ---------------------------------------------------------------- 4
     echo; echo "${C_BOLD}4. Protection${C_0}"
@@ -1259,16 +1347,29 @@ questions() {
     echo; echo "${C_BOLD}5. Services${C_0}"
     explain "Every running service is something that can be attacked. These are desktop services" \
             "a server does not need. Disabling is reversible: sudo systemctl enable --now <name>"
-    local s sel="" a
+    local s sel="" a def asked=0
     for s in $SERVICE_CANDIDATES; do
         systemctl cat "$s" >/dev/null 2>&1 || continue
-        local def=yes
+        [[ $asked -eq 0 && $OLD_EMPTY_SERVICES -eq 1 ]] &&
+            warn "The saved answers hold an empty DISABLE_SERVICES, which means every service, but 1.1.1 or older saved it so when you kept every service. Each question below defaults to yes: answer n to keep a service"
+        asked=1
+        def=yes   # empty = every candidate; none, or a list without it, = no
         [[ -n "$DISABLE_SERVICES" && " $DISABLE_SERVICES " != *" $s "* ]] && def=no
         echo "  ${C_D}- $(service_help "$s")${C_0}"
         a=$def; ask_yn a "  Disable ${s}" "$def"
         [[ $a == yes ]] && sel+="$s "
     done
-    DISABLE_SERVICES="${sel% }"
+    # The answer is what you chose, whatever else is installed: none when you kept every service, since
+    # an empty value means every candidate to a --yes re-run (#74). With no candidate installed nothing
+    # was asked, so the value stays as it was (empty: every candidate, the default of each question).
+    if [[ $asked -eq 1 ]]; then
+        DISABLE_SERVICES="${sel% }"
+        DISABLE_SERVICES="${DISABLE_SERVICES:-none}"
+    else
+        explain "None of them is installed: nothing to ask. If one gets installed later, a re-run from the saved" \
+                "answers disables it when DISABLE_SERVICES lists it (now: ${DISABLE_SERVICES:-every one}; none = keep them)."
+    fi
+    OLD_EMPTY_SERVICES=0   # answered here, or nothing to answer: the plan need not warn
     if [[ $IS_LAPTOP -eq 1 ]]; then
         explain "Laptop detected: closing the lid and idle sleep will be disabled so the apps stay online." \
                 "Tip: keep it plugged in, and if the BIOS allows it, limit battery charge to ~80%."
@@ -1313,7 +1414,7 @@ questions() {
         ask TELEGRAM_CHAT_ID "Telegram chat id" "$TELEGRAM_CHAT_ID"
         explain "${PANEL_LABEL^} logs in as root every few minutes; alerting on those would spam you." \
                 "Users listed here never trigger a login alert (space-separated)."
-        ask TELEGRAM_IGNORE_USERS "Users without login alerts" "$TELEGRAM_IGNORE_USERS"
+        ask TELEGRAM_IGNORE_USERS "Users without login alerts (- = none)" "$TELEGRAM_IGNORE_USERS" optional
     fi
     explain "Timezone used for logs, scheduled reboots and reports (e.g. Europe/Paris, UTC)."
     ask TIMEZONE "Timezone" "$TIMEZONE"
@@ -1328,7 +1429,9 @@ summary_and_confirm() {
     if [[ "$PANEL_ACCESS" == *public* && -z "$PANEL_IP" ]]; then
         die "PANEL_ACCESS contains 'public' but PANEL_IP is empty"
     fi
-    [[ -z "$DISABLE_SERVICES" && $INTERACTIVE -eq 0 ]] && DISABLE_SERVICES="$SERVICE_CANDIDATES"
+    # Empty = every candidate (a config without the setting, or questions that asked nothing because no
+    # candidate is installed), none = disable nothing. save_answers writes the list, or none (#74).
+    [[ -z "${DISABLE_SERVICES//[[:space:]]/}" ]] && DISABLE_SERVICES="$SERVICE_CANDIDATES"
     title "Plan"
     cat <<EOF
   Admin user ........ ${ADMIN_USER} $([[ -n "$ADMIN_PUBKEY" ]] && echo "(+1 key)")
@@ -1343,22 +1446,59 @@ summary_and_confirm() {
   Laptop mode ....... $([[ $IS_LAPTOP == 1 ]] && echo "yes (lid/sleep off) | headless: ${HEADLESS}" || echo no)
   Extras ............ auditd: ${INSTALL_AUDITD} | rkhunter: ${INSTALL_RKHUNTER} | AIDE: ${INSTALL_AIDE} | endlessh: ${INSTALL_ENDLESSH} | telegraf: ${INSTALL_TELEGRAF} | telegram: ${TELEGRAM_ENABLE}
   Steps ............. ${ONLY:-all}${SKIP:+ (skip: $SKIP)}
-  Mode .............. $([[ $DRY_RUN == 1 ]] && echo "DRY-RUN (nothing will change)" || echo "APPLY")
+  Mode .............. $([[ $DRY_RUN == 1 ]] && echo "DRY-RUN (nothing will change)" || echo "APPLY")$([[ $ASSUME_YES -eq 1 ]] && { [[ $FORCE -eq 1 ]] && echo " | --yes --force: yes to every question" || echo " | --yes: each question's default"; })
 EOF
-    confirm "Proceed?" yes || die "Aborted by user"
+    # --validate warns about this lockout, but the questions never run it: an answer of - at "Allowed SSH
+    # sources" leads here. Make Proceed default to no: --yes keeps that default, so a --yes run stops there
+    # before any change, and only --yes --force goes on (#65). Worked out first, because the warning about
+    # old answers below says whether the run goes on; its own warning comes last, just above Proceed?.
+    local go=yes stop="Aborted by user" how="Answer n and add your IP or network at 'Allowed SSH sources' (ADMIN_IPS)"
+    if step_selected firewall && [[ -z "${ADMIN_IPS//[[:space:],]/}" && "$PANEL_ACCESS" == *public* &&
+          "$PANEL_ACCESS" != *tailscale* && "$PANEL_ACCESS" != *cloudflared* ]]; then
+        go=no
+        [[ $ASSUME_YES -eq 1 ]] && stop="Stopped before any change: no allowed SSH source (ADMIN_IPS), see the warning above"
+    fi
+    if [[ $ASSUME_YES -eq 1 && $FORCE -eq 1 ]]; then
+        how="With --yes --force the run goes on: until ADMIN_IPS holds your IP or network, only a console lets you log in"
+    elif [[ $ASSUME_YES -eq 1 ]]; then
+        how="With --yes the run stops here (Proceed? keeps its default, no): add your IP or network to ADMIN_IPS, or use --yes --force only with a console at hand (--validate warns about this before a run)"
+    fi
+    # Answers saved by 1.1.1 or older, read with --yes (the questions warn at a terminal): this run reads the
+    # empty value as every candidate, so say it here and in the to-do. save_answers then lists them all when
+    # the services step runs, and keeps the empty value otherwise, so the next run warns again.
+    # Proceed? keeps its default, so the run does not wait here: say what it does, not to press Ctrl-C. It
+    # goes on (default yes, or --force), or stops at Proceed? on the lockout above, before it disables anything.
+    if [[ $OLD_EMPTY_SERVICES -eq 1 ]]; then
+        local next
+        if [[ $go == yes || $FORCE -eq 1 ]]; then
+            next="With --yes the run goes on$(step_selected services && printf '%s' " and disables them"): if you kept them, the to-do at the end says what to do."
+        else
+            next="With --yes this run stops at Proceed? below, before any change (no allowed SSH source, see the warning below)."
+        fi
+        warn "The saved answers hold an empty DISABLE_SERVICES, which means every service listed above. Answers saved by 1.1.1 or older hold it empty when you kept every service. ${next} To keep them, set DISABLE_SERVICES=none in ${CONFIG_FILE} before a --yes run (--validate warns about this)"
+        todo "The saved answers held an empty DISABLE_SERVICES, which means every candidate service: ${SERVICE_CANDIDATES}. Answers saved by 1.1.1 or older hold it empty when you kept every service: if you did, set DISABLE_SERVICES=none in $CONF_DIR/server-prep.conf$(step_selected services && printf '%s' ", and turn back on each service you use: sudo systemctl enable --now <name>")"
+    fi
+    [[ $go == no ]] &&
+        warn "No allowed SSH source and no Tailscale or tunnel: the firewall will allow SSH only from ${PANEL_LABEL}'s server (${PANEL_IP}), so you will be locked out of new SSH logins. ${how}"
+    confirm "Proceed?" "$go" || die "$stop"
 }
 
 save_answers() {
     [[ $DRY_RUN -eq 1 ]] && return 0
-    local f="$CONF_DIR/server-prep.conf"
+    local f="$CONF_DIR/server-prep.conf" services="$DISABLE_SERVICES"
+    # Answers saved by 1.1.1 or older with an empty DISABLE_SERVICES, on a --yes run without the services
+    # step: keep it empty, so the next run with that step still warns (this run read it as every candidate).
+    [[ $OLD_EMPTY_SERVICES -eq 1 ]] && ! step_selected services && services=""
     {
         echo "# server-prep answers - ${TS} - reuse with: --config $f --yes"
+        # AUDIT_SCRIPT (found at run time by preflight) and AUDIT_URL (a re-run would fetch and run the
+        # remote audit again) are left out on purpose: NOT_SAVED in scripts/check-consistency.sh
         local v
         for v in ADMIN_USER ADMIN_PUBKEY PANEL PANEL_PUBKEY PANEL_ACCESS PANEL_IP SSH_PORT ADMIN_IPS EXPOSE_WEB EXTRA_PORTS \
                  TIMEZONE INSTALL_FAIL2BAN INSTALL_CROWDSEC CROWDSEC_LAPI_PORT INSTALL_DOCKER DOCKER_AUTO_UPDATE THIRD_PARTY_AUTO_UPDATE AUTO_REBOOT \
-                 AUTO_REBOOT_TIME DISABLE_SERVICES HEADLESS INSTALL_AUDITD INSTALL_RKHUNTER INSTALL_AIDE INSTALL_ENDLESSH INSTALL_TELEGRAF \
+                 AUTO_REBOOT_TIME DISABLE_SERVICES HEADLESS LAPTOP_MODE INSTALL_AUDITD INSTALL_RKHUNTER INSTALL_AIDE INSTALL_ENDLESSH INSTALL_TELEGRAF \
                  TELEGRAM_ENABLE TELEGRAM_CHAT_ID TELEGRAM_IGNORE_USERS SWAP_SIZE PTRACE_SCOPE; do
-            printf '%s=%q\n' "$v" "${!v}"
+            if [[ $v == DISABLE_SERVICES ]]; then printf '%s=%q\n' "$v" "$services"; else printf '%s=%q\n' "$v" "${!v}"; fi
         done
         echo "# secrets (CLOUDFLARED_TOKEN, TELEGRAM_BOT_TOKEN, CROWDSEC_ENROLL_KEY) are not saved here"
     } > "$f"
@@ -1416,11 +1556,16 @@ step_update() {
     return 0
 }
 
+# Tailscale's address ranges, IPv4 and IPv6: a tailnet device can connect over either (MagicDNS can
+# give the IPv6 address first). With PANEL_ACCESS=tailscale, root may log in from both
+# (compute_root_sources), and both are on the whitelists of fail2ban and CrowdSec (ips_whitelist).
+# The audit's f2b_wanted (server-audit.sh) looks for the same two in fail2ban's whitelist.
+TAILNET_RANGES=(100.64.0.0/10 fd7a:115c:a1e0::/48)
 ROOT_SOURCES=()
 compute_root_sources() {
     ROOT_SOURCES=()
     [[ "$PANEL_ACCESS" == *cloudflared* ]] && ROOT_SOURCES+=(127.0.0.1 ::1)
-    [[ "$PANEL_ACCESS" == *tailscale* ]] && ROOT_SOURCES+=(100.64.0.0/10 fd7a:115c:a1e0::/48)
+    [[ "$PANEL_ACCESS" == *tailscale* ]] && ROOT_SOURCES+=("${TAILNET_RANGES[@]}")
     [[ "$PANEL_ACCESS" == *public* && -n "$PANEL_IP" ]] && ROOT_SOURCES+=("$PANEL_IP")
     return 0
 }
@@ -1517,6 +1662,21 @@ Pin-Priority: 900
 EOF
 }
 
+# The built-in Docker log drivers that refuse max-size and max-file: their option check (moby's
+# daemon/logger/<driver>) takes only its own options, and dockerd does not start when its default
+# driver ("log-driver" in /etc/docker/daemon.json) gets an option it refuses (issue #239). json-file
+# and local take them, none takes any option, and a plugin driver gets them as they are. The same
+# list is in server-audit.sh (tests/audit-docker-logs.sh checks that they match).
+DOCKER_NO_ROTATION_DRIVERS="journald syslog gelf fluentd awslogs splunk gcplogs logentries"
+docker_driver_refuses_rotation() {   # docker_driver_refuses_rotation DRIVER: true for a driver in that list
+    [[ " $DOCKER_NO_ROTATION_DRIVERS " == *" $1 "* ]]
+}
+# The command the operator runs to remove max-size and max-file from log-opts, then restart Docker. jq
+# runs as root (daemon.json can be 600) and the file is written only when jq read it: a pipe from jq to
+# "sudo tee" would empty daemon.json when jq fails or is missing, and still restart Docker. The same
+# line is in server-audit.sh (tests/audit-docker-logs.sh checks that they match and runs it).
+DOCKER_LOG_OPTS_FIX="daemon_json=\"\$(sudo jq 'del(.[\"log-opts\"][\"max-size\", \"max-file\"])' /etc/docker/daemon.json)\" && sudo cp /etc/docker/daemon.json /etc/docker/daemon.json.bak && printf '%s\n' \"\$daemon_json\" | sudo tee /etc/docker/daemon.json > /dev/null && sudo systemctl restart docker"
+
 step_docker() {
     if ! yes_ "$INSTALL_DOCKER"; then return $SKIP_RC; fi
     pkg_install jq curl ca-certificates || return 1
@@ -1546,21 +1706,55 @@ step_docker() {
         if [[ $DRY_RUN -eq 1 ]]; then info "[dry-run] check /etc/docker/daemon.json and merge log rotation (10m x 3) if missing"; return 0; fi
         note "jq is missing - /etc/docker/daemon.json left untouched"; return 1
     fi
-    local cur='{}' new
+    local cur='{}' new driver
     [[ -s /etc/docker/daemon.json ]] && cur="$(cat /etc/docker/daemon.json)"
     if ! jq -e . >/dev/null 2>&1 <<<"$cur"; then
         note "/etc/docker/daemon.json is not valid JSON - left untouched"; return 1
     fi
-    new="$(jq '. + {"log-driver": (.["log-driver"] // "json-file"),
+    if ! driver="$(jq -r '.["log-driver"] // "json-file"' 2>/dev/null <<<"$cur")"; then
+        note "/etc/docker/daemon.json is not a JSON object - left untouched"; return 1
+    fi
+    # only json-file and local take max-size and max-file: dockerd does not start when another
+    # built-in driver gets them (issue #239)
+    case $driver in
+        json-file | local | '') ;;
+        *)
+            if docker_driver_refuses_rotation "$driver" &&
+                jq -e '.["log-opts"] | type == "object" and (has("max-size") or has("max-file"))' >/dev/null 2>&1 <<<"$cur"; then
+                warn "/etc/docker/daemon.json sets max-size or max-file for the ${driver} log driver, which refuses them: Docker will not start with this file"
+                note "log driver ${driver} with max-size or max-file in /etc/docker/daemon.json: Docker will not start (file left as it is)"
+                todo "Docker: remove max-size and max-file from log-opts in /etc/docker/daemon.json (the ${driver} log driver refuses them, so Docker will not start). This restarts Docker and its running containers: ${DOCKER_LOG_OPTS_FIX}"
+                # Docker will not start with this file: the run says FAILED, as the audit does
+                return 1
+            elif [[ $driver == none ]]; then
+                note "log driver none: containers keep no logs, nothing to rotate"
+            elif [[ $driver == journald ]]; then
+                note "log driver journald: rotation is left to it (the journal's SystemMaxUse, set by the logging step)"
+            else
+                note "log driver ${driver}: rotation is left to it"
+            fi
+            return 0 ;;
+    esac
+    # a failed merge (log-opts not an object) gives no output: never write that empty file
+    if ! new="$(jq '. + {"log-driver": (.["log-driver"] // "json-file"),
                    "log-opts": ((.["log-opts"] // {}) + {"max-size": (.["log-opts"]["max-size"] // "10m"),
-                                                         "max-file": (.["log-opts"]["max-file"] // "3")})}' <<<"$cur")"
+                                                         "max-file": (.["log-opts"]["max-file"] // "3")})}' 2>/dev/null <<<"$cur")"; then
+        note "/etc/docker/daemon.json: log-opts is not a JSON object - left untouched"; return 1
+    fi
     if [[ "$(jq -S . <<<"$cur")" != "$(jq -S . <<<"$new")" ]]; then
         printf '%s\n' "$new" | write_file /etc/docker/daemon.json 644
         note "container log rotation set (10m x 3)"
         if [[ $DRY_RUN -eq 0 ]]; then
             local running; running=$(docker ps -q 2>/dev/null | wc -l)
+            # --yes keeps the default (no): only --yes --force restarts running containers
             if [[ $running -eq 0 ]] || confirm "Restart Docker now to apply log rotation? (${running} container(s) will restart)" no; then
-                run systemctl restart docker && note "docker restarted"
+                if ! run systemctl restart docker; then
+                    # Docker is down: the run must say FAILED, not CHANGED
+                    note "docker restart failed: check /etc/docker/daemon.json (journalctl -u docker)"
+                    todo "Docker did not start again after the log rotation change: read sudo journalctl -u docker -n 50, fix /etc/docker/daemon.json (this run's backups and rollback.sh are in ${BACKUP_DIR}), then sudo systemctl restart docker"
+                    return 1
+                fi
+                note "docker restarted"
             else
                 todo "Restart Docker when convenient to apply log rotation: sudo systemctl restart docker"
             fi
@@ -1792,17 +1986,209 @@ sshd_port_dropins() {
     return 0
 }
 
-write_sshd_config() {   # write_sshd_config "PORTS"
-    local ports p allow="AllowUsers ${ADMIN_USER}" src
-    # Each port once: on a host prepared by an older version, phase A can get "822 22 822".
-    ports="$(uniq_ports <<<"$1")"
+# sshd_dropin_overrides DIR [OWN]: the lines sshd reads before server-prep's DIR/00-server-prep.conf
+# and keeps instead of its values, one "FILE<TAB>Keyword<TAB>value" line each, in sshd's read order.
+# sshd keeps the first value it reads for a keyword. It reads the main sshd_config next to DIR line by
+# line, and the files of an Include line where that line stands: each pattern in turn (one without a
+# leading / is in the main file's folder), its files in byte (C) order. So a line wins when sshd
+# reads it before the Include that reaches 00-server-prep.conf (DIR/*.conf, or that file by name): in
+# the main file, in a drop-in whose name sorts first (Dokploy's 00-dokploy.conf), or in a file that
+# an earlier Include names, even one whose name sorts after it (issue #238). Port and AllowUsers add
+# up instead, so each of their values that OWN lacks counts. Only the keywords server-prep sets that
+# decide who logs in and where (ChallengeResponseAuthentication is KbdInteractiveAuthentication's old
+# name), and only global lines: what follows a Match other than "Match all" is conditional, up to the
+# next Match or the end of its file. An included file starts as its Include line stands, so the files
+# of an Include in a conditional block are not read; one that reaches 00-server-prep.conf there still
+# ends the walk, as before (sshd refuses the Port line of 00-server-prep.conf in a Match block). A
+# file read twice counts once, whatever path names it. An Include inside an included file is not
+# followed (no stock layout has one). A main file with no Include that reaches 00-server-prep.conf
+# makes sshd read none of the settings in that file: the only line is then "MAIN<TAB>Include<TAB>".
+# Without a readable main file, the stock "Include DIR/*.conf" is assumed.
+# OWN is the text server-prep writes (DIR/00-server-prep.conf by default). That file may not exist
+# yet: a pattern that would match it reaches it all the same. Without OWN nothing is printed. Reads
+# files only.
+# The same code is in server-prep.sh and server-audit.sh: tests/sshd-dropin-override.sh checks both.
+sshd_dropin_overrides() {
+    local dir="$1" own="${2:-$1/00-server-prep.conf}" base="${1%/*}" main="" l p f d i hits incs=() IFS=
+    [[ -r $own ]] || return 0
+    [[ -f $base/sshd_config && -r $base/sshd_config ]] && main="$base/sshd_config"
+    # The files each Include line of the main file reads, as "LINE FILE" pairs, up to 00-server-prep.conf
+    # (an empty FILE). IFS is empty, so a pattern only goes through glob, as in sshd.
+    while IFS=$'\t' read -r l p; do
+        [[ -n $p && $p != '~'* ]] || continue   # sshd does not expand ~: such a pattern matches nothing
+        [[ $p == /* ]] || p="$base/$p"
+        hits="$({ for f in $p; do printf '%s\n' "$f"; done
+            [[ -e $dir/00-server-prep.conf ]] || for d in ${p%/*}; do
+                # shellcheck disable=SC2053   # the name part of the pattern is a pattern on purpose
+                [[ ($d -ef $dir || $d == "$dir") && 00-server-prep.conf == ${p##*/} ]] && printf '%s\n' "$d/00-server-prep.conf"
+            done; } | LC_ALL=C sort -u)"
+        while IFS= read -r f; do
+            if [[ ${f##*/} == 00-server-prep.conf && (${f%/*} -ef $dir || ${f%/*} == "$dir") ]]; then
+                incs+=("$l" ""); break 2
+            fi
+            [[ -f $f && -r $f ]] || continue
+            # a file already listed under another path (// or /./ in it, a link) keeps that path: it counts once
+            for ((i = 1; i < ${#incs[@]}; i += 2)); do [[ $f -ef ${incs[i]} ]] && f="${incs[i]}" && break; done
+            incs+=("$l" "$f")
+        done <<<"$hits"
+    done < <(if [[ -z $main ]]; then printf '0\t%s/*.conf\n' "$dir"; else awk '
+        # The patterns of each Include line, split as sshd does (argv_split): on blanks outside
+        # quotes, a \ keeps a quote, a \ or a blank, and a word that starts with # starts a comment.
+        {
+            line = $0; sub(/\r$/, "", line); sub(/^[[:space:]]+/, "", line)
+            kw = line; sub(/[[:space:]=].*$/, "", kw)
+            if (tolower(kw) != "include") next
+            s = substr(line, length(kw) + 1); sub(/^[[:space:]]*=?[[:space:]]*/, "", s)
+            a = ""; q = ""; w = 0
+            for (i = 1; i <= length(s); i++) {
+                c = substr(s, i, 1); e = substr(s, i + 1, 1)
+                if (c == "\\" && e != "" && index(q == "" ? "\"\047\\ " : "\"\047\\", e)) { a = a e; i++; w = 1 }
+                else if (q == "" && (c == " " || c == "\t")) { if (w) print FNR "\t" a; a = ""; w = 0 }
+                else if (q == "" && !w && c == "#") break
+                else if (q == "" && (c == "\"" || c == "\047")) { q = c; w = 1 }
+                else if (c == q) q = ""
+                else { a = a c; w = 1 }
+            }
+            if (w) print FNR "\t" a
+        }' "$main"; fi)
+    awk '
+        # scan(FILE, LINE): a line sshd reads before 00-server-prep.conf, or one of OWN for FILE ""
+        function scan(file, line,    kw, k, val, v, c, t, i) {
+            sub(/\r$/, "", line); sub(/^[[:space:]]+/, "", line)
+            if (line == "" || line ~ /^#/) return
+            kw = line; sub(/[[:space:]=].*$/, "", kw); k = tolower(kw)
+            val = substr(line, length(kw) + 1); sub(/^[[:space:]]*=?[[:space:]]*/, "", val)
+            sub(/[[:space:]]+#.*$/, "", val); sub(/[[:space:]]+$/, "", val)
+            if (k == "challengeresponseauthentication") k = "kbdinteractiveauthentication"
+            if (k == "match") inmatch = (tolower(val) != "all")   # sshd reads "Match all" as global at start
+            if (inmatch || !(k in managed)) return
+            v = val; gsub(/[[:space:]]+/, " ", v)
+            if (k != "allowusers") v = tolower(v)
+            if (k == "permitrootlogin" && v == "without-password") v = "prohibit-password"
+            if (file == "") {
+                if (k == "port") ownport[v] = 1
+                else if (k == "allowusers") { c = split(v, t, " "); for (i = 1; i <= c; i++) ownuser[t[i]] = 1 }
+                else if (!(k in own)) own[k] = v
+            } else if (k == "port") { if (!(v in ownport)) out[++nout] = file "\t" kw "\t" val }
+            else if (k == "allowusers") {
+                c = split(v, t, " ")
+                for (i = 1; i <= c; i++) if (!(t[i] in ownuser)) { out[++nout] = file "\t" kw "\t" val; break }
+            } else if (!(k in seen)) { seen[k] = 1; if ((k in own) && own[k] != v) out[++nout] = file "\t" kw "\t" val }
+        }
+        # readinc(LINE, COND): the files the Include at LINE of the main file reads, each from the top.
+        # COND: that line is in a conditional Match block, so are its files: none is read (or marked read)
+        function readinc(l, cond,    i, f, line) {
+            for (i = 1; i <= nfiles[l]; i++) {
+                if ((f = files[l, i]) == "") { reached = 1; return }
+                if (cond || (f in done)) continue
+                done[f] = 1; inmatch = 0
+                while ((getline line < f) > 0) scan(f, line)
+                close(f)
+            }
+        }
+        BEGIN {
+            n = split("permitrootlogin passwordauthentication kbdinteractiveauthentication authenticationmethods allowusers maxauthtries port", m, " ")
+            for (i = 1; i <= n; i++) managed[m[i]] = 1
+            for (i = 3; i < ARGC; i += 2) files[ARGV[i], ++nfiles[ARGV[i]]] = ARGV[i + 1]
+            while ((getline line < ARGV[1]) > 0) scan("", line)
+            main = ARGV[2]; inmatch = 0
+            if (main == "") readinc(0, 0)
+            else {
+                done[main] = 1
+                while (!reached && (getline line < main) > 0) {
+                    ln++
+                    if (ln in nfiles) { mm = inmatch; readinc(ln, inmatch); inmatch = mm }
+                    else scan(main, line)
+                }
+            }
+            # Without 00-server-prep.conf in the order, sshd reads none of its settings: only that is said
+            if (reached) for (i = 1; i <= nout; i++) print out[i]
+            else if (main != "") print main "\tInclude\t"
+            exit
+        }' "$own" "$main" "${incs[@]}"
+}
+# sshd_override_text: the lines of sshd_dropin_overrides on stdin as one sentence, nothing for no input.
+# A phrase per file, joined with "; ", then what sshd does with the values. A file is named by its name
+# when it is the main sshd_config or in a sshd_config.d folder, by its full path otherwise (a file
+# that an Include names elsewhere). sshd keeps the first value of most keywords ("sets"), but adds up
+# those of Port and AllowUsers ("adds"):
+#   00-dokploy.conf is read first and sets PermitRootLogin prohibit-password, MaxAuthTries 6: sshd keeps these values, not those of 00-server-prep.conf
+#   00-ops.conf is read first and adds AllowUsers deploy: sshd uses these values as well as those of 00-server-prep.conf
+#   sshd_config sets PermitRootLogin yes before its Include line: sshd keeps these values, ...
+#   sshd_config has no Include line for 00-server-prep.conf: sshd reads none of the settings in 00-server-prep.conf
+sshd_override_text() {
+    awk -F'\t' '
+        NF >= 3 {
+            name = $1; if (name ~ /(^|\/)sshd_config(\.d(\/\.?)*\/[^\/]+)?$/) sub(/.*\//, "", name)
+            if (!(name in seen)) { seen[name] = 1; order[++n] = name }
+            k = tolower($2)
+            if (k == "include") noinc[name] = 1
+            else if (k == "port" || k == "allowusers") { add[name] = add[name] (add[name] == "" ? "" : ", ") $2 " " $3; nadd++ }
+            else { set[name] = set[name] (set[name] == "" ? "" : ", ") $2 " " $3; nset++ }
+        }
+        END {
+            for (i = 1; i <= n; i++) {
+                s = order[i]; p = ""
+                if (set[s] != "") p = "sets " set[s]
+                if (add[s] != "") p = p (p == "" ? "" : " and ") "adds " add[s]
+                if (s in noinc) p = "has no Include line for 00-server-prep.conf: sshd reads none of the settings in 00-server-prep.conf"
+                else if (s == "sshd_config") p = p " before its Include line"
+                else p = "is read first and " p
+                out = out (i > 1 ? "; " : "") s " " p
+            }
+            if (nset && nadd) out = out ": sshd keeps the values set instead of those of 00-server-prep.conf, and uses the values added along with them"
+            else if (nset) out = out ": sshd keeps these values, not those of 00-server-prep.conf"
+            else if (nadd) out = out ": sshd uses these values as well as those of 00-server-prep.conf"
+            if (n) print out
+        }'
+}
+
+# ssh_report_overrides DIR: when a line sshd reads before 00-server-prep.conf sets one of its login
+# settings to another value or adds to them, or when sshd does not read 00-server-prep.conf
+# (sshd_dropin_overrides), a warning, a note and a to-do that name the file and the settings, and
+# status 0. Report only: server-prep's file keeps its name (issue #204). It is compared with the
+# configuration the step writes, so a dry run and a first run see it too. The Port lines of the main
+# file and of DIR/*.conf are left out: write_sshd_config comments them out itself (the audit counts
+# them). Those of another file, one that an Include names, are reported: the step does not edit it.
+# SSH_OVERRIDE_FILES gets the files it reports, named as in its sentence and joined with ", " (empty
+# for none): the automatic login check of --yes reads sshd -T, which applies them too, so its to-do
+# points to them when it fails (issue #65).
+SSH_OVERRIDE_FILES=""
+ssh_report_overrides() {
+    local lines="" over panel_file="" f k v
+    SSH_OVERRIDE_FILES=""
+    while IFS=$'\t' read -r f k v; do
+        [[ ${k,,} == port && ($f -ef ${1%/*}/sshd_config || ($f == *.conf && ${f%/*} -ef $1)) ]] ||
+            lines+="${f}"$'\t'"${k}"$'\t'"${v}"$'\n'
+    done < <(sshd_dropin_overrides "$1" <(sshd_prep_conf "$SSH_PORT"))
+    over="$(sshd_override_text <<<"$lines")"
+    [[ -n $over ]] || return 1
+    SSH_OVERRIDE_FILES="$(awk -F'\t' 'NF >= 3 {
+            n = $1; if (n ~ /(^|\/)sshd_config(\.d(\/\.?)*\/[^\/]+)?$/) sub(/.*\//, "", n)
+            if (!(n in s)) { s[n] = 1; out = out (out == "" ? "" : ", ") n }
+        }
+        END { print out }' <<<"$lines")"
+    warn "$over"
+    note "$over"
+    if [[ $over == *"no Include line"* ]]; then
+        todo "SSH: ${over}. Add the line 'Include /etc/ssh/sshd_config.d/*.conf' at the top of /etc/ssh/sshd_config, then check and reload SSH: sudo sshd -t && sudo systemctl reload ssh"
+    else
+        [[ ${PANEL,,} == dokploy ]] && panel_file=" (Dokploy's server Security dialog writes 00-dokploy.conf)"
+        todo "SSH: ${over}. If you did not choose them, remove them from that file, or delete the file if a panel wrote it${panel_file}, then check and reload SSH: sudo sshd -t && sudo systemctl reload ssh"
+    fi
+    return 0
+}
+
+# sshd_prep_conf "PORTS": the text of 00-server-prep.conf for these ports. Reads only.
+sshd_prep_conf() {
+    local p allow="AllowUsers ${ADMIN_USER}" src
     if [[ -n "$PANEL_PUBKEY" || -s /root/.ssh/authorized_keys ]]; then
         for src in "${ROOT_SOURCES[@]}"; do allow+=" root@${src}"; done
     fi
-    {
-        echo "# Managed by server-prep.sh"
-        for p in $ports; do echo "Port $p"; done
-        cat <<EOF
+    echo "# Managed by server-prep.sh"
+    # Each port once: on a host prepared by an older version, phase A can get "822 22 822".
+    for p in $(uniq_ports <<<"$1"); do echo "Port $p"; done
+    cat <<EOF
 PermitRootLogin no
 PasswordAuthentication no
 KbdInteractiveAuthentication no
@@ -1825,7 +2211,10 @@ ClientAliveCountMax 2
 LogLevel VERBOSE
 ${allow}
 EOF
-    } | write_file /etc/ssh/sshd_config.d/00-server-prep.conf 644
+}
+
+write_sshd_config() {   # write_sshd_config "PORTS"
+    sshd_prep_conf "$1" | write_file /etc/ssh/sshd_config.d/00-server-prep.conf 644
 
     # Root (the panel) allowed with a key, only from trusted sources. Match blocks
     # must be at the end of the main file. Its Port lines are commented out: sshd would listen there too.
@@ -1895,8 +2284,242 @@ ssh_test_hint() {
     echo "  Keep this terminal open: answer here once the test is done."
 }
 
-# The SSH step again, as a todo gives it: a dry run first, and never --yes, which skips the login test.
+# The SSH step again, as a todo gives it: a dry run first, and interactive (no --yes), so it asks for a
+# login test from a second terminal, which the automatic check of --yes cannot replace.
 SSH_AGAIN="sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only ssh,endlessh"
+
+# --- The automatic login check of a run with --yes (issue #65) -------------------------------------
+# With --yes nobody tests a login from a second terminal, so before phase B closes the old port the
+# step checks on the server itself that the admin could log in on the new port (ssh_login_check).
+# It sees UFW, but not a firewall outside the server (a cloud security group) or the key on the
+# operator's computer: an interactive run stays the real test. The helpers below only read stdin and their arguments.
+
+# ssh_glob STRING PATTERN: OpenSSH's match_pattern: * and ? are wildcards, every other character is literal
+ssh_glob() {
+    local p="${2//\\/\\\\}"
+    p="${p//\[/\\[}"; p="${p//\]/\\]}"
+    # shellcheck disable=SC2254   # PATTERN is a pattern on purpose
+    case $1 in $p) return 0 ;; esac
+    return 1
+}
+# ipv4_int ADDR: the IPv4 address as one number; status 1 and nothing printed when ADDR is not one
+ipv4_int() {
+    local IFS=. a b c d
+    [[ $1 =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || return 1
+    read -r a b c d <<<"$1"
+    (( 10#$a < 256 && 10#$b < 256 && 10#$c < 256 && 10#$d < 256 )) || return 1
+    echo $(( (10#$a << 24) | (10#$b << 16) | (10#$c << 8) | 10#$d ))
+}
+# ssh_addr_match ADDR ENTRY: ENTRY (without its "!") is an IPv4 address/CIDR that holds ADDR, or a
+# wildcard that matches it, as OpenSSH's addr_match_list reads one entry
+ssh_addr_match() {
+    local a n bits mask net
+    if [[ $2 =~ ^([0-9.]+)/([0-9]{1,2})$ ]]; then
+        net="${BASH_REMATCH[1]}"; bits=$((10#${BASH_REMATCH[2]}))
+        a="$(ipv4_int "$1")" && n="$(ipv4_int "$net")" && (( bits <= 32 )) || return 1
+        mask=$(( bits == 0 ? 0 : (0xFFFFFFFF << (32 - bits)) & 0xFFFFFFFF ))
+        (( (a & mask) == (n & mask) ))
+        return
+    fi
+    ssh_glob "$1" "$2"
+}
+# ssh_host_match HOST ADDR LIST: OpenSSH's match_host_and_ip: an entry of the comma LIST (host wildcard,
+# address or CIDR) matches HOST or ADDR, and no "!" entry does. Host names compare in lowercase.
+ssh_host_match() {
+    local host="${1,,}" addr="$2" e neg hit=1
+    local -a list=()
+    IFS=, read -ra list <<<"$3"
+    for e in "${list[@]}"; do
+        neg=0
+        [[ $e == '!'* ]] && { neg=1; e="${e:1}"; }
+        if ssh_addr_match "$addr" "$e" || ssh_glob "$host" "${e,,}"; then
+            [[ $neg -eq 1 ]] && return 1
+            hit=0
+        fi
+    done
+    return "$hit"
+}
+# ssh_user_match USER HOST ADDR PATTERN: OpenSSH's match_user: PATTERN is USER or USER@HOSTS, split at the last @
+ssh_user_match() {
+    if [[ $4 == *@* ]]; then
+        ssh_glob "$1" "${4%@*}" && ssh_host_match "$2" "$3" "${4##*@}"
+    else
+        ssh_glob "$1" "$4"
+    fi
+}
+# sshd_login_refused USER "GROUPS" HOST ADDR: "sshd -T -C user=USER,..." output on stdin. Prints why sshd
+# would refuse a key login of USER from HOST/ADDR, nothing when it allows one: DenyUsers, AllowUsers,
+# DenyGroups and AllowGroups in the order sshd checks them, then PubkeyAuthentication and
+# AuthenticationMethods (a Match block for USER is already applied by -C).
+sshd_login_refused() {
+    local user="$1" host="$3" addr="$4" k v g p hit pubkey=yes methods=any
+    local -a groups=() allow_u=() deny_u=() allow_g=() deny_g=() lists=()
+    read -ra groups <<<"$2"
+    while read -r k v; do
+        case $k in
+            allowusers) allow_u+=("$v") ;;
+            denyusers) deny_u+=("$v") ;;
+            allowgroups) allow_g+=("$v") ;;
+            denygroups) deny_g+=("$v") ;;
+            pubkeyauthentication) pubkey="$v" ;;
+            authenticationmethods) methods="$v" ;;
+        esac
+    done
+    for p in "${deny_u[@]}"; do
+        ssh_user_match "$user" "$host" "$addr" "$p" && { echo "DenyUsers has ${p}"; return 0; }
+    done
+    if [[ ${#allow_u[@]} -gt 0 ]]; then
+        hit=0
+        for p in "${allow_u[@]}"; do ssh_user_match "$user" "$host" "$addr" "$p" && hit=1; done
+        [[ $hit -eq 1 ]] || { echo "AllowUsers does not list ${user} for ${addr}"; return 0; }
+    fi
+    for p in "${deny_g[@]}"; do
+        for g in "${groups[@]}"; do ssh_glob "$g" "$p" && { echo "DenyGroups has ${p} (group ${g})"; return 0; }; done
+    done
+    if [[ ${#allow_g[@]} -gt 0 ]]; then
+        hit=0
+        for p in "${allow_g[@]}"; do for g in "${groups[@]}"; do ssh_glob "$g" "$p" && hit=1; done; done
+        [[ $hit -eq 1 ]] || { echo "AllowGroups lists no group of ${user}"; return 0; }
+    fi
+    [[ $pubkey == yes ]] || { echo "PubkeyAuthentication is ${pubkey}"; return 0; }
+    if [[ $methods != any ]]; then
+        # a key alone is enough only when one of the lists is just "publickey"
+        read -ra lists <<<"$methods"
+        hit=0
+        for p in "${lists[@]}"; do [[ $p == publickey ]] && hit=1; done
+        [[ $hit -eq 1 ]] || { echo "AuthenticationMethods ${methods} asks for more than a key"; return 0; }
+    fi
+    return 0
+}
+# authorized_keys_paths USER HOME UID: "sshd -T -C user=USER,..." output on stdin. The files of
+# AuthorizedKeysFile, one per line, with %h, %u, %U and %% expanded and a relative path under HOME.
+authorized_keys_paths() {
+    local k v f pct=%
+    local -a files=()
+    while read -r k v; do
+        [[ $k == authorizedkeysfile ]] && read -ra files <<<"$v"
+    done
+    for f in "${files[@]}"; do
+        [[ $f == none ]] && continue
+        # quoted replacements: a & in them stays a & (bash 5.2 patsub_replacement)
+        f="${f//"${pct}${pct}"/$'\001'}"; f="${f//"${pct}h"/"$2"}"; f="${f//"${pct}u"/"$1"}"; f="${f//"${pct}U"/"$3"}"
+        f="${f//$'\001'/"$pct"}"
+        [[ $f == /* ]] || f="$2/$f"
+        printf '%s\n' "$f"
+    done
+}
+
+# ufw_allows_port PORT: `ufw status verbose` on stdin has a rule that lets PORT/tcp in: ALLOW or LIMIT,
+# incoming (not an OUT or FWD rule), for PORT, PORT/tcp, a profile on PORT/tcp (22/tcp (OpenSSH)) or
+# every port (Anywhere), from any source, on any interface, IPv4 or IPv6. A port list or range does not
+# count: the check then fails, the safe way, and the firewall step never writes one for SSH. UFW applies
+# the first rule that matches, in the order it prints them: a DENY or REJECT from any source for the
+# port (or every port) printed before that ALLOW or LIMIT blocks it, and the check fails, even when the
+# two rules are on other interfaces or the IPv6 list still lets the port in (the safe way again). A DENY
+# or REJECT from one source (a ban) is skipped: it blocks only that source.
+ufw_allows_port() {
+    local label=' \([A-Za-z0-9][A-Za-z0-9 _.+-]*( \(v6\))?\)' first
+    local to="^(([^[:space:]#]+ )?${1}(/tcp)?(${label})?|Anywhere)( \(v6\))?( on [^[:space:]()]+)?[[:space:]]+"
+    first="$(grep -Ev '[[:space:]](ALLOW|LIMIT|DENY|REJECT)[[:space:]]+(OUT|FWD)([[:space:]]|$)' |
+        grep -E "${to}((ALLOW|LIMIT)([[:space:]]+IN)?[[:space:]]|(DENY|REJECT)([[:space:]]+IN)?[[:space:]]+Anywhere)" |
+        sed -n 1p)"
+    [[ $first =~ ${to}(ALLOW|LIMIT) ]]
+}
+
+# ssh_login_check [nokey]: run with --yes once SSH has restarted on its phase A ports, in place of the
+# operator's test. Each check is logged: sshd listens on SSH_PORT; sshd -T for the admin from 127.0.0.1
+# allows a key login (AllowUsers, DenyUsers, the groups, Match); the admin has a key in an
+# AuthorizedKeysFile; when UFW is active and filters incoming traffic, a rule lets SSH_PORT in (none
+# is needed when ufw_allow_ssh adds none: SSH only through the Cloudflare tunnel, on loopback); an SSH
+# handshake (banner and key exchange, no key needed) works on 127.0.0.1:SSH_PORT, which UFW always
+# lets in. Status 1 when one fails, with SSH_CHECK_FAILED saying which. "nokey": --yes --force went
+# past the no-key guard, so the key check is skipped (as the "s" answer skips the operator's test) and
+# SSH_CHECK_SKIPPED says so; the other checks still run. Read-only: safe while the rollback timer runs.
+SSH_CHECK_FAILED=""
+SSH_CHECK_PASSED=""
+SSH_CHECK_SKIPPED=""
+ssh_login_check() {
+    local live cfg kcfg kfrom="" akc home uid groups why f n=0 keys ufw_out failed=() passed=() skipped=()
+    live="$(ssh_listen_ports)"
+    if [[ " $live " == *" $SSH_PORT "* ]]; then
+        passed+=("sshd listens on ${SSH_PORT}")
+    else
+        live="${live% }"
+        failed+=("sshd does not listen on ${SSH_PORT} (it listens on: ${live:-nothing})")
+    fi
+    home="$(getent passwd "$ADMIN_USER" | cut -d: -f6)"
+    uid="$(id -u "$ADMIN_USER" 2>/dev/null)"
+    groups="$(id -Gn "$ADMIN_USER" 2>/dev/null)"
+    cfg="$(sshd -T -C "user=${ADMIN_USER},host=localhost,addr=127.0.0.1,laddr=127.0.0.1,lport=${SSH_PORT}" 2>>"$LOG_FILE")"
+    kcfg="$cfg"
+    if ! grep -q '^port ' <<<"$cfg"; then
+        failed+=("sshd -T could not read the configuration for ${ADMIN_USER}")
+        # the keys are still counted, in OpenSSH's default AuthorizedKeysFile, so that this check does
+        # not report a missing key on top of the sshd -T failure
+        kcfg='authorizedkeysfile .ssh/authorized_keys .ssh/authorized_keys2'
+        kfrom=" (OpenSSH's default AuthorizedKeysFile, as sshd -T failed)"
+    else
+        why="$(sshd_login_refused "$ADMIN_USER" "$groups" localhost 127.0.0.1 <<<"$cfg")"
+        if [[ -z $why ]]; then
+            passed+=("sshd allows a key login of ${ADMIN_USER}")
+        else
+            failed+=("sshd refuses a key login of ${ADMIN_USER}: ${why}")
+        fi
+    fi
+    if [[ ${1:-} == nokey ]]; then
+        skipped+=("key check skipped (--force): ${ADMIN_USER} has no SSH key and can log in only on the console")
+    else
+        if [[ -n $home ]]; then
+            while IFS= read -r f; do
+                [[ -f $f ]] || continue
+                keys="$(ssh-keygen -l -f "$f" 2>/dev/null | grep -c .)"
+                n=$((n + keys))
+            done < <(authorized_keys_paths "$ADMIN_USER" "$home" "$uid" <<<"$kcfg")
+        fi
+        # the check reads only the AuthorizedKeysFile files: it never runs an AuthorizedKeysCommand
+        akc="$(awk '$1 == "authorizedkeyscommand" { print $2; exit }' <<<"$cfg")"
+        if [[ $n -gt 0 ]]; then
+            passed+=("${ADMIN_USER} has ${n} SSH key(s)${kfrom}")
+        elif [[ -n $akc && $akc != none ]]; then
+            failed+=("${ADMIN_USER} has no SSH key in its AuthorizedKeysFile (keys from AuthorizedKeysCommand are not checked)")
+        else
+            failed+=("${ADMIN_USER} has no SSH key in its authorized_keys${kfrom}")
+        fi
+    fi
+    # The handshake below goes to 127.0.0.1, which UFW always lets in, so it says nothing about the
+    # firewall: a --only ssh run after the port changed, with no firewall step, would close the old
+    # port behind a UFW that filters the new one.
+    ufw_out="$(ufw_status verbose 2>/dev/null)"
+    if [[ $ufw_out == *"Status: active"* && $ufw_out != *"Default: allow (incoming)"* ]]; then
+        if [[ -z "$(ufw_allow_ssh "$SSH_PORT" check echo)" ]]; then
+            passed+=("UFW needs no rule for ${SSH_PORT}: SSH comes only through the Cloudflare tunnel, on loopback")
+        elif ufw_allows_port "$SSH_PORT" <<<"$ufw_out"; then
+            passed+=("UFW lets port ${SSH_PORT} in")
+        else
+            failed+=("UFW is active and no ALLOW or LIMIT rule lets port ${SSH_PORT} in, or a DENY or REJECT rule for it comes first (the firewall step adds the ALLOW or LIMIT rule)")
+        fi
+    fi
+    if ! have ssh-keyscan; then
+        failed+=("ssh-keyscan is missing (openssh-client), no SSH handshake test")
+    elif timeout 30 ssh-keyscan -T 10 -p "$SSH_PORT" 127.0.0.1 2>/dev/null | grep -q '^[^#]'; then
+        passed+=("SSH handshake on 127.0.0.1:${SSH_PORT}")
+    else
+        # sshd -T lists every ListenAddress (IPv6 sockets are IPv6 only): without 0.0.0.0 or
+        # 127.0.0.1, sshd never answers here, so say why instead of a bare failure
+        why=""
+        if grep -q '^listenaddress ' <<<"$cfg" && ! grep -Eq '^listenaddress (0\.0\.0\.0|127\.0\.0\.1):' <<<"$cfg"; then
+            why=" (sshd's ListenAddress leaves out 127.0.0.1, so this check cannot reach it: run the SSH step without --yes)"
+        fi
+        failed+=("no SSH handshake on 127.0.0.1:${SSH_PORT}${why}")
+    fi
+    for f in "${passed[@]}"; do ok "login check: ${f}"; done
+    for f in "${skipped[@]}"; do warn "login check: ${f}"; done
+    for f in "${failed[@]}"; do warn "login check: ${f}"; done
+    SSH_CHECK_PASSED="$(IFS=';'; echo "${passed[*]}")"; SSH_CHECK_PASSED="${SSH_CHECK_PASSED//;/; }"
+    SSH_CHECK_SKIPPED="$(IFS=';'; echo "${skipped[*]}")"; SSH_CHECK_SKIPPED="${SSH_CHECK_SKIPPED//;/; }"
+    SSH_CHECK_FAILED="$(IFS=';'; echo "${failed[*]}")"; SSH_CHECK_FAILED="${SSH_CHECK_FAILED//;/; }"
+    [[ ${#failed[@]} -eq 0 ]]
+}
 
 # ssh_close_old_ports: the end of a move to SSH_PORT, once SSH has restarted. sshd must be set to
 # SSH_PORT only (sshd -T) and listen there only: a Port line in a file the step does not edit (an
@@ -1966,22 +2589,31 @@ ssh_finish_move() {
 
 step_ssh() {
     compute_root_sources
-    local home nkeys=0
+    local home nkeys=0 nokey="" over=0
+    # sshd keeps the first value it reads: a file read before 00-server-prep.conf can win (issue #204).
+    # Reported before the no-key guard, so a step that stops there (the default of --yes) still names it.
+    ssh_report_overrides /etc/ssh/sshd_config.d && over=1
     home="$(getent passwd "$ADMIN_USER" | cut -d: -f6)"
     [[ -s "$home/.ssh/authorized_keys" ]] && nkeys=$(grep -cE '^[^#[:space:]]' "$home/.ssh/authorized_keys")
     if [[ $nkeys -eq 0 && $DRY_RUN -eq 0 ]]; then
         warn "${ADMIN_USER} has NO SSH key: after this step ${ADMIN_USER} can only log in on the console."
+        # --yes keeps the default (no); only --yes --force goes on
         if ! confirm "Continue anyway (I have console/physical access)?" no; then
             note "aborted: no SSH key for ${ADMIN_USER}"; return $SKIP_RC
         fi
         note "WARNING: ${ADMIN_USER} has no SSH key"
+        # --yes --force answered yes: the automatic login check skips its key check, as the "s" answer of
+        # an interactive run skips the test, and runs the three others
+        [[ $ASSUME_YES -eq 1 && $FORCE -eq 1 ]] && nokey=nokey
     fi
     local others=() f
     for f in /etc/ssh/sshd_config.d/*; do
         [[ -e $f && ${f##*/} != 00-server-prep.conf ]] && others+=("${f##*/}")
     done
-    if [[ ${#others[@]} -gt 0 ]]; then
-        note "other drop-ins present (${others[*]}) - 00-server-prep.conf is read first and wins; their Port lines are commented out (sshd listens on every Port line)"
+    if [[ ${#others[@]} -gt 0 && $over -eq 1 ]]; then
+        note "other drop-ins present (${others[*]}); their Port lines are commented out (sshd listens on every Port line)"
+    elif [[ ${#others[@]} -gt 0 ]]; then
+        note "other drop-ins present (${others[*]}) - none read before 00-server-prep.conf changes its login settings; their Port lines are commented out (sshd listens on every Port line)"
     fi
 
     # The ports SSH has now: what sshd -T reported, plus those of the Port lines about to be commented
@@ -2034,7 +2666,9 @@ EOF
     [[ $STEP_CHANGED -eq 0 && $need_two -eq 0 ]] && final=1
     if [[ $DRY_RUN -eq 1 ]]; then
         [[ $final -eq 1 ]] && ssh_finish_move "$rb"
-        note "would set port ${SSH_PORT}, keys only, root via Match"; return 0
+        note "would set port ${SSH_PORT}, keys only, root via Match"
+        [[ $final -eq 1 || $INTERACTIVE -eq 1 ]] || note "with --yes, an automatic login check before the old port closes"
+        return 0
     fi
     if ! sshd -t 2>>"$LOG_FILE"; then
         err "sshd -t rejected the new configuration - restoring"
@@ -2060,7 +2694,9 @@ EOF
     lo=$(sshd -T -C user=root,host=localhost,addr=127.0.0.1 2>/dev/null | awk '$1=="permitrootlogin"{print $2}')
     note "root login: internet=${ext}, localhost=${lo}"
 
-    # Confirmation from a second terminal
+    # Confirmation from a second terminal. With --yes nobody answers: the automatic login check decides
+    # (issue #65). When it fails, phase B does not run: the old port(s) and their temporary UFW rules
+    # stay, and the rollback timer stays armed, so the SSH configuration from before this run comes back.
     local answer="y"
     if [[ $INTERACTIVE -eq 1 ]]; then
         echo
@@ -2071,6 +2707,15 @@ EOF
             read -r -p "  Result [y/n/s]: " answer < /dev/tty || answer=s
             case "${answer,,}" in y|n|s) break ;; esac
         done
+    elif ssh_login_check "$nokey"; then
+        note "automatic login check passed (${SSH_CHECK_PASSED})${SSH_CHECK_SKIPPED:+; ${SSH_CHECK_SKIPPED}}"
+        [[ -n $SSH_CHECK_SKIPPED ]] && todo "SSH: ${ADMIN_USER} has no SSH key (--force skipped the key check of the automatic login check), so it can log in only on the console. Add your public key: set ADMIN_PUBKEY in /etc/server-prep/server-prep.conf, run sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only users --dry-run, then the same without --dry-run, and test ssh -p ${SSH_PORT} ${ADMIN_USER}@<server> from a second terminal"
+    else
+        local kept=""
+        for p in $old_ports; do [[ $p == "$SSH_PORT" ]] || kept+="$p "; done
+        note "automatic login check failed (${SSH_CHECK_FAILED})${SSH_CHECK_SKIPPED:+; ${SSH_CHECK_SKIPPED}}${kept:+: old SSH port(s) ${kept}and their temporary UFW rules kept}; the rollback timer puts back the SSH configuration from before this run in 10 minutes"
+        todo "SSH: the automatic login check of this non-interactive run failed (${SSH_CHECK_FAILED}). In about 10 minutes the rollback timer (server-prep-ssh-rollback-${TS}.timer) puts back the SSH configuration from before this run${kept:+, with port(s) ${kept% }}.${SSH_OVERRIDE_FILES:+ The check reads sshd -T, so it sees what the other SSH to-do reports about ${SSH_OVERRIDE_FILES}: that can be the cause.} Fix the cause, then run the SSH step interactively and test a login from a second terminal when it asks: ${SSH_AGAIN} --dry-run, then the same without --dry-run"
+        return 1
     fi
     if [[ "${answer,,}" == "n" ]]; then
         bash "$rb"; run systemctl stop "server-prep-ssh-rollback-$TS.timer"
@@ -2095,11 +2740,49 @@ EOF
     return 0
 }
 
-step_ips() {
-    local did=0 ignore="127.0.0.1/8 ::1"
-    [[ "$PANEL_ACCESS" == *tailscale* ]] && ignore+=" 100.64.0.0/10"
+# f2b_prep_local "ADDRESSES": the text of /etc/fail2ban/jail.d/zz-server-prep.local, server-prep's own
+# file in jail.d. fail2ban reads jail.conf, jail.d/*.conf, jail.local, then jail.d/*.local in name
+# order, and the last value of a setting wins. So a panel's file there can replace what jail.local
+# sets: Dokploy's dokploy.local sets its own [DEFAULT] ignoreip, without the tailnet, PANEL_IP or
+# ADMIN_IPS (issue #204). "zz-" sorts after such files, and %(known/ignoreip)s keeps the list they set
+# and adds server-prep's addresses. It must be in [sshd], not [DEFAULT]: fail2ban keeps no earlier
+# [DEFAULT] value, so there it points back to itself and fail2ban does not start ("Recursion limit
+# exceeded"). In a jail, it is the value an earlier file gave that jail, else the [DEFAULT] one, which
+# jail.local always sets. With neither, fail2ban rejects its whole configuration ("Bad value
+# substitution ... 'known/ignoreip'") and no jail runs: the file must go with jail.local, which its
+# header says, and the audit's ips.f2b_ignoreip warns when it is left alone. Settings that must win
+# over other fail2ban files can go here too (#119).
+f2b_prep_local() {
+    local ips=()
+    IFS=$' \t\n,' read -r -d '' -a ips <<<"$1"
+    cat <<EOF
+# Managed by server-prep.sh. Read after jail.local and the other jail.d/*.local files (zz-), so its
+# settings win over theirs.
+# Another file can set its own [DEFAULT] ignoreip (Dokploy: dokploy.local) and drop the addresses of
+# jail.local. %(known/ignoreip)s keeps that list, and server-prep's addresses are added back. It is
+# set per jail: in [DEFAULT], %(known/ignoreip)s cannot reach the value it replaces.
+# It needs the [DEFAULT] ignoreip of server-prep's jail.local (or of another file): without one,
+# fail2ban rejects its whole configuration and does not start. Delete this file with jail.local.
+[sshd]
+ignoreip = %(known/ignoreip)s ${ips[*]}
+EOF
+}
+
+# ips_whitelist: the addresses the ips step whitelists in fail2ban (ignoreip of jail.local and
+# zz-server-prep.local) and CrowdSec, separated by spaces: the loopback, the tailnet's ranges
+# (TAILNET_RANGES) when PANEL_ACCESS has tailscale, PANEL_IP and ADMIN_IPS. The audit's
+# ips.f2b_ignoreip looks for all but the loopback (f2b_wanted in server-audit.sh).
+ips_whitelist() {
+    local ignore="127.0.0.1/8 ::1"
+    [[ "$PANEL_ACCESS" == *tailscale* ]] && ignore+=" ${TAILNET_RANGES[*]}"
     [[ -n "$PANEL_IP" ]] && ignore+=" $PANEL_IP"
     ignore+=" ${ADMIN_IPS//,/ }"
+    printf '%s\n' "$ignore"
+}
+
+step_ips() {
+    local did=0 ignore
+    ignore="$(ips_whitelist)"
 
     if yes_ "$INSTALL_FAIL2BAN"; then
         did=1
@@ -2122,6 +2805,8 @@ enabled = true
 port = ${SSH_PORT}
 mode = aggressive
 EOF
+        # keeps the whitelist when a later jail.d file sets its own (f2b_prep_local)
+        f2b_prep_local "$ignore" | write_file /etc/fail2ban/jail.d/zz-server-prep.local 644
         run systemctl enable fail2ban
         run systemctl restart fail2ban || { note "fail2ban failed to start (journalctl -u fail2ban)"; return 1; }
         note "fail2ban sshd jail on port ${SSH_PORT}"
@@ -2388,6 +3073,7 @@ step_services() {
     before=$(systemctl list-units --type=service --state=running --no-legend | wc -l)
     local s
     for s in $DISABLE_SERVICES; do
+        [[ ${s,,} == none ]] && continue   # none = disable nothing
         case "$s" in
             avahi-daemon) svc_disable avahi-daemon.socket avahi-daemon.service ;;
             cups) svc_disable cups.path cups.socket cups.service ;;
@@ -2706,11 +3392,17 @@ EOF
 
 step_telegram() {
     yes_ "$TELEGRAM_ENABLE" || return $SKIP_RC
-    # the answers file never holds the token: a re-run without one keeps the token already installed
+    # The answers file never holds the token: a re-run without one (--config /etc/server-prep/server-prep.conf
+    # --yes) keeps the token already installed (#74). It is read here, never printed or logged: only
+    # telegram.env and curl's stdin (server-prep-notify) get it.
     if [[ -z "$TELEGRAM_BOT_TOKEN" && -f "$CONF_DIR/telegram.env" ]]; then
         TELEGRAM_BOT_TOKEN="$(sed -n 's/^TELEGRAM_BOT_TOKEN=//p' "$CONF_DIR/telegram.env" 2>/dev/null | tail -n 1)"
+        # a hand-edited telegram.env may quote it, which the scripts that source it accept
+        [[ $TELEGRAM_BOT_TOKEN =~ ^\"(.*)\"$ || $TELEGRAM_BOT_TOKEN =~ ^\'(.*)\'$ ]] && TELEGRAM_BOT_TOKEN="${BASH_REMATCH[1]}"
+        [[ -n "$TELEGRAM_BOT_TOKEN" ]] && note "bot token kept from $CONF_DIR/telegram.env"
     fi
-    [[ -n "$TELEGRAM_BOT_TOKEN" && -n "$TELEGRAM_CHAT_ID" ]] || { note "token/chat id missing"; return 1; }
+    [[ -n "$TELEGRAM_BOT_TOKEN" ]] || { note "bot token missing: type it at the prompt (it is not saved in the answers) or set TELEGRAM_BOT_TOKEN"; return 1; }
+    [[ -n "$TELEGRAM_CHAT_ID" ]] || { note "chat id missing: set TELEGRAM_CHAT_ID"; return 1; }
     # the token goes into a curl config line (url = "..."), whose errors are silenced: catch a bad paste here
     [[ $TELEGRAM_BOT_TOKEN =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]] || { note "the bot token does not look like 123456:ABC-..."; return 1; }
     write_file "$CONF_DIR/telegram.env" 600 <<EOF
@@ -2879,9 +3571,10 @@ rollback_step() {
 
 write_rollback() {
     [[ $DRY_RUN -eq 1 ]] && return 0
-    local rb="$BACKUP_DIR/rollback.sh" f p r ssh_files=0 endlessh=0 port22=0 drop_tarpit=0 allow="" old_ports=()
+    local rb="$BACKUP_DIR/rollback.sh" f p r ssh_files=0 f2b_files=0 endlessh=0 port22=0 drop_tarpit=0 allow="" old_ports=()
     for f in "${CHANGED_FILES[@]}" "${NEW_FILES[@]}"; do
         [[ $f == /etc/ssh/sshd_config || $f == /etc/ssh/sshd_config.d/* ]] && ssh_files=1
+        [[ $f == /etc/fail2ban/* ]] && f2b_files=1
     done
     [[ " ${NEW_FILES[*]} " == *" /etc/systemd/system/endlessh.service.d/server-prep.conf "* ]] && endlessh=1
     # The restored SSH files are this run's backups, so sshd goes back to the ports it had before
@@ -2963,6 +3656,9 @@ write_rollback() {
             echo "if systemctl is-active --quiet endlessh 2>/dev/null || systemctl is-enabled --quiet endlessh 2>/dev/null; then systemctl disable --now endlessh; fi"
         fi
         echo "sysctl --system >/dev/null"
+        # fail2ban reads its files only when it starts: without a restart, it keeps this run's jail.local
+        # and zz-server-prep.local (whitelist, port) until the next one. Before sshd -t, which can stop the script.
+        [[ $f2b_files -eq 1 ]] && echo "systemctl try-restart fail2ban 2>/dev/null"
         if [[ -n $allow ]]; then
             echo "if command -v ufw >/dev/null 2>&1; then"
             printf '%s' "$allow"

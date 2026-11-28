@@ -14,6 +14,7 @@ ssh-access|ssh|SSH as a user sees it after server-prep
 docker-firewall|firewall|Docker vs firewall: a published port stays closed from outside
 audit-prepared|audit|Audit the prepared server: 0 FAIL
 prep-rerun|server-prep|Second run changes nothing
+dokploy-overrides|server-prep|The files of the Dokploy Security dialog: the audit and the SSH step warn, the ips step restores the whitelist
 openship-paths|server-prep|PANEL=openship: AIDE skips the deploy files, auditd watches the SSH keys
 reboot|reboot|Reboot: SSH comes back on 822 and the settings stay
 audit-rebooted|audit|Audit after the reboot: still 0 FAIL
@@ -32,6 +33,34 @@ VM_CFG=/home/ops/ci.cfg         # tests/e2e/ci.cfg plus the keys of this run
 OPENSHIP_KEY_DIRS="/etc/openship/ssh-keys /var/lib/openship/ssh-keys /var/lib/openship/host-ssh"
 OPENSHIP_PATHS=0                # 1 once openship-paths has re-run aide and auditd with PANEL=openship
 PRECONFIG_HOST=""               # set once preconfig renamed the VM: the reboot checks the name stays (issue #81)
+# What Dokploy 0.31's server Security dialog writes when its SSH and Fail2ban tabs are saved on a
+# prepared server (issue #204, from Dokploy's server-security.ts), with an example address for the
+# Dokploy host. The SSH tab starts from sshd -T and refuses PermitRootLogin no for a root connection.
+DOKPLOY_SSHD='# Managed by Dokploy
+PasswordAuthentication no
+ChallengeResponseAuthentication no
+PermitRootLogin prohibit-password
+MaxAuthTries 3'
+DOKPLOY_JAIL='# Managed by Dokploy
+[DEFAULT]
+bantime = 3600
+findtime = 600
+maxretry = 5
+ignoreip = 127.0.0.1/8 ::1 203.0.113.5
+banaction = nftables
+banaction_allports = nftables[type=allports]
+
+[sshd]
+enabled = true
+port = 822
+
+[dokploy-manual]
+enabled = true
+filter =
+backend = polling
+logpath = /dev/null
+banaction = %(banaction_allports)s
+bantime = -1'
 
 # --------------------------------------------------------------------------- helpers
 
@@ -88,6 +117,44 @@ report_steps() {   # report_steps FILE: the "What was done" table of a prep repo
             ($ids | split("\n") | map(select(length > 0) | split("\t") | {(.[0]): .[1]}) | add) as $map
             | split("\n") | map(select(length > 0) | split("\t")
             | {step: ($map[.[0]] // .[0]), label: .[0], result: .[1]})'
+}
+
+steps_moved() {   # steps_moved STEPS_JSON [STEP]: "step RESULT, ..." for each step of a report_steps list
+    # that is not OK (already) or SKIPPED, leaving out STEP when it is CHANGED
+    jq -r --arg allowed "${2:-}" '[.[] | select(.result != "OK (already)" and .result != "SKIPPED")
+        | select(.step != $allowed or .result != "CHANGED") | "\(.step) \(.result)"] | join(", ")' "$1"
+}
+
+pkg_versions() {   # the installed packages, one "name version" line each
+    as_root 'dpkg-query -W -f "\${db:Status-Abbrev} \${binary:Package} \${Version}\n"' < /dev/null 2>/dev/null |
+        awk '$1 == "ii" {print $2, $3}'
+}
+
+pkg_moves() {   # pkg_moves BEFORE AFTER: what changed between two pkg_versions lists, one line each:
+    # "upgraded NAME OLD NEW" (a new version: full-upgrade only goes up), "installed NAME VERSION"
+    # or "removed NAME VERSION". Fails when a list is empty: it was not read. A release that adds a
+    # new package (a new kernel package pulled by linux-image-generic) shows as "installed", so
+    # update_upgrades_only still fails the scenario for it.
+    # Versions compare as strings: as numbers, 1.1 and 1.10 (or 2.0 and 2.00) would be equal.
+    [[ -s $1 && -s $2 ]] || return 1
+    awk 'NR == FNR {old[$1] = $2; next}
+        {seen[$1] = 1
+         if (!($1 in old)) print "installed", $1, $2
+         else if ((old[$1] "") != ($2 "")) print "upgraded", $1, old[$1], $2}
+        END {for (p in old) if (!(p in seen)) print "removed", p, old[p]}' "$1" "$2" | LC_ALL=C sort -k2,2
+}
+
+update_upgrades_only() {   # update_upgrades_only REPORT_JSON BEFORE AFTER: true when the update step's only
+    # change was upgrading packages installed before the run (BEFORE and AFTER from pkg_versions), and
+    # prints them as "name old -> new, ...". "N package(s) upgraded" is the note step_update writes then;
+    # a package it installs, a new timezone or a package the upgrade adds or removes makes it false.
+    local moves
+    jq -e '[.steps[]? | select(.name == "update")] | length == 1 and .[0].result == "changed"
+        and (.[0].details | test("^[0-9]+ package\\(s\\) upgraded$"))' "$1" > /dev/null 2>&1 || return 1
+    moves="$(pkg_moves "$2" "$3")" || return 1
+    [[ -n $moves ]] || return 1
+    grep -qv '^upgraded ' <<<"$moves" && return 1
+    awk '{printf "%s%s %s -> %s", (NR > 1 ? ", " : ""), $2, $3, $4} END {print ""}' <<<"$moves"
 }
 
 run_prep() {   # run_prep NAME ARGS...: run server-prep.sh as the operator would, keep its report
@@ -183,8 +250,8 @@ check_audit_clean() {   # 0 FAIL, and the checks a prepared server must pass
     fi
     check_eq "0 FAIL" "$(jq .summary.fail "$AUDIT_JSON")" 0
     check_eq "the audit exits 0" "$1" 0
-    for id in ssh.root_login ssh.password_auth ssh.port ssh.max_auth ssh.allow_users fw.status \
-        fw.docker_bypass net.exposure ips.fail2ban ips.crowdsec ips.crowdsec_bouncer ips.f2b_sshd_jail \
+    for id in ssh.root_login ssh.password_auth ssh.port ssh.max_auth ssh.allow_users ssh.dropin_override fw.status \
+        fw.docker_bypass net.exposure ips.fail2ban ips.crowdsec ips.crowdsec_bouncer ips.f2b_sshd_jail ips.f2b_ignoreip \
         upd.unattended upd.third_party upd.repo_keys acc.sudo_log acc.password_policy acc.password_dict kern.sysctl mon.auditd \
         dock.log_rotation res.swap panel.root_key; do
         st="$(audit_status "$id")"
@@ -278,9 +345,11 @@ no_ssh_banner() {   # no_ssh_banner PORT: true when the port gives no SSH greeti
 
 sc_boot() {
     begin boot
-    image_get >> "$OUT/$SC_ID.log" 2>&1
-    [[ -f "$IMAGE" ]]; check "the image matches its published checksum" $? "${IMAGE_CHECKSUM:-none}"
-    [[ -f "$IMAGE" ]] || { finish; return 1; }
+    local img=0
+    # image_get's status, not the file: after a failed download the old cached image is still there
+    image_get >> "$OUT/$SC_ID.log" 2>&1 || img=1
+    check "the image matches its published checksum" "$img" "${IMAGE_CHECKSUM:-none}"
+    ((img == 0)) || { finish; return 1; }
     make_keys && make_seed
     vm_start >> "$OUT/$SC_ID.log" 2>&1
     vm_running; check "QEMU starts the VM ($ACCEL)" $?
@@ -395,7 +464,7 @@ sc_prep_interactive() {
 
 sc_prep_run() {
     begin prep-run
-    local rc failed
+    local rc failed v
     plant_port_line   # also here: --only ssh-access skips prep-dry-run
     run_prep first --config "$VM_CFG" --yes; rc=$?
     check_eq "server-prep.sh exits 0" "$rc" 0
@@ -406,6 +475,16 @@ sc_prep_run() {
         [[ -z "$failed" ]]; check "no step FAILED" $? "$failed"
     fi
     check_prep_json applied
+    # issue #65: with --yes, an automatic login check replaces the operator's test before the old port closes
+    if [[ -n "$PREP_JSON" ]]; then
+        v="$(jq -r '.steps[] | select(.name == "ssh") | .details' "$PREP_JSON" 2>/dev/null)"
+        [[ $v == *'automatic login check passed'* && $v == *'old SSH port(s) 22 closed'* ]]
+        check "the SSH step reports the automatic login check passed, then closes port 22" $? "${v:0:300}"
+    fi
+    v="$(as_root "ss -Hltnp | awk '/\"sshd\"/ {p=\$4; sub(/.*:/, \"\", p); print p}' | sort -u | paste -sd' ' -" < /dev/null)"
+    check_eq "sshd listens on 822 only" "$v" 822
+    v="$(as_root 'systemctl list-timers --all --no-legend "server-prep-ssh-rollback-*" && echo listed' < /dev/null 2>&1)"
+    [[ $v == listed ]]; check "no SSH rollback timer is left armed" $? "${v:0:300}"
     # issue #54: the Openship paths are only for PANEL=openship (this run uses coolify)
     as_root 'f=/etc/aide/aide.conf.d/99_server-prep; r=/etc/audit/rules.d/50-server-prep.rules
         test -f "$f" && test -f "$r" && ! grep -qiE "openship|openresty|letsencrypt" "$f" "$r"' < /dev/null
@@ -486,14 +565,30 @@ sc_audit_prepared() {
 
 sc_prep_rerun() {
     begin prep-rerun
-    local rc moved chain
+    local rc moved chain moves upgraded allowed="" detail got want
+    pkg_versions > "$WORK/pkgs-before-second"
     run_prep second --config "$VM_CFG" --yes; rc=$?
     check_eq "server-prep.sh exits 0" "$rc" 0
     if [[ -n "$PREP_REPORT" ]]; then
         report_steps "$PREP_REPORT" > "$WORK/steps-second.json"
-        moved="$(jq -r '[.[] | select(.result != "OK (already)" and .result != "SKIPPED")
-            | "\(.step) \(.result)"] | join(", ")' "$WORK/steps-second.json")"
-        [[ -z "$moved" ]]; check "every step is OK (already) or SKIPPED" $? "$moved"
+        pkg_versions > "$WORK/pkgs-after-second"
+        if moves="$(pkg_moves "$WORK/pkgs-before-second" "$WORK/pkgs-after-second")"; then
+            [[ -z $moves ]] || printf 'packages the second run changed:\n%s\n' "$moves" >> "$OUT/$SC_ID.log"
+        else
+            printf 'a package list could not be read (pkgs-before-second or pkgs-after-second is empty): update CHANGED stays strict\n' >> "$OUT/$SC_ID.log"
+        fi
+        # Issue #207: a third-party repo (Docker's docker-compose-plugin...) can publish a release between
+        # the two runs. The update step then upgrades it and rightly says CHANGED: accept that change
+        # alone and name the packages. A package installed or any other change in update still fails.
+        if [[ -n "$PREP_JSON" ]] &&
+            upgraded="$(update_upgrades_only "$PREP_JSON" "$WORK/pkgs-before-second" "$WORK/pkgs-after-second")"; then
+            allowed=update
+            note "update CHANGED only because it upgraded packages already installed (new releases since the first run): $upgraded"
+        fi
+        moved="$(steps_moved "$WORK/steps-second.json" "$allowed")"
+        detail="$moved"
+        [[ -z $moved && -n $allowed ]] && detail="update CHANGED by package upgrades only, see the note"
+        [[ -z "$moved" ]]; check "every step is OK (already) or SKIPPED" $? "$detail"
     else
         check "the report is written" 1
     fi
@@ -507,6 +602,100 @@ sc_prep_rerun() {
     check "after it, DOCKER-USER still goes through UFW" $? "$(head -c 300 <<<"$chain")"
     grep -q CROWDSEC <<<"$chain"
     check "after it, DOCKER-USER still goes through CrowdSec" $? "$(head -c 300 <<<"$chain")"
+    # A --yes re-run from the saved answers does what the first run did (issue #74). The ssh step is left
+    # out: prep-run already checks it in a --yes run, where the automatic login check replaces the test
+    # from a second terminal and a failed check leaves the rollback timer armed (issue #65).
+    # The two values of ci.cfg, with the defaults of server-prep.sh: an empty DISABLE_SERVICES is every candidate.
+    want="$(DISABLE_SERVICES="" LAPTOP_MODE=""
+        # shellcheck disable=SC1091
+        . "$E2E_DIR/ci.cfg"
+        [[ -n "${DISABLE_SERVICES//[[:space:]]/}" ]] ||
+            DISABLE_SERVICES="$(sed -n 's/^SERVICE_CANDIDATES="\(.*\)"$/\1/p' "$REPO_DIR/server-prep.sh")"
+        printf '%s|%s' "$DISABLE_SERVICES" "${LAPTOP_MODE:-auto}")"
+    got="$(as_root '. /etc/server-prep/server-prep.conf && printf "%s|%s" "$DISABLE_SERVICES" "$LAPTOP_MODE"' < /dev/null)"
+    check_eq "the saved answers keep DISABLE_SERVICES and LAPTOP_MODE of ci.cfg" "$got" "$want"
+    run_prep saved-answers --config /etc/server-prep/server-prep.conf --yes --only services,laptop,telegram; rc=$?
+    check_eq "a --yes re-run from the saved answers exits 0" "$rc" 0
+    if [[ -n "$PREP_REPORT" ]]; then
+        report_steps "$PREP_REPORT" > "$WORK/steps-saved-answers.json"
+        check_eq "the saved-answers report lists the three steps" \
+            "$(jq -r 'map(.step) | join(",")' "$WORK/steps-saved-answers.json")" services,laptop,telegram
+        moved="$(steps_moved "$WORK/steps-saved-answers.json")"
+        [[ -z "$moved" ]]; check "from the saved answers, services, laptop and telegram are OK (already) or SKIPPED" $? "$moved"
+    else
+        check "the saved-answers report is written" 1
+    fi
+    finish
+}
+
+f2b_whitelist() {   # the sshd jail's ignoreip as fail2ban has it, one entry per line, once fail2ban answers
+    SSH_LIMIT=120 as_root 'for i in $(seq 1 60); do fail2ban-client get sshd ignoreip 2>/dev/null && exit 0; sleep 1; done; exit 1' \
+        < /dev/null | sed -nE 's/^[|`]- //p'
+}
+
+# Issue #204: a save in Dokploy's Security dialog on a server prepared before zz-server-prep.local
+# existed. Its two files win over server-prep's: the audit must say so, the SSH step warn, and the ips
+# step put the whitelist back. Dokploy's files go at the end, so later scenarios see the prepared server.
+sc_dokploy_overrides() {
+    begin dokploy-overrides
+    local rc st msg got ip bad
+    # sshd -T and the audit read the files, so SSH needs no reload. Dokploy restarts fail2ban.
+    as_root 'install -m 644 /dev/stdin /etc/ssh/sshd_config.d/00-dokploy.conf' <<<"$DOKPLOY_SSHD"
+    check "Dokploy's 00-dokploy.conf is in place" $?
+    as_root 'install -m 644 /dev/stdin /etc/fail2ban/jail.d/dokploy.local' <<<"$DOKPLOY_JAIL"
+    check "Dokploy's jail.d/dokploy.local is in place" $?
+    as_root 'rm -f /etc/fail2ban/jail.d/zz-server-prep.local && sshd -t && systemctl restart fail2ban' < /dev/null 2>&1 | log_to > /dev/null
+    check "without zz-server-prep.local, as before this fix: sshd -t passes and fail2ban restarts" "${PIPESTATUS[0]}"
+    got="$(f2b_whitelist)"
+    printf 'fail2ban-client get sshd ignoreip with dokploy.local:\n%s\n' "$got" >> "$OUT/$SC_ID.log"
+    grep -qxF 203.0.113.5 <<<"$got" && ! grep -qxF 100.64.0.0/10 <<<"$got" && ! grep -qxF fd7a:115c:a1e0::/48 <<<"$got"
+    check "control: dokploy.local replaces the whitelist (Dokploy's address in, both tailnet ranges out)" $? "$(paste -sd' ' <<<"$got")"
+
+    run_audit dokploy
+    if [[ -n "$AUDIT_JSON" ]]; then
+        st="$(audit_status ssh.dropin_override)"; msg="$(audit_message ssh.dropin_override)"
+        [[ $st == WARN && $msg == *"00-dokploy.conf is read first and sets PermitRootLogin prohibit-password"* ]]
+        check "ssh.dropin_override warns: 00-dokploy.conf is read first and sets PermitRootLogin prohibit-password" $? "$st: ${msg:0:300}"
+        st="$(audit_status ssh.root_login)"; msg="$(audit_message ssh.root_login)"
+        [[ $st == WARN && $msg == *00-dokploy.conf* ]]
+        check "ssh.root_login warns and names 00-dokploy.conf" $? "$st: ${msg:0:300}"
+        st="$(audit_status ips.f2b_ignoreip)"; msg="$(audit_message ips.f2b_ignoreip)"
+        [[ $st == WARN && $msg == *100.64.0.0/10* && $msg == *fd7a:115c:a1e0::/48* && $msg == *198.51.100.2* && $msg == *dokploy.local* ]]
+        check "ips.f2b_ignoreip warns: both tailnet ranges and the admin address are missing, the list set by dokploy.local" $? "$st: ${msg:0:300}"
+    else
+        check "the audit writes a JSON report" 1
+    fi
+
+    # The SSH step has nothing to write: it warns and adds a to-do. The ips step adds the addresses back.
+    run_prep dokploy --config "$VM_CFG" --yes --only ssh,ips; rc=$?
+    check_eq "a re-run of the ssh and ips steps exits 0" "$rc" 0
+    if [[ -n "$PREP_JSON" ]]; then
+        got="$(jq -r '.steps[] | select(.name == "ssh") | .result' "$PREP_JSON" 2>/dev/null)"
+        check_eq "the SSH step changes nothing (report only)" "$got" already_ok
+        got="$(jq -r '[.todo[] | select(contains("00-dokploy.conf"))] | length' "$PREP_JSON" 2>/dev/null)"
+        check_eq "the run's to-do names 00-dokploy.conf once" "$got" 1
+        jq -e '.files.created | index("/etc/fail2ban/jail.d/zz-server-prep.local")' "$PREP_JSON" > /dev/null 2>&1
+        check "the ips step creates /etc/fail2ban/jail.d/zz-server-prep.local, which rollback.sh deletes" $?
+        got="$(jq -r '[.audit.changed[] | select(.id == "ips.f2b_ignoreip") | "\(.before) \(.after)"] | first // "unchanged"' "$PREP_JSON" 2>/dev/null)"
+        check_eq "the run's own audits see ips.f2b_ignoreip go from WARN to PASS" "$got" "WARN PASS"
+    else
+        check "the run writes a JSON report" 1
+    fi
+    got="$(f2b_whitelist)"
+    printf 'fail2ban-client get sshd ignoreip after the ips step:\n%s\n' "$got" >> "$OUT/$SC_ID.log"
+    bad=""
+    for ip in 100.64.0.0/10 fd7a:115c:a1e0::/48 198.51.100.2 203.0.113.5; do grep -qxF -- "$ip" <<<"$got" || bad+=" $ip"; done
+    [[ -z $bad ]]; check "fail2ban's sshd jail ignores both tailnet ranges and the admin address again, and keeps Dokploy's" $? "missing:$bad"
+
+    # Back to the prepared server: Dokploy's files go, zz-server-prep.local stays
+    as_root 'rm -f /etc/ssh/sshd_config.d/00-dokploy.conf /etc/fail2ban/jail.d/dokploy.local && systemctl restart fail2ban' \
+        < /dev/null 2>&1 | log_to > /dev/null
+    check "Dokploy's files are deleted and fail2ban restarts without them" "${PIPESTATUS[0]}"
+    got="$(f2b_whitelist)"
+    bad=""
+    for ip in 100.64.0.0/10 fd7a:115c:a1e0::/48 198.51.100.2; do grep -qxF -- "$ip" <<<"$got" || bad+=" missing $ip"; done
+    grep -qxF 203.0.113.5 <<<"$got" && bad+=" still 203.0.113.5"
+    [[ -z $bad ]]; check "without dokploy.local, the whitelist is server-prep's again" $? "$bad"
     finish
 }
 
