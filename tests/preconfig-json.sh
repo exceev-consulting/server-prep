@@ -142,6 +142,7 @@ expect_common() {   # expect_common NAME STATUS: checks every --check --json run
     expect_jq "$name" "$name: every check has a string id, message and fix" \
         '.checks | length > 0 and all(.[]; (.id | type == "string") and (.message | type == "string") and (.fix | type == "string"))'
     expect_jq "$name" "$name: ids are unique" '[.checks[].id] | length == (unique | length)'
+    expect_jq "$name" "$name: every id is pre.<name>" '[.checks[].id] | all(test("^pre\\.[a-z0-9_]+$"))'
     expect_jq "$name" "$name: the checks that always run are there" \
         '[.checks[].id] as $ids | (["pre.hostname","pre.gateway","pre.internet","pre.dns","pre.ssh_boot","pre.tailscaled_boot","pre.sleep","pre.tailscale","pre.admin_sudo","pre.admin_keys","pre.bios"] | all(. as $i | $ids | index($i)))
             and ($ids | index("pre.net_saved") or index("pre.net_valid"))'
