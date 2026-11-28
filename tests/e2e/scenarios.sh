@@ -701,7 +701,7 @@ sc_dokploy_overrides() {
 
 sc_openship_paths() {
     begin openship-paths
-    local rc cfg=/var/tmp/e2e/openship.cfg rules got p bad
+    local rc cfg=/var/tmp/e2e/openship.cfg rules got p bad n
     # The paths of the left-out list are what Openship and certbot rewrite on a deploy or a renewal.
     local checked="/etc/openship/ssh-keys/id_ed25519 /var/lib/openship/ssh-keys/host_ed25519
         /var/lib/openship/host-ssh/id_ed25519 /etc/letsencrypt /etc/letsencrypt/renewal-hooks/deploy/reload.sh
@@ -738,13 +738,26 @@ sc_openship_paths() {
     grep -q 'key=admin_root_cmd' <<<"$rules"
     check "auditd still loads the rules written before the watches" $?
 
-    as_root 'aide --config /etc/aide/aide.conf --config-check' < /dev/null 2>&1 | log_to > /dev/null
+    # Every aide call first runs aide-common's scripts in /etc/aide/aide.conf.d. In 0.19.2 (Ubuntu 26.04),
+    # 31_aide_apt waits up to 100 s while /var/lib/apt/lists/partial is not empty, and a failed apt-get
+    # update leaves the files apt refused there (a mirror out of sync, issue #241). So each call gets
+    # 300 s, and the path checks run side by side: in a row, the 120 s limit stopped them after one.
+    # stderr is dropped on both ends, so an error never lands under the "not empty" heading below
+    got="$(as_root 'ls -A /var/lib/apt/lists/partial 2>/dev/null' < /dev/null 2>/dev/null)"
+    [[ -n $got ]] && printf 'apt lists/partial is not empty, so each aide call waits up to 100 s (31_aide_apt):\n%s\n' \
+        "$got" >> "$OUT/$SC_ID.log"
+    SSH_LIMIT=300 as_root 'aide --config /etc/aide/aide.conf --config-check' < /dev/null 2>&1 | log_to > /dev/null
     check "AIDE accepts the Openship excludes (aide --config-check)" "${PIPESTATUS[0]}"
     # aide --path-check (AIDE 0.17 and later) exits 0 when AIDE checks a path, 1 when a rule leaves it out
     # shellcheck disable=SC2086 # the lists are split on purpose
-    got="$(as_root "for p in $(printf '%s ' $checked $left_out); do
-        aide --config /etc/aide/aide.conf --path-check f:\$p > /dev/null 2>&1; echo \"\$p \$?\"; done" < /dev/null)"
+    got="$(SSH_LIMIT=300 as_root "for p in $(printf '%s ' $checked $left_out); do
+        { aide --config /etc/aide/aide.conf --path-check f:\$p > /dev/null 2>&1; echo \"\$p \$?\"; } & done
+        wait" < /dev/null)"
     printf 'aide --path-check:\n%s\n' "$got" >> "$OUT/$SC_ID.log"
+    # shellcheck disable=SC2086 # the lists are split on purpose
+    set -- $checked $left_out
+    n=$(grep -cE '^/[^ ]+ [0-9]+$' <<<"$got")
+    [[ $n -eq $# ]]; check "aide --path-check answers for each of the $# paths" $? "$n answers"
     bad=""
     for p in $checked; do grep -qxF "$p 0" <<<"$got" || bad+=" $p"; done
     [[ -z $bad ]]; check "AIDE still checks Openship's SSH keys, /etc/letsencrypt, certbot's hooks and its renewal settings" $? "left out:$bad"
@@ -753,7 +766,7 @@ sc_openship_paths() {
     [[ -z $bad ]]; check "AIDE leaves out Openship's deploy files and certbot's certificates" $? "still checked:$bad"
     # certbot creates and deletes /etc/letsencrypt/.certbot.lock on every run: the folder itself must get
     # the VarDir rule (no mtime or ctime), not the catch-all `/ 0 Full`, or every daily check lists it.
-    got="$(as_root 'aide --config /etc/aide/aide.conf --path-check d:/etc/letsencrypt' < /dev/null 2>&1)"; rc=$?
+    got="$(SSH_LIMIT=300 as_root 'aide --config /etc/aide/aide.conf --path-check d:/etc/letsencrypt' < /dev/null 2>&1)"; rc=$?
     printf 'aide --path-check d:/etc/letsencrypt (exit %s):\n%s\n' "$rc" "$got" >> "$OUT/$SC_ID.log"
     [[ $rc -eq 0 && $got == *'/etc/letsencrypt$'* ]]
     check "AIDE checks the /etc/letsencrypt folder with its own rule, without the timestamps certbot's lock file changes" $? "${got:0:300}"
