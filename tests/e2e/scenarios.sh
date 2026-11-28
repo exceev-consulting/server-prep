@@ -766,7 +766,7 @@ sc_dokploy_overrides() {
 # keeps its own rule for it), and the CI answers come back at the end for the scenarios after this one.
 sc_firewall_rerun() {
     begin firewall-rerun
-    local a=/var/tmp/e2e/fw-a.cfg b=/var/tmp/e2e/fw-b.cfg c=/var/tmp/e2e/fw-c.cfg d=/var/tmp/e2e/fw-d.cfg rc sum rule tuples c_ran=0 n out deny_at new_at
+    local a=/var/tmp/e2e/fw-a.cfg b=/var/tmp/e2e/fw-b.cfg c=/var/tmp/e2e/fw-c.cfg d=/var/tmp/e2e/fw-d.cfg rc sum rule tuples c_ran=0 n out deny_at new_at pair re
     local gone=() kept=()
     # A: a second admin address, 80/443 and two extra ports. B: the CI answers plus one extra port.
     as_root "mkdir -p /var/tmp/e2e && sed -e 's|^ADMIN_IPS=.*|ADMIN_IPS=\"198.51.100.2 192.0.2.4\"|' \
@@ -928,7 +928,8 @@ sc_firewall_rerun() {
     # without the tailnet), whose new SSH rule ufw appends after the deny. The harness comes from
     # 198.51.100.2, outside 192.0.2.0/24: the deny never refuses it, with or without the fix. The plan,
     # the dry run and the run keep the tailscale0 SSH rule of the CI answers, and the run fails with the
-    # to-do. Once the deny is gone, a run with the CI answers deletes D's new rule.
+    # to-do. The to-do's own commands then put the new rule above the deny on the real ufw, and a run with
+    # D deletes the tailscale0 rule. Once the deny is gone, a run with the CI answers deletes D's new rule.
     as_root "sed -e 's|^ADMIN_IPS=.*|ADMIN_IPS=\"198.51.100.2 192.0.2.4\"|' -e 's|^PANEL_ACCESS=.*|PANEL_ACCESS=\"public\"|' \
         $VM_CFG > $d && ufw deny from 192.0.2.0/24 to any port 822" < /dev/null 2>&1 | log_to > /dev/null
     check "the answers D and the operator's deny of 192.0.2.0/24 on 822 are in place" "${PIPESTATUS[0]}"
@@ -961,6 +962,27 @@ sc_firewall_rerun() {
     new_at="$(grep -nF ' 192.0.2.4 in comment=' <<<"$tuples" | cut -d: -f1)"
     [[ -n $deny_at && -n $new_at && $deny_at -lt $new_at ]]
     check "after D, the deny comes before the new SSH rule in user.rules (as the warning says)" $? "deny at ${deny_at:-?}, new rule at ${new_at:-?}"
+    # the to-do's delete and insert, as the operator runs them (root here, so without sudo)
+    pair="$(grep -o 'or put the SSH rule above it: sudo ufw delete .*' <<<"$out" | head -1)"
+    re="^or put the SSH rule above it: sudo ufw (delete allow from 192\.0\.2\.4 to any port 822 proto tcp), then sudo ufw (insert [0-9]+ allow from 192\.0\.2\.4 to any port 822 proto tcp comment 'server-prep: ssh admin')$"
+    rc=1
+    if [[ $pair =~ $re ]]; then
+        as_root "ufw ${BASH_REMATCH[1]} && ufw ${BASH_REMATCH[2]}" < /dev/null 2>&1 | log_to > /dev/null
+        rc=${PIPESTATUS[0]}
+    fi
+    check "the to-do's ufw delete and ufw insert of the run with answers D work" "$rc" "${pair:-no such to-do}"
+    tuples="$(as_root "grep -h '^### tuple ###' /etc/ufw/user.rules" < /dev/null 2>&1)"
+    printf 'user.rules tuples after the to-do of D:\n%s\n' "$tuples" >> "$OUT/$SC_ID.log"
+    deny_at="$(grep -nxF '### tuple ### deny any 822 0.0.0.0/0 any 192.0.2.0/24 in' <<<"$tuples" | cut -d: -f1)"
+    new_at="$(grep -nF ' 192.0.2.4 in comment=' <<<"$tuples" | cut -d: -f1)"
+    [[ -n $deny_at && -n $new_at && $new_at -lt $deny_at ]]
+    check "after the to-do of D, the new SSH rule comes before the deny in user.rules" $? "deny at ${deny_at:-?}, new rule at ${new_at:-?}"
+    run_prep fw-d-todo --config "$d" --yes --only firewall; rc=$?
+    check_eq "the firewall run with answers D after the to-do exits 0" "$rc" 0
+    check_eq "the admin still logs in on 822" "$(ssh_as admin admin "$P822" 'id -un' 2>&1)" admin
+    UFW_ADDED="$(as_root 'ufw show added' < /dev/null 2>&1)"
+    printf 'ufw show added after the to-do of D:\n%s\n' "$UFW_ADDED" >> "$OUT/$SC_ID.log"
+    ! grep -qF 'in on tailscale0' <<<"$UFW_ADDED"; check "after the to-do of D, the tailscale0 SSH rule of the CI answers is gone" $?
     as_root "ufw delete deny from 192.0.2.0/24 to any port 822" < /dev/null 2>&1 | log_to > /dev/null
     check "the operator's deny of 192.0.2.0/24 is deleted" "${PIPESTATUS[0]}"
     run_prep fw-ci-again --config "$VM_CFG" --yes --only firewall; rc=$?

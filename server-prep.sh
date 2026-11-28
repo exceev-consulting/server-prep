@@ -2597,25 +2597,17 @@ ufw_tuples_now() {
 # cannot tell: the files could not be read, SPEC is not one of the shapes the firewall step adds
 # (ufw_spec_fields), or it is an IPv6 rule while ufw applies none.
 ufw_want_halves() {
-    local v any src got rest lg pre="" ver act route log proto dport dst sport tsrc dir tin tout dapp sapp c
-    local -a vers=(4)
-    [[ $UFW_TUPLES_OK -eq 1 ]] && ufw_spec_fields "$1" || return 1
-    if [[ $UFW_F_SRC == - ]]; then
-        [[ $UFW_V6 -eq 1 ]] && vers+=(6)
-    elif [[ $UFW_F_SRC == *:* ]]; then
-        [[ $UFW_V6 -eq 1 ]] || return 1
-        vers=(6)
-    fi
+    local v tk got rest lg pre="" ver act route log proto dport dst sport tsrc dir tin tout dapp sapp c
+    local -a vers=()
+    [[ $UFW_TUPLES_OK -eq 1 ]] && ufw_spec_fields "$1" && ufw_want_vers "$UFW_F_SRC" || return 1
+    vers=("${UFW_WV[@]}")
     [[ $UFW_F_ROUTE == route ]] && pre="route "
     rest="${1#route }"; rest="${rest#* }"   # SPEC without route and its action
     for v in "${vers[@]}"; do
-        any=0.0.0.0/0; [[ $v == 6 ]] && any=::/0
-        src="$UFW_F_SRC"; [[ $src == - ]] && src="$any"
+        ufw_want_tkey "$v"; tk="$UFW_WTK"
         got="- 0"
         while IFS=$'\t' read -r ver act route log proto dport dst sport tsrc dir tin tout dapp sapp c; do
-            [[ $ver == "$v" && $route == "$UFW_F_ROUTE" && $proto == "$UFW_F_PROTO" && $dport == "$UFW_F_PORT" &&
-                $dst == "$any" && $sport == any && $tsrc == "$src" && $dir == in && $tin == "$UFW_F_IN" &&
-                $tout == - && $dapp == - && $sapp == - ]] || continue
+            [[ $ver == "$v" ]] && ufw_is_tkey "$tk" "$route" "$proto" "$dport" "$dst" "$sport" "$tsrc" "$dir" "$tin" "$tout" "$dapp" "$sapp" || continue
             # that rule as ufw show added writes it, near enough for ufw_fw_owned
             lg=""; [[ $log == - ]] || lg=" $log"
             got="$act 0"
@@ -2778,28 +2770,152 @@ ufw_port_holds() {
     return 1
 }
 
+# ufw_sport_meets PORTS: a deny or reject rule with the source port field PORTS (as for ufw_port_holds)
+# can meet an admin's SSH packet: any, or a port, range or list that reaches the ports a client picks for
+# its side of a connection (Linux 32768-60999, Windows and macOS 49152-65535: from 32768 on). Even a
+# range that holds a part of them refuses some logins, and a warning is safer than a lockout.
+ufw_sport_meets() {
+    local e hi
+    local -a list=()
+    [[ $1 == any ]] && return 0
+    IFS=, read -ra list <<<"$1"
+    for e in "${list[@]}"; do
+        hi="${e##*:}"
+        [[ $hi =~ ^[0-9]+$ ]] && (( 10#$hi >= 32768 )) && return 0
+    done
+    return 1
+}
+
+UFW_NIBBLES=(0000 0001 0010 0011 0100 0101 0110 0111 1000 1001 1010 1011 1100 1101 1110 1111)
+UFW_NB_V=0; UFW_NB_BITS=""; UFW_NB_LEN=0   # ufw_net_bits
+
+# ufw_net_bits NET: NET, an address or network (ADDR/LEN) as ufw writes it in its files, in UFW_NB_V (4
+# or 6), UFW_NB_BITS (every bit of its address, 32 or 128 of them, as 0 and 1) and UFW_NB_LEN (its prefix
+# length, 32 or 128 for an address). Bash alone: a rule file can hold thousands of addresses (a block
+# list), each compared with the wanted SSH sources, and a Python process for each comparison made a
+# firewall run take minutes. False for any other form (a netmask, an IPv6 address that ends in IPv4
+# numbers, a name): the callers then ask Python's ipaddress module.
+ufw_net_bits() {
+    local a="${1%%/*}" n max o h v b="" k quad='^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$'
+    local -a g=() t=()
+    if [[ $a =~ $quad ]]; then
+        max=32
+        for o in "${BASH_REMATCH[@]:1}"; do
+            (( o <= 255 )) || return 1
+            b+="${UFW_NIBBLES[o >> 4]}${UFW_NIBBLES[o & 15]}"
+        done
+        UFW_NB_V=4
+    elif [[ $a == *:* && $a =~ ^[0-9A-Fa-f:]+$ && $a != *[!:]: && $a != :[!:]* ]]; then
+        max=128
+        if [[ $a == *::* ]]; then
+            [[ $a != *::*::* ]] || return 1
+            IFS=: read -ra g <<<"${a%%::*}"
+            IFS=: read -ra t <<<"${a#*::}"
+            k=$(( 8 - ${#g[@]} - ${#t[@]} ))
+            (( k >= 1 )) || return 1
+            while (( k-- > 0 )); do g+=(0); done
+            g+=("${t[@]}")
+        else
+            IFS=: read -ra g <<<"$a"
+        fi
+        (( ${#g[@]} == 8 )) || return 1
+        for h in "${g[@]}"; do
+            [[ $h =~ ^[0-9A-Fa-f]{1,4}$ ]] || return 1
+            v=$(( 16#$h ))
+            b+="${UFW_NIBBLES[v >> 12]}${UFW_NIBBLES[v >> 8 & 15]}${UFW_NIBBLES[v >> 4 & 15]}${UFW_NIBBLES[v & 15]}"
+        done
+        UFW_NB_V=6
+    else
+        return 1
+    fi
+    n=$max
+    if [[ $1 == */* ]]; then
+        n="${1#*/}"
+        [[ $n =~ ^(0|[1-9][0-9]{0,2})$ ]] && (( n <= max )) || return 1
+    fi
+    UFW_NB_BITS="$b"; UFW_NB_LEN=$n
+}
+
+# ufw_net_text VERSION BITS LEN: in UFW_NT, the network of ufw_net_bits' fields as Python's ipaddress
+# writes it: the bits after LEN set to 0, no /32 or /128, an IPv6 address in its short form (the first
+# longest run of two or more 0 groups as "::")
+ufw_net_text() {
+    local max=32 b z h i run=0 start=0 best=-1 blen=1 IFS=:
+    local -a g=()
+    [[ $1 == 6 ]] && max=128
+    printf -v z '%*s' $(( max - $3 )) ''
+    b="${2:0:$3}${z// /0}"
+    if [[ $1 == 4 ]]; then
+        printf -v UFW_NT '%d.%d.%d.%d' "$(( 2#${b:0:8} ))" "$(( 2#${b:8:8} ))" "$(( 2#${b:16:8} ))" "$(( 2#${b:24:8} ))"
+    else
+        for (( i = 0; i < 8; i++ )); do
+            printf -v h '%x' "$(( 2#${b:i * 16:16} ))"
+            g+=("$h")
+            if [[ $h == 0 ]]; then
+                (( run++ == 0 )) && start=$i
+                (( run > blen )) && { best=$start; blen=$run; }
+            else
+                run=0
+            fi
+        done
+        if (( best >= 0 )); then
+            UFW_NT="${g[*]:0:best}::${g[*]:best + blen}"
+        else
+            UFW_NT="${g[*]}"
+        fi
+    fi
+    (( $3 == max )) || UFW_NT+="/$3"
+}
+
+UFW_MEET=""   # ufw_net_meet
+
 # ufw_src_holds NET ADDR: NET, the source of a rule as ufw writes it in its files, holds ADDR, the source
 # of a wanted rule (an address or network of the same IP version, 0.0.0.0/0 or ::/0 for any): NET is any,
-# or a network that holds ADDR. Python's ipaddress module compares them, IPv4 and IPv6 alike (ufw is a
-# Python program, so python3 is there, as for ufw_addr). False when it cannot read them.
+# or a network that holds ADDR. In Bash (ufw_net_bits), or for a form it does not read, with Python's
+# ipaddress module (ufw is a Python program, so python3 is there, as for ufw_addr). False when neither can
+# read them.
 ufw_src_holds() {
+    local v b n
     [[ $1 == 0.0.0.0/0 || $1 == ::/0 ]] && return 0
     [[ $2 == 0.0.0.0/0 || $2 == ::/0 ]] && return 1
+    if ufw_net_bits "$1"; then
+        v="$UFW_NB_V"; b="$UFW_NB_BITS"; n="$UFW_NB_LEN"
+        if ufw_net_bits "$2"; then
+            [[ $v == "$UFW_NB_V" ]] && (( n <= UFW_NB_LEN )) && [[ ${b:0:n} == "${UFW_NB_BITS:0:n}" ]]
+            return
+        fi
+    fi
     python3 -I -c 'import ipaddress, sys
 n, a = (ipaddress.ip_network(x, strict=False) for x in sys.argv[1:3])
 sys.exit(0 if a.version == n.version and a.subnet_of(n) else 1)' "$1" "$2" 2>/dev/null
 }
 
-# ufw_net_meet A B: the addresses that A and B, two sources as ufw writes them in its files (0.0.0.0/0 or
-# ::/0 for any), have in common, as ufw writes them: the smaller one, since two networks are disjoint or
-# one holds the other. False when they have none, are of two IP versions, or cannot be read.
+# ufw_net_meet A B: in UFW_MEET, the addresses that A and B, two sources as ufw writes them in its files
+# (0.0.0.0/0 or ::/0 for any), have in common, as Python's ipaddress writes them (ufw_net_text): the
+# smaller one, since two networks are disjoint or one holds the other. In Bash, or with Python for a
+# form ufw_net_bits does not read. A global, so the callers need no subshell. False when they have none,
+# are of two IP versions, or cannot be read.
 ufw_net_meet() {
-    python3 -I -c 'import ipaddress, sys
+    local v b n m
+    UFW_MEET=""
+    if ufw_net_bits "$1"; then
+        v="$UFW_NB_V"; b="$UFW_NB_BITS"; n="$UFW_NB_LEN"
+        if ufw_net_bits "$2"; then
+            [[ $v == "$UFW_NB_V" ]] || return 1
+            m=$(( n < UFW_NB_LEN ? n : UFW_NB_LEN ))
+            [[ ${b:0:m} == "${UFW_NB_BITS:0:m}" ]] || return 1
+            (( n >= UFW_NB_LEN )) || { b="$UFW_NB_BITS"; n="$UFW_NB_LEN"; }
+            ufw_net_text "$v" "$b" "$n"
+            UFW_MEET="$UFW_NT"
+            return 0
+        fi
+    fi
+    UFW_MEET="$(python3 -I -c 'import ipaddress, sys
 a, b = (ipaddress.ip_network(x, strict=False) for x in sys.argv[1:3])
 if a.version != b.version or not a.overlaps(b):
     sys.exit(1)
 n = a if a.prefixlen >= b.prefixlen else b
-print(n.network_address if n.prefixlen == n.max_prefixlen else n)' "$1" "$2" 2>/dev/null
+print(n.network_address if n.prefixlen == n.max_prefixlen else n)' "$1" "$2" 2>/dev/null)" && [[ -n $UFW_MEET ]]
 }
 
 UFW_OWN_ADDRS=""   # the server's own addresses (ufw_read_own_addrs), spaces between them
@@ -2821,32 +2937,34 @@ ufw_read_own_addrs() {
 
 # ufw_dst_counts DST: a deny or reject rule to DST, the destination of a rule in ufw's files, can meet an
 # admin's SSH packet: DST is any, or holds one of the server's own addresses (UFW_OWN_ADDRS, IPv4 or IPv6
-# like DST), or those are unknown (a warning is safer than a lockout). ufw checks incoming packets to
-# the server's addresses, broadcast and multicast against its input rules, so a rule to another address
-# never meets one.
+# like DST: ufw_src_holds), or those are unknown (a warning is safer than a lockout). ufw checks incoming
+# packets to the server's addresses, broadcast and multicast against its input rules, so a rule to
+# another address never meets one.
 ufw_dst_counts() {
+    local x
     [[ $1 == 0.0.0.0/0 || $1 == ::/0 || -z $UFW_OWN_ADDRS ]] && return 0
-    # shellcheck disable=SC2086   # one address per word
-    python3 -I -c 'import ipaddress, sys
-n = ipaddress.ip_network(sys.argv[1], strict=False)
-for x in sys.argv[2:]:
-    try:
-        a = ipaddress.ip_address(x)
-    except ValueError:
-        continue
-    if a.version == n.version and a in n:
-        sys.exit(0)
-sys.exit(1)' "$1" $UFW_OWN_ADDRS 2>/dev/null
+    for x in $UFW_OWN_ADDRS; do ufw_src_holds "$1" "$x" && return 0; done
+    return 1
+}
+
+# ufw_iface_holds IFACE WANT_IFACE: a rule "in on IFACE" (- for none) meets every packet that comes in on
+# WANT_IFACE (- for any interface): no interface, the same one, or a name that ends with "+", which
+# iptables reads as every interface whose name starts with what comes before it: "tailscale+" holds
+# tailscale0, and "+" every interface. ufw takes such names as they are.
+ufw_iface_holds() {
+    [[ $1 == - || $1 == + || $1 == "$2" ]] && return 0
+    [[ $1 == *+ && $2 != - && $2 == "${1%+}"* ]]
 }
 
 # ufw_iface_meets IFACE WANT_IFACE: a deny or reject rule "in on IFACE" (- for none) can meet an SSH
 # packet that the wanted rule on WANT_IFACE (- for every interface) lets in: no interface, the wanted
-# rule's, or for a wanted rule without one, an interface an admin can come in on. A rule "in on eth0"
-# counts against it: the admin comes in on one interface, often that one, and a warning is safer than a
-# lockout. Loopback (ufw's before.rules accept it first) and Docker's bridges (docker0, docker_gwbridge,
-# br-*: the containers) never count; a rule on another interface than the wanted rule's never meets it.
+# rule's or a "+" name that holds it (ufw_iface_holds), or for a wanted rule without one, an interface an
+# admin can come in on. A rule "in on eth0" counts against it: the admin comes in on one interface, often
+# that one, and a warning is safer than a lockout. Loopback (ufw's before.rules accept it first) and
+# Docker's bridges (docker0, docker_gwbridge, br-*, br-+: the containers) never count; a rule on another
+# interface than the wanted rule's never meets it.
 ufw_iface_meets() {
-    [[ $1 == - || $1 == "$2" ]] && return 0
+    ufw_iface_holds "$1" "$2" && return 0
     [[ $2 == - ]] || return 1
     case $1 in
         lo|docker0|docker_gwbridge|br-*) return 1 ;;
@@ -2878,19 +2996,50 @@ ufw_wanted_key() {
     return 1
 }
 
+UFW_WV=()      # ufw_want_vers
+UFW_WTK=""     # ufw_want_tkey
+
+# ufw_want_vers SRC: in UFW_WV, the IP versions a wanted rule whose source is SRC (UFW_F_SRC of
+# ufw_spec_fields, - for any) applies to: its source's, or without one both (IPv4 alone when ufw applies
+# no IPv6 rules: UFW_V6, ufw_tuples_now). False for an IPv6 source while ufw applies none.
+ufw_want_vers() {
+    UFW_WV=(4)
+    if [[ $1 == - ]]; then
+        [[ $UFW_V6 -eq 1 ]] && UFW_WV+=(6)
+    elif [[ $1 == *:* ]]; then
+        [[ $UFW_V6 -eq 1 ]] || return 1
+        UFW_WV=(6)
+    fi
+    return 0
+}
+
+# ufw_want_tkey VERSION: in UFW_WTK, the fields that the rule with the key of the wanted rule in UFW_F_*
+# (ufw_spec_fields) has in that IP version's file, where ufw keeps one rule per key: fields 3 and 5 to
+# 14 of ufw_tuples (route, protocol, ports, addresses, direction, interfaces, app profiles), tabs between
+# them, for ufw_is_tkey
+ufw_want_tkey() {
+    local any=0.0.0.0/0 src="$UFW_F_SRC" IFS=$'\t'
+    local -a f=()
+    [[ $1 == 6 ]] && any=::/0
+    [[ $src == - ]] && src="$any"
+    f=("$UFW_F_ROUTE" "$UFW_F_PROTO" "$UFW_F_PORT" "$any" any "$src" in "$UFW_F_IN" - - -)
+    UFW_WTK="${f[*]}"
+}
+
+# ufw_is_tkey TKEY ROUTE PROTO DPORT DST SPORT SRC DIR IN OUT DAPP SAPP: the rule with these fields of
+# ufw_tuples (3 and 5 to 14) is the rule with the key TKEY (ufw_want_tkey)
+ufw_is_tkey() { local IFS=$'\t'; [[ "${*:2}" == "$1" ]]; }
+
 # ufw_key_rule SPEC VERSION: the rule with the key of SPEC, a wanted rule (a shape of ufw_spec_fields),
 # in that IP version's rule file (UFW_TUPLES). Sets UFW_K_ACT (its action), UFW_K_RULE (as "ufw show
 # added" prints it: ufw_tuple_command), UFW_K_COMMENT and UFW_K_OWNED (1 when the firewall step manages
 # it: ufw_fw_owned), and UFW_F_* (ufw_spec_fields of SPEC). False when there is none.
 ufw_key_rule() {
-    local any=0.0.0.0/0 src ver act route log proto dport dst sport tsrc dir tin tout dapp sapp c
+    local tk ver act route log proto dport dst sport tsrc dir tin tout dapp sapp c
     ufw_spec_fields "$1" || return 1
-    [[ $2 == 6 ]] && any=::/0
-    src="$UFW_F_SRC"; [[ $src == - ]] && src="$any"
+    ufw_want_tkey "$2"; tk="$UFW_WTK"
     while IFS=$'\t' read -r ver act route log proto dport dst sport tsrc dir tin tout dapp sapp c; do
-        [[ $ver == "$2" && $route == "$UFW_F_ROUTE" && $proto == "$UFW_F_PROTO" && $dport == "$UFW_F_PORT" &&
-            $dst == "$any" && $sport == any && $tsrc == "$src" && $dir == in && $tin == "$UFW_F_IN" &&
-            $tout == - && $dapp == - && $sapp == - ]] || continue
+        [[ $ver == "$2" ]] && ufw_is_tkey "$tk" "$route" "$proto" "$dport" "$dst" "$sport" "$tsrc" "$dir" "$tin" "$tout" "$dapp" "$sapp" || continue
         UFW_K_ACT="$act"; UFW_K_COMMENT="$c"; UFW_K_OWNED=0
         UFW_K_RULE="$(ufw_tuple_command "$act" "$route" "$log" "$proto" "$dport" "$dst" "$sport" "$tsrc" "$dir" "$tin" "$tout" "$dapp" "$sapp")"
         ufw_fw_owned "$UFW_K_RULE" "$c" && UFW_K_OWNED=1
@@ -2972,27 +3121,28 @@ ufw_tuple_command() {
 # after every rule that is there. So the operator's "deny from 192.168.1.0/24 to any port 822", added
 # after server-prep's old SSH rule, refuses the admin 192.168.1.50 once that rule is deleted, though it
 # has another key than the new rule (ufw_held_rules sees the same key only). In each IP version the
-# wanted rule applies to (as for ufw_want_halves), the rules are read in order up to the rule with the
-# wanted key in that version's file (to the end when there is none yet: the add appends it). Only
+# wanted rule applies to (ufw_want_vers), the rules are read in order up to the rule with the wanted key
+# in that version's file (ufw_want_tkey; to the end when there is none yet: the add appends it). Only
 # incoming rules count ("in", not a route rule: SSH goes to the server itself), with protocol tcp or
-# any, destination port any or a port, range or list that holds the SSH port, and source port any.
+# any, and destination port any or a port, range or list that holds the SSH port.
 #   - An allow or limit rule that lets every wanted source in first (ufw_want_src: the tailnet's range
-#     for the tailnet rule), to any destination, with no interface or the wanted rule's, ends the search:
-#     the packet is in before any later deny. Except a rule of earlier answers (a rule the step manages
-#     that no wanted rule shares a key with): the cleanup deletes it.
+#     for the tailnet rule), from any source port, to any destination, with no interface or one that
+#     holds the wanted rule's (ufw_iface_holds), ends the search: the packet is in before any later deny.
+#     Except a rule of earlier answers (a rule the step manages that no wanted rule shares a key with):
+#     the cleanup deletes it.
 #   - A deny or reject rule refuses the wanted rule when its source holds every wanted source
 #     (ufw_src_holds): any, or a network that holds the address or network. A network inside the wanted
 #     source (a deny of a guest network where SSH is open to everyone, rate-limited) only narrows the
-#     wanted rule, as the operator meant (but see ufw_exceptions). Its destination is any or one of the
-#     server's own addresses (ufw_dst_counts), and its interface one an admin can come in on
-#     (ufw_iface_meets). When the operator's rule with the wanted key has another action in that IP
-#     version, ufw_keep_held reports it already: nothing here.
+#     wanted rule, as the operator meant (but see ufw_exceptions). Its source port can be a client's
+#     (ufw_sport_meets), its destination is any or one of the server's own addresses (ufw_dst_counts),
+#     and its interface one an admin can come in on (ufw_iface_meets). When the operator's rule with the
+#     wanted key has another action in that IP version, ufw_keep_held reports it already: nothing here.
 # Prints "WANT_SPEC<tab>WANT_COMMENT<tab>VERSION<tab>NUMBER<tab>RULE<tab>COMMENT" for the first such rule
 # in each IP version, RULE as "ufw show added" prints it (ufw_tuple_command), NUMBER its number in "ufw
 # status numbered" (ufw_numbered). Reads UFW_TUPLES (ufw_tuples_now): nothing when the files could not be
 # read (a dry run without root, whose "ufw show added" fails too).
 ufw_shadowed() {
-    local w spec wc wact wport wproto win fsrc v any ksrc wsrc numbered cmd
+    local w spec wc wact wport wproto win fsrc v any tk wsrc numbered cmd
     local num ver act route log proto dport dst sport src dir fin fout dapp sapp c
     local -a vers=()
     [[ $UFW_TUPLES_OK -eq 1 ]] || return 0
@@ -3000,36 +3150,28 @@ ufw_shadowed() {
     numbered="$(ufw_numbered)"
     for w in "${UFW_WANT[@]}"; do
         spec="${w%%$'\t'*}"; wc="${w#*$'\t'}"
-        ufw_ssh_comment "$wc" && ufw_spec_fields "$spec" && [[ $UFW_F_ROUTE == - ]] || continue
+        ufw_ssh_comment "$wc" && ufw_spec_fields "$spec" && [[ $UFW_F_ROUTE == - ]] && ufw_want_vers "$UFW_F_SRC" || continue
         wact="$UFW_F_ACTION"; wport="$UFW_F_PORT"; wproto="$UFW_F_PROTO"; win="$UFW_F_IN"; fsrc="$UFW_F_SRC"
-        vers=(4)
-        if [[ $fsrc == - ]]; then
-            [[ $UFW_V6 -eq 1 ]] && vers+=(6)
-        elif [[ $fsrc == *:* ]]; then
-            [[ $UFW_V6 -eq 1 ]] || continue
-            vers=(6)
-        fi
+        vers=("${UFW_WV[@]}")
         for v in "${vers[@]}"; do
             any=0.0.0.0/0; [[ $v == 6 ]] && any=::/0
-            ksrc="$fsrc"; [[ $ksrc == - ]] && ksrc="$any"
-            wsrc="$(ufw_want_src "$ksrc" "$win" "$v")"
+            ufw_want_tkey "$v"; tk="$UFW_WTK"   # UFW_F_* stay SPEC's: ufw_key_rule below reads SPEC again
+            wsrc="$any"; [[ $fsrc == - ]] || wsrc="$fsrc"
+            wsrc="$(ufw_want_src "$wsrc" "$win" "$v")"
             while IFS=$'\t' read -r num ver act route log proto dport dst sport src dir fin fout dapp sapp c; do
                 [[ $ver == "$v" && $dir == in && $route == - && $fout == - ]] || continue
                 # the rule with the wanted key: the rules after it come too late
-                [[ $proto == "$wproto" && $dport == "$wport" && $dst == "$any" && $sport == any &&
-                    $src == "$ksrc" && $fin == "$win" && $dapp == - && $sapp == - ]] && break
-                [[ ($proto == any || $proto == "$wproto") && $sport == any ]] || continue
-                ufw_port_holds "$dport" "$wport" || continue
-                cmd="$(ufw_tuple_command "$act" "$route" "$log" "$proto" "$dport" "$dst" "$sport" "$src" "$dir" "$fin" "$fout" "$dapp" "$sapp")"
+                ufw_is_tkey "$tk" "$route" "$proto" "$dport" "$dst" "$sport" "$src" "$dir" "$fin" "$fout" "$dapp" "$sapp" && break
+                [[ $proto == any || $proto == "$wproto" ]] && ufw_port_holds "$dport" "$wport" || continue
                 if [[ $act == allow || $act == limit ]]; then
-                    [[ $dst == "$any" && ($fin == - || $fin == "$win") ]] || continue
+                    [[ $sport == any && $dst == "$any" ]] && ufw_iface_holds "$fin" "$win" && ufw_src_holds "$src" "$wsrc" || continue
+                    cmd="$(ufw_tuple_command "$act" "$route" "$log" "$proto" "$dport" "$dst" "$sport" "$src" "$dir" "$fin" "$fout" "$dapp" "$sapp")"
                     ufw_fw_owned "$cmd" "$c" && ! ufw_wanted_key "$cmd" && continue   # a rule of earlier answers
-                    ufw_src_holds "$src" "$wsrc" && break
-                    continue
+                    break
                 fi
-                ufw_iface_meets "$fin" "$win" && ufw_dst_counts "$dst" || continue
+                ufw_sport_meets "$sport" && ufw_iface_meets "$fin" "$win" && ufw_dst_counts "$dst" && ufw_src_holds "$src" "$wsrc" || continue
+                cmd="$(ufw_tuple_command "$act" "$route" "$log" "$proto" "$dport" "$dst" "$sport" "$src" "$dir" "$fin" "$fout" "$dapp" "$sapp")"
                 ufw_fw_owned "$cmd" "$c" && continue
-                ufw_src_holds "$src" "$wsrc" || continue
                 ufw_key_rule "$spec" "$v" && [[ $UFW_K_OWNED -eq 0 && $UFW_K_ACT != "$wact" ]] && break
                 printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$spec" "$wc" "$v" "$num" "$cmd" "$c"
                 break
@@ -3092,15 +3234,17 @@ ufw_warn_shadowed() {
 # it is the deny's exception: the operator's "deny from 192.168.1.0/24 to any port 822" after server-prep's
 # old "allow from 192.168.1.50 to any port 822 proto tcp", with answers that open SSH to everyone, refuses
 # 192.168.1.50 once the old rule is gone. In each IP version, for each SSH rule of earlier answers (S) and
-# each wanted SSH rule (W) on its port, the sources both let in (ufw_net_meet; on the interface of either)
-# are followed through the rules in order, the rules of earlier answers left out, up to W's own rule:
+# each wanted SSH rule (W) on its port, the sources both let in (ufw_net_meet of what each lets in,
+# ufw_want_src: the tailnet's range for a tailnet rule; on the interface of either) are followed through
+# the rules in order, the rules of earlier answers left out, up to W's own rule (ufw_want_tkey):
 #   - an allow or limit rule that lets them all in ends the search (they get in with S or without it),
-#     one that lets a part in counts for that part;
+#     one that lets a part in counts for that part (from any source port, to any destination, on an
+#     interface that holds theirs: ufw_iface_holds);
 #   - before S, a deny or reject rule that refuses them all ends it too (refused with S or without it),
-#     one that refuses a part counts for that part;
-#   - after S, the first deny or reject rule (as in ufw_shadowed: destination, interface, not the step's)
-#     that refuses a part not counted yet is S's exception. One that refuses every source W lets in is
-#     ufw_shadowed's instead.
+#     one that refuses a part counts for that part (the same conditions);
+#   - after S, the first deny or reject rule (as in ufw_shadowed: source port, destination, interface,
+#     not the step's) that refuses a part not counted yet is S's exception. One that refuses every source
+#     W lets in is ufw_shadowed's instead.
 # Prints, once for each refused part and rule,
 # "STALE_SPEC<tab>STALE_COMMENT<tab>WANT_SPEC<tab>VERSION<tab>NUMBER<tab>ADDRS<tab>PORT<tab>KEEP<tab>RULE<tab>COMMENT":
 # NUMBER is RULE's number in "ufw status numbered", ADDRS the part it refuses, KEEP the ufw command (without
@@ -3108,7 +3252,7 @@ ufw_warn_shadowed() {
 # the tag when it names ADDRS alone (ufw keeps the rule in its place and changes its comment), or else an
 # insert at S's number. Reads UFW_TUPLES (ufw_tuples_now): nothing when the files could not be read.
 ufw_exceptions() {
-    local stale="$1" numbered w spec wc wport wproto win fsrc any ksrc wsrc xin xsrc a keep l covered seen
+    local stale="$1" numbered w spec wc wport wproto win fsrc any tk wsrc xin xsrc a keep l covered seen
     local snum sver sact sroute slog sproto sdport sdst ssport ssrc sdir sfin sfout sdapp ssapp sc scmd
     local num ver act route log proto dport dst sport src dir fin fout dapp sapp c cmd
     local -a decided=()
@@ -3129,40 +3273,38 @@ ufw_exceptions() {
             ufw_ssh_comment "$wc" && ufw_spec_fields "$spec" && [[ $UFW_F_ROUTE == - ]] || continue
             wport="$UFW_F_PORT"; wproto="$UFW_F_PROTO"; win="$UFW_F_IN"; fsrc="$UFW_F_SRC"
             [[ $sdport == "$wport" && ($sproto == "$wproto" || $sproto == any) ]] || continue
-            case $fsrc in   # the IP versions W applies to (ufw_shadowed)
-                -) ;;
-                *:*) [[ $sver == 6 ]] || continue ;;
-                *) [[ $sver == 4 ]] || continue ;;
-            esac
+            ufw_want_vers "$fsrc" && [[ " ${UFW_WV[*]} " == *" $sver "* ]] || continue
             [[ $sfin == - || $win == - || $sfin == "$win" ]] || continue
             xin="$sfin"; [[ $xin == - ]] && xin="$win"
             any=0.0.0.0/0; [[ $sver == 6 ]] && any=::/0
-            ksrc="$fsrc"; [[ $ksrc == - ]] && ksrc="$any"
-            wsrc="$(ufw_want_src "$ksrc" "$win" "$sver")"
-            xsrc="$(ufw_net_meet "$ssrc" "$wsrc")" || continue
+            ufw_want_tkey "$sver"; tk="$UFW_WTK"
+            wsrc="$any"; [[ $fsrc == - ]] || wsrc="$fsrc"
+            wsrc="$(ufw_want_src "$wsrc" "$win" "$sver")"
+            ufw_net_meet "$(ufw_want_src "$ssrc" "$sfin" "$sver")" "$wsrc" || continue
+            xsrc="$UFW_MEET"
             seen=0; decided=()
             while IFS=$'\t' read -r num ver act route log proto dport dst sport src dir fin fout dapp sapp c; do
                 [[ $ver == "$sver" ]] || continue
                 [[ $num == "$snum" ]] && { seen=1; continue; }
                 [[ $dir == in && $route == - && $fout == - ]] || continue
                 # W's own rule lets them all in
-                [[ $proto == "$wproto" && $dport == "$wport" && $dst == "$any" && $sport == any &&
-                    $src == "$ksrc" && $fin == "$win" && $dapp == - && $sapp == - ]] && break
-                [[ ($proto == any || $proto == "$wproto") && $sport == any ]] || continue
-                ufw_port_holds "$dport" "$wport" || continue
-                cmd="$(ufw_tuple_command "$act" "$route" "$log" "$proto" "$dport" "$dst" "$sport" "$src" "$dir" "$fin" "$fout" "$dapp" "$sapp")"
-                [[ -n ${old["${cmd}"$'\t'"${c}"]:-} ]] && continue   # the cleanup deletes it too
+                ufw_is_tkey "$tk" "$route" "$proto" "$dport" "$dst" "$sport" "$src" "$dir" "$fin" "$fout" "$dapp" "$sapp" && break
+                [[ $proto == any || $proto == "$wproto" ]] && ufw_port_holds "$dport" "$wport" || continue
                 if [[ $act == allow || $act == limit ]]; then
-                    [[ $dst == "$any" && ($fin == - || $fin == "$xin") ]] || continue
+                    [[ $sport == any && $dst == "$any" ]] && ufw_iface_holds "$fin" "$xin" && ufw_net_meet "$src" "$xsrc" || continue
+                    cmd="$(ufw_tuple_command "$act" "$route" "$log" "$proto" "$dport" "$dst" "$sport" "$src" "$dir" "$fin" "$fout" "$dapp" "$sapp")"
+                    [[ -n ${old["${cmd}"$'\t'"${c}"]:-} ]] && continue   # the cleanup deletes it too
                     ufw_src_holds "$src" "$xsrc" && break
                     decided+=("$src")
                     continue
                 fi
-                ufw_iface_meets "$fin" "$xin" && ufw_dst_counts "$dst" || continue
+                ufw_sport_meets "$sport" && ufw_iface_meets "$fin" "$xin" && ufw_dst_counts "$dst" && ufw_net_meet "$src" "$xsrc" || continue
+                a="$UFW_MEET"
+                cmd="$(ufw_tuple_command "$act" "$route" "$log" "$proto" "$dport" "$dst" "$sport" "$src" "$dir" "$fin" "$fout" "$dapp" "$sapp")"
+                [[ -n ${old["${cmd}"$'\t'"${c}"]:-} ]] && continue   # the cleanup deletes it too
                 ufw_fw_owned "$cmd" "$c" && continue
-                a="$(ufw_net_meet "$src" "$xsrc")" || continue
                 if [[ $seen -eq 0 ]]; then
-                    [[ $dst == "$any" && ($fin == - || $fin == "$xin") ]] || continue
+                    [[ $sport == any && $dst == "$any" ]] && ufw_iface_holds "$fin" "$xin" || continue
                     ufw_src_holds "$src" "$xsrc" && break
                     decided+=("$src")
                     continue
@@ -3337,6 +3479,15 @@ step_firewall() {
     if [[ $DRY_RUN -eq 1 || "$(ufw_state)" != "$before" ]]; then changed; fi
 
     if ! ufw_status 2>/dev/null | grep -q "Status: active"; then
+        # UFW is off, so the rule that refuses a wanted SSH rule first (ufw_shadowed) refuses no one yet:
+        # turning UFW on would refuse those new SSH logins, which come in now. It stays off until the
+        # to-do's commands put the SSH rules above that rule.
+        if [[ -n $shadowed ]]; then
+            warn "UFW stays off: turning it on now would refuse the new SSH logins named above, which UFW does not filter yet"
+            note "UFW not enabled: a UFW rule the firewall step does not manage would refuse SSH rules the answers ask for"
+            todo "UFW: the firewall step left UFW off: turning it on would let the rule named in the to-do above refuse new SSH logins the answers let in. Run the commands of that to-do first, then re-run the firewall step, which turns UFW on: sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only firewall --dry-run, then without --dry-run"
+            return 1
+        fi
         run ufw --force enable && { changed; note "UFW enabled"; }
     elif [[ "$(ufw_state)" != "$before" ]]; then
         ufw_reload

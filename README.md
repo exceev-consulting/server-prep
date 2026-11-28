@@ -197,17 +197,17 @@ auditd, rkhunter, AIDE, account and Docker checks plus a panel-readiness section
   this beforehand: they list those deletes, and say they may stay when UFW's files show that `limit` rule for IPv4
   alone. When a rule of yours for the same source and port covers only one IP version (`from 0.0.0.0/0` or `from ::/0`),
   it adds the new rule for the other one, whatever your rule's action, and leaves yours as it is. ufw applies the first
-  rule that matches and adds new rules at the end, so a `deny` or `reject` rule of yours that covers a new SSH source on
-  the SSH port (to any address or to one of the server's) and comes first, such as `deny from 192.168.1.0/24 to any port
-  822` before the new rule for `192.168.1.50`, refuses that source, unless an `allow` rule of yours lets it in before:
-  the run then deletes nothing either, warns, and its to-do gives the `sudo ufw insert` command that puts the SSH rule
-  above yours. It also keeps an old SSH rule that comes before such a rule of yours and lets in a source the new answers
-  let in, such as `allow from 192.168.1.50` before your `deny from 192.168.1.0/24` once SSH is open to everyone:
-  deleting it would refuse that source, and the to-do says how to keep it in or refuse it. It never moves or changes
-  your rules. It deletes only its own rules: the ones with a comment that starts with `server-prep: ` (`sudo ufw
-  status`), or from an older version, with one of its old comments on the exact rule it added. A rule you added yourself
-  stays, unless you gave it such a comment. The temporary rules of the old SSH port stay until the SSH step finishes
-  moving SSH to its new port, also when the login check of `--yes` failed.
+  rule that matches and adds new rules at the end. So a `deny` or `reject` rule of yours that covers a new SSH source on
+  the SSH port and comes first, such as `deny from 192.168.1.0/24 to any port 822` before the new rule for
+  `192.168.1.50`, refuses that source, unless an `allow` or `limit` rule lets it in before. The run then deletes nothing
+  either, warns, and its to-do gives the `sudo ufw insert` command that puts the SSH rule above yours. When UFW is off,
+  the run leaves it off until then. It also keeps an old SSH rule that comes before such a rule of yours and lets in a
+  source the new answers let in, such as `allow from 192.168.1.50` before your `deny from 192.168.1.0/24` once SSH is
+  open to everyone: deleting it would refuse that source, and the to-do says how to keep it in or refuse it. It never
+  moves or changes your rules. It deletes only its own rules: the ones with a comment that starts with `server-prep: `
+  (`sudo ufw status`), or from an older version, with one of its old comments on the exact rule it added. A rule you
+  added yourself stays, unless you gave it such a comment. The temporary rules of the old SSH port stay until the SSH
+  step finishes moving SSH to its new port, also when the login check of `--yes` failed.
 - Found a security problem? Report it privately: see [SECURITY.md](SECURITY.md).
 
 ## Community
