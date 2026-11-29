@@ -888,9 +888,10 @@ if have ufw && [[ $IS_ROOT -eq 1 ]]; then
         fi
     else
         # not a bare "sudo ufw enable": a deny of the operator's that comes before the SSH rules would then
-        # refuse new SSH logins. The firewall step names such a rule and leaves UFW off (issue #247).
+        # refuse new SSH logins. The firewall step names such a rule and leaves UFW off, and its to-do says
+        # when the operator can turn UFW on themselves: that rule refuses them on purpose (issue #247).
         result fw.status FAIL "Firewall (UFW)" "UFW is installed but inactive - every listening port is reachable" \
-            "sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only firewall --dry-run, then without --dry-run: it turns UFW on, or names the UFW rule that would refuse new SSH logins and leaves UFW off. Not a bare sudo ufw enable before: such a rule would then lock SSH out"
+            "sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only firewall --dry-run, then without --dry-run: it turns UFW on, or names the UFW rule that would refuse new SSH logins and leaves UFW off. Not a bare sudo ufw enable before: such a rule would then lock SSH out, unless it is there on purpose and another SSH rule lets you in (the firewall step's to-do names it)"
     fi
 elif have ufw; then
     result fw.status WARN "Firewall (UFW)" "Cannot read UFW status without root"

@@ -203,7 +203,9 @@ auditd, rkhunter, AIDE, account and Docker checks plus a panel-readiness section
   that cover it together. The run then deletes nothing either, warns, and its to-do gives the `sudo ufw insert` command
   that puts the SSH rule above yours. When UFW is off, the run leaves it off until then (do not run `sudo ufw enable`
   before), as it does for a `deny` or `reject` rule of yours with the source and port of a new SSH rule, such as
-  `deny 822/tcp` where the answers ask for `limit 822/tcp`. It also keeps an old rule of its own on
+  `deny 822/tcp` where the answers ask for `limit 822/tcp`. When your rule refuses those logins on purpose (no SSH over
+  IPv6) and an SSH rule of the answers still lets you in for the other IP version, the to-do names that rule: once you
+  log in through it, turn UFW on yourself. It also keeps an old rule of its own on
   the SSH port (an SSH rule, or an extra port or range that holds it) that comes before such a rule of yours and lets in
   a source the new answers let in, such as `allow from 192.168.1.50` before your `deny from 192.168.1.0/24` once SSH is
   open to everyone: deleting it would refuse that source, and the to-do says how to keep it in or refuse it. An old

@@ -54,15 +54,18 @@ Highlights of each release. The full list of merged pull requests is in each
   together count too, such as `deny from 192.168.1.0/25` and `deny from 192.168.1.128/25` where
   `ADMIN_IPS=192.168.1.0/24`, and so does a rule of yours with the source and port of the new SSH rule and another
   action that lets SSH in (`limit` where the answers ask for `allow`) when such a deny comes before it. The warning
-  names your rule (the first one) and its number in `sudo ufw status numbered`, and the to-do gives the commands that
-  put the SSH rules above it. Meanwhile the plan, `--dry-run` and the run keep the rules of earlier answers, and the
+  names your rule (the first one; a rule for one IP version in the words that add it, `deny from ::/0 to any port 822`)
+  and its number in `sudo ufw status numbered`, and the to-do gives the commands that put the SSH rules above it, from
+  the highest number down when there are several. Meanwhile the plan, `--dry-run` and the run keep the rules of earlier answers, and the
   run fails. When your rule is there on purpose (`deny from ::/0 to any port 822`: no SSH over IPv6), the to-do also
   gives the commands that delete those rules of earlier answers yourself. With no rules of earlier answers, the run only
   warns. When UFW is off, the run leaves it off and fails: turning it on would refuse those new SSH logins. It does the
   same for a `deny` or `reject` rule of yours with the source and port of a new SSH rule, for IPv4 or IPv6, such as
   `deny 822/tcp` where the answers ask for `limit 822/tcp`: on a first run, turning UFW on would refuse every new SSH
-  login the answers let in. Its warning and to-do say not to run `sudo ufw enable` before, and the audit's fix for an
-  inactive UFW (`fw.status`) is now the firewall step's `--dry-run`, then its run, not a bare `sudo ufw enable`. The
+  login the answers let in. Its warning and to-do say not to run `sudo ufw enable` before, unless your rule refuses
+  those logins on purpose and an SSH rule of the answers still lets you in for the other IP version: the to-do names
+  it, and once you turn UFW on yourself, the next runs leave it on and warn. The audit's fix for an inactive UFW
+  (`fw.status`) is now the firewall step's `--dry-run`, then its run, not a bare `sudo ufw enable`. The
   run also keeps an old rule of server-prep's on the SSH port (an SSH rule, or an extra port or range that holds it)
   that comes before such a rule of yours and lets in an address the new answers let in. Example:
   `allow from 192.168.1.50` before your `deny from 192.168.1.0/24`, with new answers that open SSH to everyone.
