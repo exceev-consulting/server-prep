@@ -2311,7 +2311,7 @@ ufw_ssh_ports() { printf '%s %s %s' "$SSH_PORT" "$CURRENT_SSH_PORTS" "$(ssh_list
 # goes through the incoming rules. A rule this cannot read, such as an app profile (its ports are not in
 # the rule), counts: the cleanup then keeps it rather than close SSH.
 ufw_ssh_rule() {
-    local spec="$1" item p lo hi dports="" proto=any
+    local spec="$1" item p dports="" proto=any
     local short='^[a-z]+( log| log-all)? ([0-9][0-9:,]*)(/([a-z0-9]+))?$' full=' (from|to|on) '
     local to=' to [^ ]+ port ([0-9][0-9:,]*)( |$)' pr=' proto ([a-z0-9]+)$'
     local -a items=() sshp=()
@@ -2329,13 +2329,12 @@ ufw_ssh_rule() {
     [[ $proto == any || $proto == tcp ]] || return 1   # SSH is tcp
     [[ -n $dports ]] || return 0
     IFS=, read -ra items <<<"$dports"
-    read -ra sshp <<<"$2"
     for item in "${items[@]}"; do
-        [[ $item =~ ^([0-9]{1,5})(:([0-9]{1,5}))?$ ]] || return 0
-        lo=$((10#${BASH_REMATCH[1]})); hi=$((10#${BASH_REMATCH[3]:-${BASH_REMATCH[1]}}))
-        for p in "${sshp[@]}"; do
-            [[ $p =~ ^[0-9]{1,5}$ ]] && (( lo <= 10#$p && 10#$p <= hi )) && return 0
-        done
+        [[ $item =~ ^[0-9]{1,5}(:[0-9]{1,5})?$ ]] || return 0   # a port this cannot read counts
+    done
+    read -ra sshp <<<"$2"
+    for p in "${sshp[@]}"; do
+        [[ $p =~ ^[0-9]{1,5}$ ]] && ufw_port_holds "$dports" "$p" && return 0
     done
     return 1
 }
@@ -3173,7 +3172,7 @@ ufw_iface_meets() {
 # of that range refuses every tailnet SSH login, and a deny of a part of it only narrows the rule. A device
 # behind a subnet router that keeps its own address (no SNAT) comes in on tailscale0 too: the cleanup does
 # not wait for it, but warns when the delete of an old tailnet rule leaves it to a deny of the operator's
-# (ufw_exceptions STALE iface).
+# (ufw_exceptions DEL iface: the rules the run deletes, UFW_DEL of ufw_cleanup_split).
 ufw_want_src() {
     if [[ $2 == tailscale0 && ($1 == 0.0.0.0/0 || $1 == ::/0) ]]; then
         if [[ $3 == 6 ]]; then echo fd7a:115c:a1e0::/48; else echo 100.64.0.0/10; fi
@@ -3923,10 +3922,10 @@ ufw_keep_words() {
 # ufw_warn_exceptions LINES: the lines of ufw_exceptions, for the operator: a warning for each, and for
 # each deny or reject rule they name, one to-do (its number named once) with the commands that keep
 # those sources in (a rule of the operator's above it, or in its place: ufw_keep_words) or refuse them
-# (delete the rules of earlier answers by hand). server-prep keeps the rules of earlier answers meanwhile
-# (ufw_prune_rules). An insert moves the rules from its number on down by one, and ufw numbers the IPv6
-# rules after the IPv4 ones: an IPv4 insert run first would put an IPv6 one out of IPv6's range ("Invalid
-# position"). So the to-dos are queued (ufw_queue_insert_todo, from the highest number of a rule of earlier
+# (delete the rules of earlier answers by hand). server-prep keeps the rules of earlier answers on the SSH
+# ports meanwhile, and deletes the others (ufw_prune_rules, ufw_cleanup_split). An insert moves the rules
+# from its number on down by one, and ufw numbers the IPv6 rules after the IPv4 ones: an IPv4 insert run
+# first would put an IPv6 one out of IPv6's range ("Invalid position"). So the to-dos are queued (ufw_queue_insert_todo, from the highest number of a rule of earlier
 # answers down: ufw_exceptions lists them from the lowest up), and ufw_flush_insert_todos gives them with
 # those of ufw_warn_shadowed in one order. Only the first UFW_LIST_MAX deny or reject rules of that order get
 # their warnings and a to-do; the lines of the rest go to the log, with one warning and one to-do that count
@@ -3967,13 +3966,13 @@ ufw_warn_exceptions() {
         if [[ -z ${shown[$g]:-} ]]; then rest=$((rest + 1)); continue; fi
         v="${g%% *}"; n="${g#* }"
         IFS=$'\t' read -r p whose rule <<<"${head[$g]}"
-        ufw_queue_insert_todo "UFW: rules server-prep added for earlier answers let ${addrs[$g]} in on port ${p} before ${whose}, which refuses them for IPv${v}: ${rule}. The answers let them in too, but with a rule that comes after it, so server-prep keeps the rules of earlier answers rather than refuse their new SSH logins. Re-run the firewall step after one of: $(ufw_keep_words "${keeps[$g]}"): $(ufw_mark_inserts "${keeps[$g]}"); refuse them: ${dels[$g]}; or delete or change that rule ($(ufw_number_where "$n" todo))${UFW_ORDER}"
+        ufw_queue_insert_todo "UFW: rules server-prep added for earlier answers let ${addrs[$g]} in on port ${p} before ${whose}, which refuses them for IPv${v}: ${rule}. The answers let them in too, but with a rule that comes after it, so server-prep keeps the rules of earlier answers on the SSH ports rather than refuse their new SSH logins. Re-run the firewall step after one of: $(ufw_keep_words "${keeps[$g]}"): $(ufw_mark_inserts "${keeps[$g]}"); refuse them: ${dels[$g]}; or delete or change that rule ($(ufw_number_where "$n" todo))${UFW_ORDER}"
     done
     [[ $rest -eq 0 ]] ||
         ufw_queue_insert_todo "UFW: ${rest} more rule(s) of yours refuse SSH sources that rules server-prep added for earlier answers let in before them, and that the answers let in too (each one in $LOG_FILE). A re-run of the firewall step names the next ones once the to-dos above are done. Or refuse them all: ${all}"
 }
 
-# ufw_iface_loss_text LINES: the lines of "ufw_exceptions STALE iface" in a few words each, "; " between
+# ufw_iface_loss_text LINES: the lines of "ufw_exceptions DEL iface" in a few words each, "; " between
 # them, for the plan: the first UFW_LIST_MAX, then how many more
 ufw_iface_loss_text() {
     local s sc w v n a p keep rule c out="" i=0
@@ -3988,7 +3987,7 @@ ufw_iface_loss_text() {
     printf '%s\n' "$out"
 }
 
-# ufw_warn_iface_losses LINES: the lines of "ufw_exceptions STALE iface" whose rule of earlier answers the
+# ufw_warn_iface_losses LINES: the lines of "ufw_exceptions DEL iface" whose rule of earlier answers the
 # run deletes (a dry run: would delete), for the operator, once: the next run no longer has that rule. A
 # warning for each. In a real run, a to-do for each too, with the insert that keeps those sources in above
 # the rule that now refuses them (or the rule that takes its place: ufw_keep_replaces), queued like those
