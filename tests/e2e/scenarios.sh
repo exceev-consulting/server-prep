@@ -832,6 +832,25 @@ sc_firewall_rerun() {
     rule="$(as_root 'ufw status' < /dev/null 2>&1 | grep -E '^(80|443|51820)/(tcp|udp)')"
     [[ -z $rule ]]; check "after B, ufw status has no IPv4 or IPv6 rule for 80, 443 or 51820" $? "$(paste -sd';' <<<"$rule")"
 
+    # Issue #249: a rule of the operator's in the place of a rule the answers ask for on another port than
+    # SSH's (deny 8080/tcp, which takes the place of B's extra port: ufw keeps one rule per key) no longer
+    # holds back the cleanup. The SSH rule of an admin address B does not have goes, the deny stays, and the
+    # run warns and exits 0. Nothing here touches 822. Then B's extra port is put back by hand, as B left it.
+    as_root "ufw allow from 192.0.2.4 to any port 822 proto tcp comment 'server-prep: ssh admin' && ufw deny 8080/tcp" \
+        < /dev/null 2>&1 | log_to > /dev/null
+    check "an SSH rule of earlier answers and the operator's deny 8080/tcp are in UFW" "${PIPESTATUS[0]}"
+    run_prep fw-b-deny --config "$b" --yes --only firewall; rc=$?
+    check_eq "with the operator's deny 8080/tcp, the firewall run with answers B exits 0" "$rc" 0
+    UFW_ADDED="$(as_root 'ufw show added' < /dev/null 2>&1)"
+    printf 'ufw show added after B with the deny 8080/tcp:\n%s\n' "$UFW_ADDED" >> "$OUT/$SC_ID.log"
+    ! grep -qF '192.0.2.4' <<<"$UFW_ADDED"
+    check "with the operator's deny 8080/tcp, the SSH rule of an admin address B does not have is gone" $?
+    ufw_added_has 'deny 8080/tcp'; check "the operator's deny 8080/tcp stays" $?
+    grep -qF "the answers ask for 'allow 8080/tcp', but a UFW rule without the server-prep tag is in its place" "$OUT/$SC_ID.log"
+    check "the run warns that the operator's deny 8080/tcp is in the place of B's extra port" $?
+    as_root "ufw delete deny 8080/tcp && ufw allow 8080/tcp comment 'server-prep: extra'" < /dev/null 2>&1 | log_to > /dev/null
+    check "the operator's deny 8080/tcp is deleted and B's extra port is back" "${PIPESTATUS[0]}"
+
     # Issue #248: rules of the operator for one IP version, which ufw show added prints like rules for both
     # ("limit from ::/0 to any port 822 proto tcp" as "limit 822/tcp", "allow from 0.0.0.0/0 to any port
     # 9443 proto tcp" as "allow 9443/tcp"), in the place of rules that answers C ask for: B's answers
@@ -935,19 +954,26 @@ sc_firewall_rerun() {
     # without the tailnet), whose new SSH rule ufw appends after the deny. The harness comes from
     # 198.51.100.2, outside 192.0.2.0/24: the deny never refuses it, with or without the fix. The plan,
     # the dry run and the run keep the tailscale0 SSH rule of the CI answers, and the run fails with the
-    # to-do. The to-do's own commands then put the new rule above the deny on the real ufw, and a run with
-    # D deletes the tailscale0 rule. Once the deny is gone, a run with the CI answers deletes D's new rule.
+    # to-do. An old extra port of earlier answers (9200/tcp, before the deny) is on another port than SSH's:
+    # the plan, the dry run and the run delete it (issue #249). That delete moves the deny up by one, so the
+    # to-do names the deny's number after it. The to-do's own commands then put the new rule above the deny
+    # on the real ufw, and a run with D deletes the tailscale0 rule. Once the deny is gone, a run with the CI
+    # answers deletes D's new rule.
     as_root "sed -e 's|^ADMIN_IPS=.*|ADMIN_IPS=\"198.51.100.2 192.0.2.4\"|' -e 's|^PANEL_ACCESS=.*|PANEL_ACCESS=\"public\"|' \
-        $VM_CFG > $d && ufw deny from 192.0.2.0/24 to any port 822" < /dev/null 2>&1 | log_to > /dev/null
-    check "the answers D and the operator's deny of 192.0.2.0/24 on 822 are in place" "${PIPESTATUS[0]}"
+        $VM_CFG > $d && ufw allow 9200/tcp comment 'server-prep: extra' && ufw deny from 192.0.2.0/24 to any port 822" \
+        < /dev/null 2>&1 | log_to > /dev/null
+    check "the answers D, an old extra port and the operator's deny of 192.0.2.0/24 on 822 are in place" "${PIPESTATUS[0]}"
     sum="$(as_root 'cat /etc/ufw/user.rules /etc/ufw/user6.rules | sha256sum' < /dev/null)"
     n="$(wc -l < "$OUT/$SC_ID.log")"
     run_prep fw-d-dry --config "$d" --yes --only firewall --dry-run; rc=$?
     out="$(tail -n +"$((n + 1))" "$OUT/$SC_ID.log")"
-    check_eq "a dry run with answers D exits 1 (the firewall cleanup is held back)" "$rc" 1
-    grep -qF 'Firewall cleanup .. none, the rules of earlier answers stay: a UFW rule the firewall step does not manage blocks allow from 192.0.2.4 to any port 822 proto tcp' <<<"$out"
-    check "the plan with answers D holds the cleanup back" $?
-    ! grep -qF '[dry-run] ufw --force delete' <<<"$out"; check "the dry run with answers D prints no delete" $?
+    check_eq "a dry run with answers D exits 1 (the firewall cleanup on the SSH port is held back)" "$rc" 1
+    grep -qF 'Firewall cleanup .. keeps the rules of earlier answers on the SSH port(s) 822: a UFW rule the firewall step does not manage blocks allow from 192.0.2.4 to any port 822 proto tcp' <<<"$out" &&
+        grep -qF "allow 9200/tcp  # server-prep: extra" <<<"$out"
+    check "the plan with answers D holds back the cleanup on the SSH port and deletes the old extra port" $?
+    grep -qF '[dry-run] ufw --force delete allow 9200/tcp comment server-prep: extra' <<<"$out" &&
+        ! grep -qF '[dry-run] ufw --force delete allow in on tailscale0' <<<"$out"
+    check "the dry run with answers D prints the delete of the old extra port alone" $?
     check_eq "the dry run with answers D changes no UFW rule" "$(as_root 'cat /etc/ufw/user.rules /etc/ufw/user6.rules | sha256sum' < /dev/null)" "$sum"
     n="$(wc -l < "$OUT/$SC_ID.log")"
     run_prep fw-d --config "$d" --yes --only firewall; rc=$?
@@ -961,6 +987,7 @@ sc_firewall_rerun() {
     printf 'ufw show added after D:\n%s\n' "$UFW_ADDED" >> "$OUT/$SC_ID.log"
     ufw_added_has "allow in on tailscale0 to any port 822 proto tcp comment 'server-prep: ssh tailscale'"
     check "after D, the tailscale0 SSH rule of the CI answers is kept" $?
+    ! grep -qF '9200/tcp' <<<"$UFW_ADDED"; check "after D, the old extra port 9200/tcp is gone" $?
     ufw_added_has "allow from 192.0.2.4 to any port 822 proto tcp comment 'server-prep: ssh admin'"
     check "after D, UFW has the new SSH rule for 192.0.2.4" $?
     tuples="$(as_root "grep -h '^### tuple ###' /etc/ufw/user.rules" < /dev/null 2>&1)"
