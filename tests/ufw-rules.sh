@@ -2494,3 +2494,79 @@ unset -f python3
 grep -qF "comes first for IPv4 and refuses it: deny from 192.168.1.0/25 to any port 822 (number 202 in sudo ufw status numbered)" "$tmp/out" &&
     rules46 | grep -qxF "4 $LIMIT" || fail "step_firewall with a block list:"$'\n'"$(cat "$tmp/out")"
 pass 'step_firewall: a block list of the operator before the SSH rules starts no python3 process'
+
+# A deny or reject rule the step does not manage with the key of a wanted SSH rule holds it with another
+# action (ufw_keep_held). With UFW off, it refuses no one yet, and turning UFW on would refuse those new SSH
+# logins as a deny that comes first would (ufw_shadowed): UFW stays off, with the same warning, note and
+# to-do, and the step fails; the dry run does not turn it on either. "deny 822" (every protocol) has
+# another key than "limit 822/tcp": ufw_shadowed's, which keeps UFW off as well. Once the to-do's command
+# replaced the deny, a run turns UFW on.
+stays_off() {   # stays_off LABEL: step_firewall left UFW off, with the warning, note and to-do of a rule that would refuse SSH
+    [[ $FAKE_UP -eq 0 && " ${CALLS[*]} " != *' enable '* ]] || fail "step_firewall $1: turned UFW on: $(printf '%s; ' "${CALLS[@]}")"
+    grep -qF 'UFW stays off: turning it on now would refuse the new SSH logins named above, which UFW does not filter yet' "$tmp/out" &&
+        [[ $STEP_NOTES == *'UFW not enabled: a UFW rule the firewall step does not manage would refuse SSH rules the answers ask for'* &&
+        $STEP_NOTES != *'UFW enabled'* && ${MANUAL_TODO[*]} == *'UFW: the firewall step left UFW off'* ]] ||
+        fail "step_firewall $1: notes '$STEP_NOTES', todo '${MANUAL_TODO[*]}'"$'\n'"$(cat "$tmp/out")"
+}
+SSH_PORT=822; CURRENT_SSH_PORTS='822 '; ADMIN_IPS=''; PANEL_ACCESS=''; PANEL_IP=''; EXPOSE_WEB=no; EXTRA_PORTS=''; PENDING=0
+fake_v6 yes
+for r in 'deny 822/tcp' 'reject 822/tcp' 'deny log 822/tcp' 'deny 822'; do
+    FAKE4=("$r"); FAKE6=("$r"); fake_files; FAKE_UP=0
+    DRY_RUN=1
+    fw "dry run with UFW off and the operator's $r where limit 822/tcp is wanted" 1
+    ! grep -qF '[dry-run] ufw --force enable' "$tmp/out" ||
+        fail "step_firewall: the dry run would turn UFW on although the operator's $r would refuse SSH:"$'\n'"$(cat "$tmp/out")"
+    DRY_RUN=0
+    fw "with UFW off and the operator's $r where limit 822/tcp is wanted" 1
+    stays_off "with UFW off and the operator's $r where limit 822/tcp is wanted"
+done
+FAKE4=('deny 822/tcp'); FAKE6=('deny 822/tcp'); fake_files; FAKE_UP=0
+fw "with UFW off and the operator's deny 822/tcp" 1
+grep -qF "the answers ask for 'limit 822/tcp', but a UFW rule without the server-prep tag is in its place and stays: deny 822/tcp" "$tmp/out" &&
+    [[ ${MANUAL_TODO[*]} == *"sudo ufw limit 822/tcp comment 'server-prep: ssh'"* ]] ||
+    fail "step_firewall with UFW off and the operator's deny 822/tcp: todo '${MANUAL_TODO[*]}'"$'\n'"$(cat "$tmp/out")"
+fake_cmd "the to-do command that replaces the operator's deny 822/tcp" "sudo ufw limit 822/tcp comment 'server-prep: ssh'"
+fw "with UFW off, once the to-do's command replaced the operator's deny 822/tcp" 0
+[[ $FAKE_UP -eq 1 && $STEP_NOTES == *'UFW enabled'* && $(rules46) == "4 $LIMIT"$'\n'"6 $LIMIT" ]] ||
+    fail "step_firewall with UFW off, once the deny 822/tcp is replaced: UFW up $FAKE_UP, notes '$STEP_NOTES', rules:"$'\n'"$(rules46)"
+# the admin address denied on its own key
+ADMIN_IPS=192.168.1.50
+FAKE4=('deny from 192.168.1.50 to any port 822 proto tcp'); FAKE6=(); fake_files; FAKE_UP=0
+fw "with UFW off and the operator's deny of the admin address on 822/tcp" 1
+stays_off "with UFW off and the operator's deny of the admin address on 822/tcp"
+grep -qF "the answers ask for 'allow from 192.168.1.50 to any port 822 proto tcp', but a UFW rule without the server-prep tag is in its place and stays: deny from 192.168.1.50 to any port 822 proto tcp" "$tmp/out" ||
+    fail "step_firewall with UFW off and the operator's deny of the admin address: no warning:"$'\n'"$(cat "$tmp/out")"
+# per IP version: a deny for IPv6 alone. The step adds the wanted rule for IPv4, and UFW stays off: on,
+# it would refuse every new IPv6 SSH login the answers let in.
+ADMIN_IPS=''
+FAKE4=(); FAKE6=('deny 822/tcp'); fake_files; FAKE_UP=0
+fw "with UFW off and the operator's deny 822/tcp for IPv6 alone" 1
+stays_off "with UFW off and the operator's deny 822/tcp for IPv6 alone"
+[[ $(rules46) == "4 $LIMIT"$'\n6 deny 822/tcp' ]] ||
+    fail "step_firewall with UFW off and the operator's deny 822/tcp for IPv6 alone: the rules are:"$'\n'"$(rules46)"
+# rule files that do not show the operator's deny (ufw_held_state says unseen): its IP versions are
+# unknown, so it counts as refusing in each
+FAKE4=('deny 822/tcp'); FAKE6=(); FAKE_HIDE=('4 deny 822/tcp'); fake_files; FAKE_UP=0
+fw "with UFW off and the operator's deny 822/tcp the rule files do not show" 1
+stays_off "with UFW off and the operator's deny 822/tcp the rule files do not show"
+FAKE_HIDE=()
+# an allow where the answers ask for limit lets SSH in: UFW goes on (the answer is not applied, a warning)
+FAKE4=('allow 822/tcp'); FAKE6=('allow 822/tcp'); fake_files; FAKE_UP=0
+fw "with UFW off and the operator's allow 822/tcp where limit 822/tcp is wanted" 0
+[[ $FAKE_UP -eq 1 && $STEP_NOTES == *'UFW enabled'* && $STEP_NOTES == *'not applied: limit 822/tcp'* ]] ||
+    fail "step_firewall with UFW off and the operator's allow 822/tcp: UFW up $FAKE_UP, notes '$STEP_NOTES'"
+# during a move of the SSH port from 22 (the firewall step runs before the SSH step): the temporary rule
+# of 22 is a wanted SSH rule, and sshd still listens on 22 alone. The operator's deny 22/tcp holds it, so
+# UFW stays off; the rule of the new port is added. Once the move is done, 22 is not wanted any more.
+CURRENT_SSH_PORTS='22 '; PENDING=1
+FAKE4=('deny 22/tcp'); FAKE6=('deny 22/tcp'); fake_files; FAKE_UP=0
+fw 'moving SSH from 22, with UFW off and the operator deny 22/tcp' 1
+stays_off 'moving SSH from 22, with UFW off and the operator deny 22/tcp'
+grep -qF "the answers ask for 'limit 22/tcp', but a UFW rule without the server-prep tag is in its place and stays: deny 22/tcp" "$tmp/out" &&
+    rules46 | grep -qxF "4 $LIMIT" && rules46 | grep -qxF "6 $LIMIT" ||
+    fail "step_firewall moving SSH from 22 with the operator deny 22/tcp: rules"$'\n'"$(rules46)"$'\n'"$(cat "$tmp/out")"
+CURRENT_SSH_PORTS='822 '; PENDING=0
+fw 'once the move from 22 is done, with UFW off and the operator deny 22/tcp' 0
+[[ $FAKE_UP -eq 1 && $STEP_NOTES == *'UFW enabled'* ]] ||
+    fail "step_firewall once the move from 22 is done: UFW up $FAKE_UP, notes '$STEP_NOTES'"
+pass 'step_firewall: with UFW off, a deny or reject rule with the key of a wanted SSH rule keeps UFW off (each IP version, during a move too), as a deny that comes first does'

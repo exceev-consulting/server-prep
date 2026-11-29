@@ -48,15 +48,17 @@ Highlights of each release. The full list of merged pull requests is in each
   skips the IPv6 one ([#248](https://github.com/exceev-consulting/server-prep/issues/248)).
 - The firewall step checks the order of the UFW rules for SSH. ufw applies the first rule that matches and adds new
   rules at the end. So a `deny` or `reject` rule of yours on the SSH port, such as
-  `deny from 192.168.1.0/24 to any port 822`, could refuse a new admin address in that network: a re-run deleted the
-  old SSH rule that came before it. Now the run warns when such a rule comes before the SSH rule the answers ask for
-  and covers its address, unless an `allow` or `limit` rule lets that address in first. The warning names your rule
-  and its number in `sudo ufw status numbered`, and the to-do gives the commands that put the SSH rules above it.
-  Meanwhile the plan, `--dry-run` and the run keep the rules of earlier answers, and the run fails. With no rules of
-  earlier answers, the run only warns. When UFW is off, the run leaves it off and fails: turning it on would refuse
-  those new SSH logins. The run also keeps an old rule of server-prep's on the SSH port (an SSH rule, or an extra port
-  or range that holds it) that comes before such a rule of yours and lets in an address the new answers let in.
-  Example: `allow from 192.168.1.50` before your `deny from 192.168.1.0/24`, with new answers that open SSH to
+  `deny from 192.168.1.0/24 to any port 822`, could refuse a new admin address in that network: a re-run deleted the old
+  SSH rule that came before it. Now the run warns when such a rule comes before the SSH rule the answers ask for and
+  covers its address, unless an `allow` or `limit` rule lets that address in first. The warning names your rule and its
+  number in `sudo ufw status numbered`, and the to-do gives the commands that put the SSH rules above it. Meanwhile the
+  plan, `--dry-run` and the run keep the rules of earlier answers, and the run fails. With no rules of earlier answers,
+  the run only warns. When UFW is off, the run leaves it off and fails: turning it on would refuse those new SSH logins.
+  It does the same for a `deny` or `reject` rule of yours with the source and port of a new SSH rule, for IPv4 or IPv6,
+  such as `deny 822/tcp` where the answers ask for `limit 822/tcp`: on a first run, turning UFW on would refuse every
+  new SSH login the answers let in. The run also keeps an old rule of server-prep's on the SSH port (an SSH rule, or an
+  extra port or range that holds it) that comes before such a rule of yours and lets in an address the new answers let
+  in. Example: `allow from 192.168.1.50` before your `deny from 192.168.1.0/24`, with new answers that open SSH to
   everyone. Deleting the old rule would refuse that address, and the to-do says how to keep it in or refuse it.
   server-prep never moves or changes your rules ([#247](https://github.com/exceev-consulting/server-prep/issues/247)).
 - `--validate` refuses `0.0.0.0/0` and `::/0` in `ADMIN_IPS` and `PANEL_IP`: they are every address, so SSH would be

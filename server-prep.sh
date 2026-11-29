@@ -2755,6 +2755,31 @@ ufw_keep_held() {
     return 1
 }
 
+# ufw_held_refuses WANT WANT_COMMENT SPEC STATE: WANT, a wanted SSH rule (ufw_ssh_comment), is not applied
+# because SPEC, a rule the firewall step does not manage with its key (ufw_held_rules), holds it with
+# another action (STATE, ufw_held_state: other..., or unseen), and that rule is a deny or reject in at
+# least one IP version: once UFW is on, it refuses there the new SSH logins WANT would let in, as a rule
+# of ufw_shadowed does. "deny 822/tcp" where the answers ask for "limit 822/tcp", "deny from 192.168.1.50
+# to any port 822 proto tcp" where ADMIN_IPS=192.168.1.50, "deny 22/tcp" where a move of the SSH port from
+# 22 asks for the temporary rule of 22. An allow where the answers ask for limit, or a limit where they
+# ask for allow, lets them in: false. Per IP version from the rule files (ufw_want_halves); when they
+# cannot tell (not read, unseen, or no rule the step does not manage there), by SPEC's action.
+ufw_held_refuses() {
+    local halves v a ours cm seen=0
+    ufw_ssh_comment "$2" || return 1
+    case $4 in other*|unseen) ;; *) return 1 ;; esac
+    if [[ $4 != unseen ]] && halves="$(ufw_want_halves "$1")"; then
+        while read -r v a ours cm; do
+            [[ $ours -eq 0 && $a != - ]] || continue
+            seen=1
+            [[ $a == deny || $a == reject ]] && return 0
+        done <<<"$halves"
+        [[ $seen -eq 1 ]] && return 1
+    fi
+    case "$(ufw_rule_action "$3")" in deny|reject) return 0 ;; esac
+    return 1
+}
+
 # ufw_port_holds PORTS PORT: PORTS, the destination port field of a rule in ufw's files (any, 822,
 # 800:900, or a list such as 22,800:900), holds PORT
 ufw_port_holds() {
@@ -3185,7 +3210,7 @@ ufw_shadowed() {
     return 0
 }
 
-UFW_STAYS_OFF=0   # 1 when step_firewall leaves UFW off (a rule of ufw_shadowed would refuse SSH logins)
+UFW_STAYS_OFF=0   # 1 when step_firewall leaves UFW off (a rule of ufw_shadowed or ufw_held_refuses would refuse SSH logins)
 
 # ufw_number_where NUMBER [todo]: where the operator finds the number of a rule, for the warnings, and with
 # "todo" for the to-dos: "ufw status numbered" (after the firewall step: later steps can add rules). Or,
@@ -3440,7 +3465,7 @@ ufw_unapplied() {
 
 step_firewall() {
     pkg_install ufw || return 1
-    local before="" was_on=0 spec c hspec hc w e v shadowed pruned=0 missing=""
+    local before="" was_on=0 spec c hspec hc w e v shadowed refused="" pruned=0 missing=""
     local -a words=() extra=() vers=()
     local -A held=() unapplied=()
     before="$(ufw_state)"
@@ -3463,12 +3488,14 @@ step_firewall() {
     done
     # A rule of the operator, a panel or another step with the key of a wanted rule stays as it is
     # (ufw_held_rules); ufw_keep_held says when the answer is then not applied. The rule files say whether
-    # that rule covers both IP versions (ufw_held_state).
+    # that rule covers both IP versions (ufw_held_state). A deny or reject rule there, for a wanted SSH
+    # rule, keeps UFW off as one that comes first does (ufw_held_refuses, see below).
     ufw_tuples_now
     while IFS=$'\t' read -r spec c hspec hc; do
         [[ -n $spec ]] || continue
         held["$spec"]="$(ufw_held_state "$spec" "$hspec" "$c")"
         ufw_keep_held "$spec" "$c" "$hspec" "$hc" "${held[$spec]}" || unapplied["$(ufw_rule_key "$spec")"]=1
+        ufw_held_refuses "$spec" "$c" "$hspec" "${held[$spec]}" && refused+="${refused:+, }${spec}"
     done <<<"$(ufw_added 2>/dev/null | ufw_held_rules)"
     # Add every wanted rule first, then delete the rules of earlier answers: SSH is never closed.
     for w in "${UFW_WANT[@]}"; do
@@ -3498,10 +3525,11 @@ step_firewall() {
     while IFS=$'\t' read -r spec _; do
         [[ -n $spec ]] && unapplied["$(ufw_rule_key "$spec")"]=1
     done <<<"$shadowed"
-    # With UFW off, such a rule keeps it off (see below), and "ufw status numbered" then lists no rule: the
-    # warnings and to-dos name the rule files instead (ufw_number_where)
+    # With UFW off, such a rule (or a deny in the place of a wanted SSH rule) keeps it off (see below), and
+    # "ufw status numbered" then lists no rule: the warnings and to-dos name the rule files instead
+    # (ufw_number_where)
     UFW_STAYS_OFF=0
-    if [[ -n $shadowed ]] && ! ufw_status 2>/dev/null | grep -q "Status: active"; then UFW_STAYS_OFF=1; fi
+    if [[ -n $shadowed$refused ]] && ! ufw_status 2>/dev/null | grep -q "Status: active"; then UFW_STAYS_OFF=1; fi
     [[ -z $shadowed ]] || ufw_warn_shadowed "$shadowed"
     if yes_ "$EXPOSE_WEB" && [[ -z ${unapplied[80/tcp]:-}${unapplied[443/tcp]:-}${unapplied[443/udp]:-} ]]; then
         note "80/443 open"
@@ -3520,10 +3548,12 @@ step_firewall() {
     if [[ $DRY_RUN -eq 1 || "$(ufw_state)" != "$before" ]]; then changed; fi
 
     if ! ufw_status 2>/dev/null | grep -q "Status: active"; then
-        # UFW is off, so the rule that refuses a wanted SSH rule first (ufw_shadowed) refuses no one yet:
-        # turning UFW on would refuse those new SSH logins, which come in now. It stays off until the
-        # to-do's commands put the SSH rules above that rule.
-        if [[ -n $shadowed ]]; then
+        # UFW is off, so a rule that refuses a wanted SSH rule refuses no one yet: one that comes first
+        # (ufw_shadowed), or a deny or reject rule in its place, with its key (ufw_held_refuses). Turning UFW
+        # on would refuse those new SSH logins, which come in now: on a first run, every SSH login the
+        # answers let in when that rule is "deny 822/tcp" where they ask for "limit 822/tcp". It stays off
+        # until the to-do's commands put the SSH rules above that rule or replace it.
+        if [[ -n $shadowed || -n $refused ]]; then
             warn "UFW stays off: turning it on now would refuse the new SSH logins named above, which UFW does not filter yet"
             note "UFW not enabled: a UFW rule the firewall step does not manage would refuse SSH rules the answers ask for"
             todo "UFW: the firewall step left UFW off: turning it on would let the rule named in the to-do above refuse new SSH logins the answers let in. Run the commands of that to-do first, then re-run the firewall step, which turns UFW on: sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only firewall --dry-run, then without --dry-run"
