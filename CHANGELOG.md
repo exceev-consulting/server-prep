@@ -98,11 +98,13 @@ Highlights of each release. The full list of merged pull requests is in each
   on an SSH port (a rule of yours with another action, for both IP versions or one; a rule UFW's files do not show; a
   `deny` that comes before the new SSH rule; an old rule that such a `deny` makes an exception), the run keeps only the
   rules of earlier answers on the SSH ports and deletes the others, such as 80/443 after `EXPOSE_WEB=no`. The SSH ports
-  are the new one and the old one until SSH has moved, and a rule counts by its port, not its comment: an old SSH port
-  that is 443 or one of `EXTRA_PORTS` (a range that holds it too) keeps its rules. Route rules never count: they filter
-  what the server forwards to containers, not SSH to the server. The plan and `--dry-run` list exactly the rules the run
-  deletes, and the warnings and to-dos that name a rule's number in `sudo ufw status numbered` give its number after
-  those deletes ([#249](https://github.com/exceev-consulting/server-prep/issues/249)).
+  are the new one and the old one until SSH has moved, and an old rule counts by its port, not its comment (an old
+  `EXTRA_PORTS` range that holds an SSH port too). A rule of yours in the place of the answer for an old SSH port that
+  is 443 or one of `EXTRA_PORTS` holds them back too; your `deny` on an `EXTRA_PORTS` range that holds the SSH port
+  does not, unless it refuses a new SSH rule first. Route rules never count: they filter what the server forwards to
+  containers, not SSH to the server. The plan and `--dry-run` list exactly the rules the run deletes, and the warnings
+  and to-dos that name a rule's number in `sudo ufw status numbered` give its number after those deletes
+  ([#249](https://github.com/exceev-consulting/server-prep/issues/249)).
 - `--validate` refuses `0.0.0.0/0` and `::/0` in `ADMIN_IPS` and `PANEL_IP`: they are every address, so SSH would be
   open to everyone and fail2ban and CrowdSec would ban no one. To open SSH to everyone (rate-limited), leave
   `ADMIN_IPS` empty.
