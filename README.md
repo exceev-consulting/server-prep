@@ -211,16 +211,17 @@ auditd, rkhunter, AIDE, account and Docker checks plus a panel-readiness section
   through it, turn UFW on yourself. It also keeps an old rule of its own on the SSH port (an SSH rule, or an extra port
   or range that holds it) that comes before such a rule of yours and lets in a source the new answers let in, such as
   `allow from 192.168.1.50` before your `deny from 192.168.1.0/24` once SSH is open to everyone: deleting it would
-  refuse that source, and the to-do says how to keep it in or refuse it. An old tailnet SSH rule counts as the tailnet's
-  addresses there: when the run deletes it while such a rule of yours for another network comes after it, it warns once
-  that devices that come in on tailscale0 with those addresses (behind a subnet router that keeps their own addresses)
-  are refused from now on, and its to-do gives the `sudo ufw insert` command that keeps them in. It never moves or
-  changes your rules. It deletes only its own rules: the ones with a comment that starts with `server-prep: `
-  (`sudo ufw status`), or from an older version, with one of its old comments on the exact rule it added. A rule you
-  added yourself stays, unless you gave it such a comment. The temporary rules of the old SSH port stay until the SSH
-  step finishes moving SSH to its new port, also when the login check of `--yes` failed. Without SSH sources, when that
-  old port is 443 (`EXPOSE_WEB=yes`) or one of `EXTRA_PORTS`, the `https` or `extra` rule takes the place of its
-  temporary rule, and a rule of yours there counts as for an SSH rule until then.
+  refuse that source, so the old rules on the SSH ports stay (the others go), and the to-do says how to keep it in or
+  refuse it. An old tailnet SSH rule counts as the tailnet's addresses there: when the run deletes it while such a rule
+  of yours for another network comes after it, it warns once that devices that come in on tailscale0 with those
+  addresses (behind a subnet router that keeps their own addresses) are refused from now on, and its to-do gives the
+  `sudo ufw insert` command that keeps them in. It never moves or changes your rules. It deletes only its own rules: the
+  ones with a comment that starts with `server-prep: ` (`sudo ufw status`), or from an older version, with one of its
+  old comments on the exact rule it added. A rule you added yourself stays, unless you gave it such a comment. The
+  temporary rules of the old SSH port stay until the SSH step finishes moving SSH to its new port, also when the login
+  check of `--yes` failed. Without SSH sources, when that old port is 443 (`EXPOSE_WEB=yes`) or one of `EXTRA_PORTS`,
+  the `https` or `extra` rule takes the place of its temporary rule, and a rule of yours there counts as for an SSH rule
+  until then.
 - Found a security problem? Report it privately: see [SECURITY.md](SECURITY.md).
 
 ## Community

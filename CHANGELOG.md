@@ -70,39 +70,39 @@ Highlights of each release. The full list of merged pull requests is in each
   and once you turn UFW on yourself, the next runs leave it on and warn. The audit's fix for an inactive UFW
   (`fw.status`) is now the firewall step's `--dry-run`, then its run, not a bare `sudo ufw enable`. The run also keeps
   an old rule of server-prep's on the SSH port (an SSH rule, or an extra port or range that holds it) that comes before
-  such a rule of yours and lets in an address the new answers let in. Example: `allow from 192.168.1.50` before your
-  `deny from 192.168.1.0/24`, with new answers that open SSH to everyone. Deleting the old rule would refuse that
-  address, and the to-do says how to keep it in or refuse it. When the run deletes an old tailnet SSH rule
-  (`allow in on tailscale0 to any port 822 proto tcp`) while a `deny` or `reject` rule of yours for another network
-  comes after it, it warns once that new SSH logins that come in on tailscale0 from that network (devices behind a
-  subnet router that keeps their own addresses, or a site-to-site link) are refused from now on, and the to-do gives the
-  `sudo ufw insert` command that keeps them in. For a rule of yours with the address, port and protocol of that command
-  (`deny from 192.168.1.128/25 to any port 822 proto tcp`), ufw would skip the insert, so these to-dos give the rule
-  without `insert`, which ufw puts in your rule's place; for another rule with them, the to-do first deletes it
-  (server-prep's) or moves it above yours as it is (yours). It does not keep the old tailnet rule for them: it counts as
-  the tailnet's own addresses, so such a deny never makes every re-run fail, and a `deny` of one address after it is a
-  ban, never a warning. The to-dos of one run that insert rules come in one order, from the highest number down, each
-  number as you see it once the ones before have run. With a block list of yours after an old rule, the warnings and
-  to-dos name the first five and count the rest (each one in the log). A `deny` or `reject` rule of yours on a LAN
-  bridge with a `br-` name (`br-lan`) counts like one on `eth0`: only the bridges Docker names never do. Without SSH
-  sources, an old SSH port that is 443 (`EXPOSE_WEB=yes`) or one of `EXTRA_PORTS` gets the `https` or `extra` rule in
-  the place of its temporary rule: until SSH has moved, a rule of yours there counts as it does for that temporary rule.
-  During a move of the SSH port, the automatic login check of `--yes` also fails when such a rule of yours refuses an
-  SSH rule of the answers on the new port, first or in its place: `ufw status verbose` cannot show that a `deny` of a
-  network comes first, and closing the old port would leave no SSH opening. server-prep never moves or changes your
-  rules ([#247](https://github.com/exceev-consulting/server-prep/issues/247)).
+  such a rule of yours and lets in an address the new answers let in, with the other rules of earlier answers on the SSH
+  ports. Example: `allow from 192.168.1.50` before your `deny from 192.168.1.0/24`, with new answers that open SSH to
+  everyone. Deleting the old rule would refuse that address, and the to-do says how to keep it in or refuse it. When the
+  run deletes an old tailnet SSH rule (`allow in on tailscale0 to any port 822 proto tcp`) while a `deny` or `reject`
+  rule of yours for another network comes after it, it warns once that new SSH logins that come in on tailscale0 from
+  that network (devices behind a subnet router that keeps their own addresses, or a site-to-site link) are refused from
+  now on, and the to-do gives the `sudo ufw insert` command that keeps them in. For a rule of yours with the address,
+  port and protocol of that command (`deny from 192.168.1.128/25 to any port 822 proto tcp`), ufw would skip the insert,
+  so these to-dos give the rule without `insert`, which ufw puts in your rule's place; for another rule with them, the
+  to-do first deletes it (server-prep's) or moves it above yours as it is (yours). It does not keep the old tailnet rule
+  for them: it counts as the tailnet's own addresses, so such a deny never makes every re-run fail, and a `deny` of one
+  address after it is a ban, never a warning. The to-dos of one run that insert rules come in one order, from the
+  highest number down, each number as you see it once the ones before have run. With a block list of yours after an old
+  rule, the warnings and to-dos name the first five and count the rest (each one in the log). A `deny` or `reject` rule
+  of yours on a LAN bridge with a `br-` name (`br-lan`) counts like one on `eth0`: only the bridges Docker names never
+  do. Without SSH sources, an old SSH port that is 443 (`EXPOSE_WEB=yes`) or one of `EXTRA_PORTS` gets the `https` or
+  `extra` rule in the place of its temporary rule: until SSH has moved, a rule of yours there counts as it does for that
+  temporary rule. During a move of the SSH port, the automatic login check of `--yes` also fails when such a rule of
+  yours refuses an SSH rule of the answers on the new port, first or in its place: `ufw status verbose` cannot show that
+  a `deny` of a network comes first, and closing the old port would leave no SSH opening. server-prep never moves or
+  changes your rules ([#247](https://github.com/exceev-consulting/server-prep/issues/247)).
 - A rule of yours that holds back an answer on another port than SSH's no longer holds back the whole firewall cleanup.
   With `deny 80/tcp` where `EXPOSE_WEB=yes` asks to open 80, or a `deny` on an `EXTRA_PORTS` entry, the run still warns
   and gives the `ufw` command that applies the answer, but it now deletes the rules of earlier answers, such as the SSH
   rule of an address you removed from `ADMIN_IPS`, and its result follows those deletes. Whatever holds the cleanup back
   on an SSH port (a rule of yours with another action, for both IP versions or one; a rule UFW's files do not show; a
-  `deny` that comes before the new SSH rule), the run keeps only the rules of earlier answers on the SSH ports and
-  deletes the others, such as 80/443 after `EXPOSE_WEB=no`. The SSH ports are the new one and the old one until SSH has
-  moved, and a rule counts by its port, not its comment: an old SSH port that is 443 or one of `EXTRA_PORTS` (a range
-  that holds it too) keeps its rules. Route rules never count: they filter what the server forwards to containers, not
-  SSH to the server. The plan and `--dry-run` list exactly the rules the run deletes, and the warnings and to-dos that
-  name a rule's number in `sudo ufw status numbered` give its number after those deletes
-  ([#249](https://github.com/exceev-consulting/server-prep/issues/249)).
+  `deny` that comes before the new SSH rule; an old rule that such a `deny` makes an exception), the run keeps only the
+  rules of earlier answers on the SSH ports and deletes the others, such as 80/443 after `EXPOSE_WEB=no`. The SSH ports
+  are the new one and the old one until SSH has moved, and a rule counts by its port, not its comment: an old SSH port
+  that is 443 or one of `EXTRA_PORTS` (a range that holds it too) keeps its rules. Route rules never count: they filter
+  what the server forwards to containers, not SSH to the server. The plan and `--dry-run` list exactly the rules the run
+  deletes, and the warnings and to-dos that name a rule's number in `sudo ufw status numbered` give its number after
+  those deletes ([#249](https://github.com/exceev-consulting/server-prep/issues/249)).
 - `--validate` refuses `0.0.0.0/0` and `::/0` in `ADMIN_IPS` and `PANEL_IP`: they are every address, so SSH would be
   open to everyone and fail2ban and CrowdSec would ban no one. To open SSH to everyone (rate-limited), leave
   `ADMIN_IPS` empty.
