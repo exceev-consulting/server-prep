@@ -2380,23 +2380,77 @@ fw 'with UFW off, a deny that would refuse the admin and an old SSH rule after i
 FAKE_UP=1
 pass 'step_firewall: with UFW off, a deny that would refuse a wanted SSH rule keeps UFW off until the SSH rule is above it'
 
-# An old tailnet SSH rule lets in the tailnet alone: a deny of another network after it is no exception
-# of its, so answers without SSH sources delete it (only the tailnet ever came in through it)
-ADMIN_IPS=''; PANEL_ACCESS=''
+# An old tailnet SSH rule (in on tailscale0, from any) lets in whatever comes in on tailscale0: the tailnet's
+# devices, and also devices behind a Tailscale subnet router that keeps their own addresses (no SNAT), or a
+# site-to-site link. The cleanup counts it as the tailnet's range alone (ufw_want_src): a deny of another
+# network after it is no exception of its, so it never holds the cleanup back and fails every re-run, and
+# answers without the tailnet delete it. But from then on that deny refuses what comes in on tailscale0
+# from its network, which the answers let in with a rule after the deny: the run that deletes the tailnet
+# rule warns once, with a to-do whose insert keeps them in above the deny; the plan and the dry run name
+# it too (the dry run without a to-do: it deletes nothing). The next run says nothing.
+fake_v6 yes; FAKE_UP=1; DRY_RUN=0
+SSH_PORT=822; CURRENT_SSH_PORTS='822 '; ADMIN_IPS=''; PANEL_ACCESS=''; PANEL_IP=''; EXPOSE_WEB=no; EXTRA_PORTS=''; PENDING=0
+LOSS="refuses new SSH logins that come in on tailscale0 from 203.0.113.0/24 (IPv4), which the answers let in: deny from 203.0.113.0/24 comes next"
 FAKE4=("$TSR" 'deny from 203.0.113.0/24'); FAKE6=("$TSR"); fake_files
 out="$(ufw_plan_cleanup 2>&1)"
-[[ $out == *"allow in on tailscale0 to any port 822 proto tcp  # server-prep: ssh tailscale"* ]] ||
+[[ $out == *"allow in on tailscale0 to any port 822 proto tcp  # server-prep: ssh tailscale"* &&
+    $out == *"deleting allow in on tailscale0 to any port 822 proto tcp ${LOSS}"* ]] ||
     fail "ufw_plan_cleanup with an old tailnet rule before a deny of another network: the plan is:"$'\n'"$out"
+DRY_RUN=1
+fw 'dry run with an old tailnet rule before a deny of another network' 0
+grep -qF "the real run deletes the UFW rule server-prep added for earlier answers 'allow in on tailscale0 to any port 822 proto tcp': it lets in new SSH logins that come in on tailscale0 from any address, and then a UFW rule without the server-prep tag refuses those from 203.0.113.0/24 (IPv4) first: deny from 203.0.113.0/24." "$tmp/out" &&
+    [[ ${MANUAL_TODO[*]} != *'in on tailscale0 from 203.0.113.0/24'* ]] ||
+    fail "step_firewall: the dry run with an old tailnet rule before a deny of another network: todo '${MANUAL_TODO[*]}'"$'\n'"$(cat "$tmp/out")"
+DRY_RUN=0
 fw 'with an old tailnet rule before a deny of another network' 0
 [[ $(rules46) == $'4 deny from 203.0.113.0/24\n'"4 $LIMIT"$'\n'"6 $LIMIT" ]] ||
     fail "step_firewall with an old tailnet rule before a deny of another network: the rules are:"$'\n'"$(rules46)"$'\n'"notes: $STEP_NOTES"
+grep -qF "deleted the UFW rule server-prep added for earlier answers 'allow in on tailscale0 to any port 822 proto tcp': it let in new SSH logins that come in on tailscale0 from any address, and a UFW rule without the server-prep tag now refuses those from 203.0.113.0/24 (IPv4) first: deny from 203.0.113.0/24 (number 1 in sudo ufw status numbered)" "$tmp/out" &&
+    [[ ${MANUAL_TODO[*]} == *"keep them in with a rule of your own above it: sudo ufw insert 1 allow in on tailscale0 from 203.0.113.0/24 to any port 822 proto tcp"* ]] ||
+    fail "step_firewall with an old tailnet rule before a deny of another network: todo '${MANUAL_TODO[*]}'"$'\n'"$(cat "$tmp/out")"
+fake_cmd 'the to-do that keeps 203.0.113.0/24 in on tailscale0' 'sudo ufw insert 1 allow in on tailscale0 from 203.0.113.0/24 to any port 822 proto tcp'
+[[ $(rules46) == $'4 allow in on tailscale0 from 203.0.113.0/24 to any port 822 proto tcp\n4 deny from 203.0.113.0/24\n'"4 $LIMIT"$'\n'"6 $LIMIT" ]] ||
+    fail "the to-do that keeps 203.0.113.0/24 in on tailscale0: the rules are:"$'\n'"$(rules46)"
+fw 'once the tailnet rule is gone' 0
+! grep -qF 'from 203.0.113.0/24 (IPv4)' "$tmp/out" && [[ ${MANUAL_TODO[*]} != *'in on tailscale0 from'* ]] ||
+    fail "step_firewall once the tailnet rule is gone: warns again: todo '${MANUAL_TODO[*]}'"$'\n'"$(cat "$tmp/out")"
+# a part of the admin network: the same, the insert keeps that part in
 ADMIN_IPS=10.1.4.0/22
 LAN="allow from 10.1.4.0/22 to any port 822 proto tcp comment 'server-prep: ssh admin'"
 FAKE4=("$TSR" 'deny from 10.1.5.0/24 to any port 822'); FAKE6=("$TSR"); fake_files
 fw 'with an old tailnet rule before a deny of a part of the admin network' 0
-[[ $(rules46) == $'4 deny from 10.1.5.0/24 to any port 822\n'"4 $LAN" ]] ||
-    fail "step_firewall with an old tailnet rule before a deny of a part of the admin network: the rules are:"$'\n'"$(rules46)"$'\n'"notes: $STEP_NOTES"
-pass 'step_firewall: an old tailnet SSH rule is no exception of a deny of another network'
+[[ $(rules46) == $'4 deny from 10.1.5.0/24 to any port 822\n'"4 $LAN" &&
+    ${MANUAL_TODO[*]} == *'sudo ufw insert 1 allow in on tailscale0 from 10.1.5.0/24 to any port 822 proto tcp'* ]] ||
+    fail "step_firewall with an old tailnet rule before a deny of a part of the admin network: the rules are:"$'\n'"$(rules46)"$'\n'"todo: ${MANUAL_TODO[*]}"
+# IPv6: the insert's number counts the IPv4 rules first, as ufw does, after the deletes of both halves
+ADMIN_IPS=''
+FAKE4=("$TSR"); FAKE6=("$TSR" 'deny from 2001:db8::/32 to any port 822'); fake_files
+fw 'with an old tailnet rule before a deny of an IPv6 network' 0
+[[ ${MANUAL_TODO[*]} == *'sudo ufw insert 2 allow in on tailscale0 from 2001:db8::/32 to any port 822 proto tcp'* ]] ||
+    fail "step_firewall with an old tailnet rule before a deny of an IPv6 network: todo '${MANUAL_TODO[*]}'"$'\n'"$(cat "$tmp/out")"
+fake_cmd 'the to-do that keeps 2001:db8::/32 in on tailscale0' 'sudo ufw insert 2 allow in on tailscale0 from 2001:db8::/32 to any port 822 proto tcp'
+[[ $(rules46) == "4 $LIMIT"$'\n6 allow in on tailscale0 from 2001:db8::/32 to any port 822 proto tcp\n6 deny from 2001:db8::/32 to any port 822\n'"6 $LIMIT" ]] ||
+    fail "the to-do that keeps 2001:db8::/32 in on tailscale0: the rules are:"$'\n'"$(rules46)"
+# no warning: a deny on another interface (it never meets tailscale0), answers that do not let that network
+# in (the plan's "new SSH logins then come only from the sources answered above" says so), an allow of the
+# operator's that lets it in before the deny
+for c in "deny in on eth0 from 192.168.1.0/24 to any port 822|" "deny from 192.168.1.0/24 to any port 822|203.0.113.10" \
+    "allow from 192.168.1.0/24 to any port 822 proto tcp;deny from 192.168.1.0/24 to any port 822|"; do
+    IFS='|' read -r r ADMIN_IPS <<<"$c"
+    IFS=';' read -ra FAKE4 <<<"$r"; FAKE4=("$TSR" "${FAKE4[@]}"); FAKE6=("$TSR"); fake_files
+    fw "with an old tailnet rule before: $r (ADMIN_IPS '$ADMIN_IPS')" 0
+    ! grep -qF 'come in on tailscale0 from' "$tmp/out" && ! grep -qF ' in on tailscale0 to any port 822 proto tcp  # ' <<<"$(rules46)" &&
+        [[ ${MANUAL_TODO[*]} != *'in on tailscale0 from'* ]] ||
+        fail "step_firewall with an old tailnet rule before: $r: rules"$'\n'"$(rules46)"$'\n'"todo '${MANUAL_TODO[*]}'"$'\n'"$(cat "$tmp/out")"
+done
+# a deny of a part of the tailnet's own range after it is its exception, as before: the cleanup waits,
+# and no warning of this kind
+ADMIN_IPS=''
+FAKE4=("$TSR"); FAKE6=("$TSR" 'deny from fd7a:115c:a1e0:ab12::/64 to any port 822'); fake_files
+fw 'with an old tailnet rule before a deny of a part of the tailnet' 1
+rules46 | grep -qxF "6 $TSR" && ! grep -qF 'come in on tailscale0 from' "$tmp/out" ||
+    fail "step_firewall with an old tailnet rule before a deny of a part of the tailnet: rules"$'\n'"$(rules46)"$'\n'"$(cat "$tmp/out")"
+pass 'step_firewall: an old tailnet SSH rule is no exception of a deny of another network: the run that deletes it warns once that what comes in on tailscale0 from that network is refused, with the insert that keeps it in'
 
 # A deny on "tailscale+" refuses the tailnet rule as one on tailscale0 does: the old SSH rule stays
 ADMIN_IPS=''; PANEL_ACCESS=tailscale

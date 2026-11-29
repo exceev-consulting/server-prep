@@ -59,8 +59,13 @@ Highlights of each release. The full list of merged pull requests is in each
   new SSH login the answers let in. The run also keeps an old rule of server-prep's on the SSH port (an SSH rule, or an
   extra port or range that holds it) that comes before such a rule of yours and lets in an address the new answers let
   in. Example: `allow from 192.168.1.50` before your `deny from 192.168.1.0/24`, with new answers that open SSH to
-  everyone. Deleting the old rule would refuse that address, and the to-do says how to keep it in or refuse it.
-  server-prep never moves or changes your rules ([#247](https://github.com/exceev-consulting/server-prep/issues/247)).
+  everyone. Deleting the old rule would refuse that address, and the to-do says how to keep it in or refuse it. When the
+  run deletes an old tailnet SSH rule (`allow in on tailscale0 to any port 822`) while a `deny` or `reject` rule of
+  yours for another network comes after it, it warns once that new SSH logins that come in on tailscale0 from that
+  network (devices behind a subnet router that keeps their own addresses, or a site-to-site link) are refused from now
+  on, and the to-do gives the `sudo ufw insert` command that keeps them in. It does not keep the old rule for them: the
+  tailnet rule counts as the tailnet's own addresses, so such a deny never makes every re-run fail. server-prep never
+  moves or changes your rules ([#247](https://github.com/exceev-consulting/server-prep/issues/247)).
 - `--validate` refuses `0.0.0.0/0` and `::/0` in `ADMIN_IPS` and `PANEL_IP`: they are every address, so SSH would be
   open to everyone and fail2ban and CrowdSec would ban no one. To open SSH to everyone (rate-limited), leave
   `ADMIN_IPS` empty.

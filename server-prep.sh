@@ -2325,6 +2325,10 @@ ufw_plan_cleanup() {
     if [[ $ssh -eq 1 ]]; then
         warn "SSH rules among them: new SSH logins then come only from the sources answered above (sessions already open stay up)"
     fi
+    # an old tailnet rule whose delete lets a deny of another network refuse what comes in on tailscale0
+    # from it (ufw_exceptions STALE iface): the run warns once, at the delete
+    exc="$(ufw_exceptions "$stale" iface)"
+    [[ -z $exc ]] || warn "$(ufw_iface_loss_text "$exc") (devices behind a subnet router that keeps their own addresses, or a site-to-site link)"
     # a wanted limit rule the files show for IPv4 alone: ufw may skip it for IPv6 when the run adds it
     # (ufw_missing_rules), whether ufw skipped it before or the IPv4 rule is the operator's own
     ufw_missing_rules "$added" "$stale" 0
@@ -2425,7 +2429,7 @@ ufw_missing_rules() {
 # answers that is the exception of such a rule (ufw_exceptions: its delete would refuse SSH sources the
 # answers let in), or a wanted rule missing after the adds. Returns 1 too when a delete fails.
 ufw_prune_rules() {
-    local keep_temp=0 added stale spec c list="" n=0 failed="" blocked exc
+    local keep_temp=0 added stale spec c list="" n=0 failed="" blocked exc loss lost="" line
     local -a words=()
     local -A bad=()
     ssh_move_pending && keep_temp=1
@@ -2477,6 +2481,9 @@ ufw_prune_rules() {
         fi
         return 1
     fi
+    # What an old tailnet rule lets in from outside the tailnet's range, which a deny of the operator's
+    # refuses once it is gone (ufw_exceptions STALE iface): read before the deletes, said after them
+    loss="$(ufw_exceptions "$stale" iface)"
     while IFS=$'\t' read -r spec c; do
         read -ra words <<<"$spec"   # the plain words of the rule (ufw_fw_owned), as ufw show added writes them
         if [[ ${words[0]} == route ]]; then
@@ -2505,6 +2512,10 @@ ufw_prune_rules() {
     elif [[ $n -gt 0 ]]; then
         note "deleted ${n} UFW rule(s) of earlier answers: ${list}"
     fi
+    while IFS= read -r line; do
+        [[ -n $line && -z ${bad["${line%%$'\t'*}"]:-} ]] && lost+="${line}"$'\n'
+    done <<<"$loss"
+    [[ -z $lost ]] || ufw_warn_iface_losses "$lost"
     if [[ -n $failed ]]; then
         note "could not delete: ${failed} (see $LOG_FILE)"
         todo "Delete the UFW rule(s) server-prep could not: ${failed} (sudo ufw status numbered, then sudo ufw delete <number>, highest first)"
@@ -3002,7 +3013,10 @@ ufw_iface_meets() {
 # ufw_want_src SRC IFACE VERSION: the sources a wanted SSH rule lets in: SRC, its source as ufw writes it
 # (0.0.0.0/0 or ::/0 for any), but the tailnet's range for the tailnet rule (in on tailscale0, from any):
 # Tailscale gives each device an address in 100.64.0.0/10 (IPv4) and fd7a:115c:a1e0::/48 (IPv6). So a deny
-# of that range refuses every tailnet SSH login, and a deny of a part of it only narrows the rule.
+# of that range refuses every tailnet SSH login, and a deny of a part of it only narrows the rule. A device
+# behind a subnet router that keeps its own address (no SNAT) comes in on tailscale0 too: the cleanup does
+# not wait for it, but warns when the delete of an old tailnet rule leaves it to a deny of the operator's
+# (ufw_exceptions STALE iface).
 ufw_want_src() {
     if [[ $2 == tailscale0 && ($1 == 0.0.0.0/0 || $1 == ::/0) ]]; then
         if [[ $3 == 6 ]]; then echo fd7a:115c:a1e0::/48; else echo 100.64.0.0/10; fi
@@ -3302,11 +3316,20 @@ ufw_warn_shadowed() {
 # interface: ufw keeps the rule in its place and changes its comment), or else an insert at S's number (the
 # same comment on "allow 822/tcp" or "allow 800:900/tcp" would keep the whole port open). Reads UFW_TUPLES
 # (ufw_tuples_now): nothing when the files could not be read.
+# With "iface", the losses the cleanup does not wait for: above, the tailnet rule (in on tailscale0, from
+# any) as S lets in the tailnet's range alone (ufw_want_src), so a deny of another network after it never
+# holds the cleanup back, and never fails every re-run. Yet it lets in whatever comes in on tailscale0 from any
+# address: a device behind a Tailscale subnet router that keeps its own LAN address (no SNAT), or a
+# site-to-site link. So for such an S (one ufw_want_src narrows), the same search with all S lets in, and
+# a part outside the tailnet's range (a part inside it is the exception above) prints the same fields,
+# NUMBER the rule's number once the cleanup has deleted the rules of earlier answers, KEEP "insert NUMBER
+# allow in on IFACE from ADDRS to any port PORT proto PROTO" (it keeps them in above that rule). The run
+# that deletes S warns of them once (ufw_warn_iface_losses), and the plan names them.
 ufw_exceptions() {
-    local stale="$1" numbered w spec wc wport wproto win fsrc any tk wsrc xin xsrc a keep l covered seen
-    local snum sver sact sroute slog sproto sdport sdst ssport ssrc sdir sfin sfout sdapp ssapp sc scmd
+    local stale="$1" mode="${2:-}" numbered w spec wc wport wproto win fsrc any tk wsrc xin xsrc a keep l covered seen
+    local snum sver sact sroute slog sproto sdport sdst ssport ssrc sdir sfin sfout sdapp ssapp sc scmd tnet n2 g
     local num ver act route log proto dport dst sport src dir fin fout dapp sapp c cmd
-    local -a decided=()
+    local -a decided=() delnums=()
     local -A old=() said=()
     [[ $UFW_TUPLES_OK -eq 1 && -n $stale ]] || return 0
     while IFS=$'\t' read -r spec c; do
@@ -3314,6 +3337,13 @@ ufw_exceptions() {
     done <<<"$stale"
     ufw_read_own_addrs
     numbered="$(ufw_numbered)"
+    if [[ $mode == iface ]]; then   # the numbers of the rules the cleanup deletes
+        while IFS=$'\t' read -r num ver act route log proto dport dst sport src dir fin fout dapp sapp c; do
+            [[ -n $num ]] || continue
+            cmd="$(ufw_tuple_command "$act" "$route" "$log" "$proto" "$dport" "$dst" "$sport" "$src" "$dir" "$fin" "$fout" "$dapp" "$sapp")"
+            [[ -n ${old["${cmd}"$'\t'"${c}"]:-} && " ${delnums[*]} " != *" $num "* ]] && delnums+=("$num")
+        done <<<"$numbered"
+    fi
     while IFS=$'\t' read -r snum sver sact sroute slog sproto sdport sdst ssport ssrc sdir sfin sfout sdapp ssapp sc; do
         [[ -n $snum && $sdir == in && $sroute == - && $sfout == - && $sdapp == - && $ssapp == - ]] || continue
         [[ $sact == allow || $sact == limit ]] || continue
@@ -3331,7 +3361,15 @@ ufw_exceptions() {
             ufw_want_tkey "$sver"; tk="$UFW_WTK"
             wsrc="$any"; [[ $fsrc == - ]] || wsrc="$fsrc"
             wsrc="$(ufw_want_src "$wsrc" "$win" "$sver")"
-            ufw_net_meet "$(ufw_want_src "$ssrc" "$sfin" "$sver")" "$wsrc" || continue
+            tnet="$(ufw_want_src "$ssrc" "$sfin" "$sver")"
+            if [[ $mode == iface ]]; then
+                # an S that ufw_want_src narrows, with all it lets in; tnet: the part the exceptions cover
+                [[ $tnet != "$ssrc" ]] || continue
+                if ufw_net_meet "$tnet" "$wsrc"; then tnet="$UFW_MEET"; else tnet=""; fi
+                ufw_net_meet "$ssrc" "$wsrc" || continue
+            else
+                ufw_net_meet "$tnet" "$wsrc" || continue
+            fi
             xsrc="$UFW_MEET"
             seen=0; decided=()
             while IFS=$'\t' read -r num ver act route log proto dport dst sport src dir fin fout dapp sapp c; do
@@ -3366,8 +3404,18 @@ ufw_exceptions() {
                     ufw_net_holds "$l" "$a" && { covered=1; break; }
                 done
                 [[ $covered -eq 0 ]] || continue
+                # iface: a part inside the tailnet's range is an exception, which holds the cleanup back
+                [[ $mode == iface && -n $tnet ]] && ufw_net_holds "$tnet" "$a" && break
                 [[ -z ${said["$sver $num $a"]:-} ]] || break
                 said["$sver $num $a"]=1
+                if [[ $mode == iface ]]; then
+                    n2="$num"
+                    for g in "${delnums[@]}"; do (( g < num )) && n2=$((n2 - 1)); done
+                    keep="insert ${n2} allow in on ${xin} from ${a} to any port ${wport} proto ${wproto}"
+                    printf '%s\t' "$scmd" "$sc" "$spec" "$sver" "$n2" "$a" "$wport" "$keep" "$cmd"
+                    printf '%s\n' "$c"
+                    break
+                fi
                 if [[ $xin == - && $scmd == "allow from ${a} to any port ${wport} proto ${wproto}" ]]; then
                     keep="allow from ${a} to any port ${wport} proto ${wproto} comment 'kept: ${sc#"$UFW_TAG"}'"
                 else
@@ -3432,6 +3480,44 @@ ufw_warn_exceptions() {
         [[ ${keeps[$g]} != *'sudo ufw insert '* ]] ||
             ins=". Each sudo ufw insert moves the rules from its number on down by one: the to-dos give them from the highest number down, so run them in that order"
         todo "UFW: rules server-prep added for earlier answers let ${addrs[$g]} in on port ${p} before ${whose}, which refuses them for IPv${v}: ${rule}. The answers let them in too, but with a rule that comes after it, so server-prep keeps the rules of earlier answers rather than refuse their new SSH logins. Re-run the firewall step after one of: keep them in with a rule of your own above it: ${keeps[$g]}; refuse them: ${dels[$g]}; or delete or change that rule ($(ufw_number_where "$n" todo))${ins}"
+    done
+}
+
+# ufw_iface_loss_text LINES: the lines of "ufw_exceptions STALE iface" in a few words each, "; " between
+# them, for the plan
+ufw_iface_loss_text() {
+    local s sc w v n a p keep rule c out=""
+    while IFS=$'\t' read -r s sc w v n a p keep rule c; do
+        [[ -n $s ]] || continue
+        ufw_spec_fields "$s"
+        out+="${out:+; }deleting ${s} refuses new SSH logins that come in on ${UFW_F_IN} from ${a} (IPv${v}), which the answers let in: ${rule}${c:+ # $c} comes next"
+    done <<<"$1"
+    printf '%s\n' "$out"
+}
+
+# ufw_warn_iface_losses LINES: the lines of "ufw_exceptions STALE iface" whose rule of earlier answers the
+# run deletes (a dry run: would delete), for the operator, once: the next run no longer has that rule. A
+# warning for each. In a real run, a to-do for each too, with the insert that keeps those sources in above
+# the rule that now refuses them, from the highest number down (an insert moves the rules from its number
+# on down by one, see ufw_warn_exceptions). Nothing fails: the operator may refuse them on purpose, and
+# most tailnets send no such address.
+ufw_warn_iface_losses() {
+    local line s sc w v n a p keep rule c whose i
+    local -a lines=()
+    mapfile -t lines < <(sort -t $'\t' -k5,5nr <<<"$1")
+    for line in "${lines[@]}"; do
+        [[ -n $line ]] || continue
+        IFS=$'\t' read -r s sc w v n a p keep rule c <<<"$line"
+        ufw_spec_fields "$s"; whose="$(ufw_whose "$c")"
+        if [[ $DRY_RUN -eq 1 ]]; then
+            warn "the real run deletes the UFW rule server-prep added for earlier answers '${s}': it lets in new SSH logins that come in on ${UFW_F_IN} from any address, and then ${whose} refuses those from ${a} (IPv${v}) first: ${rule}${c:+ # $c}. The answers let them in too ('${w}'), but after that rule. Such addresses come in on ${UFW_F_IN} from devices behind a subnet router that keeps their own addresses (Tailscale without SNAT) or over a site-to-site link"
+            continue
+        fi
+        warn "deleted the UFW rule server-prep added for earlier answers '${s}': it let in new SSH logins that come in on ${UFW_F_IN} from any address, and ${whose} now refuses those from ${a} (IPv${v}) first: ${rule}${c:+ # $c} ($(ufw_number_where "$n")). The answers let them in too ('${w}'), but after that rule. Such addresses come in on ${UFW_F_IN} from devices behind a subnet router that keeps their own addresses (Tailscale without SNAT) or over a site-to-site link"
+        note "new SSH logins that come in on ${UFW_F_IN} from ${a} (IPv${v}) are refused from now on: ${rule}${c:+ # $c} comes before the rule the answers ask for"
+        i=""
+        [[ ${#lines[@]} -gt 1 ]] && i=". Each sudo ufw insert moves the rules from its number on down by one: the to-dos give them from the highest number down, so run them in that order"
+        todo "UFW: the firewall step deleted the UFW rule server-prep added for earlier answers '${s}', which let in SSH logins that come in on ${UFW_F_IN} from any address. Those from ${a} (IPv${v}), which the answers let in too, now meet ${whose} first, which refuses them: ${rule} ($(ufw_number_where "$n" todo)). If devices reach the server on ${UFW_F_IN} with such addresses (a subnet router that keeps their own addresses, a site-to-site link), keep them in with a rule of your own above it: sudo ufw ${keep}${i}"
     done
 }
 
