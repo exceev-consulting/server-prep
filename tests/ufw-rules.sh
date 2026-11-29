@@ -8,9 +8,13 @@
 # operator in the place of a wanted one, and the state a failed automatic login check of --yes leaves
 # (issue #65). Then the rule files, user.rules and user6.rules, on samples: how ufw_tuples reads them, a
 # rule of the operator for one IP version or both (or that the files do not show), and step_firewall with
-# a fake ufw that keeps its rules per IP version (issue #248). Last, the order of the rules: a deny or
-# reject rule of the operator that comes before a wanted SSH rule and refuses it, and the to-do whose
-# commands put the SSH rule above it (issue #247). No root needed, nothing on the host is touched.
+# a fake ufw that keeps its rules per IP version (issue #248). Last, the order of the rules (issue #247): a
+# deny or reject rule of the operator that comes before a wanted SSH rule and refuses it (or several that
+# do together), and the to-do whose commands put the SSH rule above it; an old rule of server-prep's that
+# is the exception of such a rule (kept, with the to-do that keeps its sources in or refuses them); the
+# warning once the delete of an old tailnet rule leaves what came in with it to such a rule; and UFW left
+# off while such a rule, or one in the place of a wanted SSH rule, would refuse SSH. No root needed,
+# nothing on the host is touched.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -1797,6 +1801,25 @@ shadow_is '' 'with an admin network and a deny of a part of it'
 write_rules "$UFW_DIR/user.rules" "$SP4" 'deny tcp 822 0.0.0.0/0 any 192.168.0.0/16 in'
 shadow_is 'allow from 192.168.1.0/24 to any port 822 proto tcp|server-prep: ssh admin|4|2|deny from 192.168.0.0/16 to any port 822 proto tcp|' \
     'with an admin network and a deny of a wider one'
+# denies of parts that together hold the admin network refuse it too: the first of them counts. Not when
+# they leave a part out, or an allow lets a part in before them; an allow after the deny of its part
+# changes nothing. Their ports, protocols and actions may differ.
+WNET24='allow from 192.168.1.0/24 to any port 822 proto tcp|server-prep: ssh admin'
+write_rules "$UFW_DIR/user.rules" "$SP4" 'deny tcp 822 0.0.0.0/0 any 192.168.1.0/25 in' 'deny any 800:900 0.0.0.0/0 any 192.168.1.128/26 in' \
+    'reject tcp 822 0.0.0.0/0 any 192.168.1.192/26 in'
+shadow_is "$WNET24|4|2|deny from 192.168.1.0/25 to any port 822 proto tcp|" 'with denies of three parts of the admin network that hold all of it'
+write_rules "$UFW_DIR/user.rules" "$SP4" 'deny tcp 822 0.0.0.0/0 any 192.168.1.0/25 in' 'deny tcp 822 0.0.0.0/0 any 192.168.1.128/26 in'
+shadow_is '' 'with denies of two parts of the admin network that leave a part out'
+write_rules "$UFW_DIR/user.rules" 'allow tcp 822 0.0.0.0/0 any 192.168.1.200 in' 'deny tcp 822 0.0.0.0/0 any 192.168.1.0/25 in' \
+    'deny tcp 822 0.0.0.0/0 any 192.168.1.128/25 in'
+shadow_is '' 'with an allow of an admin address before denies of the two halves of the admin network'
+write_rules "$UFW_DIR/user.rules" 'deny tcp 822 0.0.0.0/0 any 192.168.1.0/25 in' 'allow tcp 822 0.0.0.0/0 any 192.168.1.10 in' \
+    'deny tcp 822 0.0.0.0/0 any 192.168.1.128/25 in'
+shadow_is "$WNET24|4|1|deny from 192.168.1.0/25 to any port 822 proto tcp|" 'with an allow of an admin address after the deny of its half'
+# a deny of a part on another port, or of a part of another network, is no part of it
+write_rules "$UFW_DIR/user.rules" 'deny tcp 822 0.0.0.0/0 any 192.168.1.0/25 in' 'deny tcp 9100 0.0.0.0/0 any 192.168.1.128/25 in' \
+    'deny tcp 822 0.0.0.0/0 any 192.168.2.0/25 in'
+shadow_is '' 'with a deny of the other half on another port and of a part of another network'
 # an IPv6 admin: the IPv6 rules, numbered after the IPv4 ones; to the server's IPv6 address too; nothing
 # with IPV6=no (no IPv6 rule applies)
 ADMIN_IPS=2001:db8::50; ufw_wanted_rules
@@ -1842,9 +1865,14 @@ shadow_is '' 'with the tailnet rule and an allow in on tailscale0 (tailscale+ fo
 write_rules "$UFW_DIR/user.rules" "$SP4" 'deny_log any 822 0.0.0.0/0 any 0.0.0.0/0 in_tailscale0'; write_rules "$UFW_DIR/user6.rules" "$SP6"
 shadow_is 'allow in on tailscale0 to any port 822 proto tcp|server-prep: ssh tailscale|4|2|deny in on tailscale0 log to any port 822|' \
     'with the tailnet rule and a deny on tailscale0, every protocol'
-# the operator's rule with the wanted key and another action: ufw_keep_held reports it, not this
+# the operator's deny or reject rule with the wanted key: ufw_keep_held reports it, not this
 write_rules "$UFW_DIR/user.rules" "$SP4" 'deny tcp 822 0.0.0.0/0 any 0.0.0.0/0 in' 'deny tcp 822 0.0.0.0/0 any 0.0.0.0/0 in_tailscale0'
 shadow_is '' 'with the tailnet rule held by a deny of the operator after a deny 822/tcp'
+# but one with another action that lets SSH in (limit where the answers ask for allow) still comes after
+# the deny, which refuses those logins first
+write_rules "$UFW_DIR/user.rules" "$SP4" 'deny tcp 822 0.0.0.0/0 any 0.0.0.0/0 in' 'limit tcp 822 0.0.0.0/0 any 0.0.0.0/0 in_tailscale0'
+shadow_is 'allow in on tailscale0 to any port 822 proto tcp|server-prep: ssh tailscale|4|2|deny 822/tcp|' \
+    'with the tailnet rule held by a limit of the operator after a deny 822/tcp'
 # SSH rules only: a deny before an extra port is not the firewall step's business here (the add of 8080/tcp
 # is checked like any other rule)
 PANEL_ACCESS=''; ADMIN_IPS=192.168.1.50; EXTRA_PORTS=8080; ufw_wanted_rules
@@ -1868,7 +1896,7 @@ shadow_is '' 'once the move from 22 is done'
 mv "$UFW_DIR/user.rules" "$UFW_DIR/user.keep"
 shadow_is '' 'when user.rules cannot be read'
 mv "$UFW_DIR/user.keep" "$UFW_DIR/user.rules"
-pass 'ufw_shadowed: the first deny or reject rule that comes before a wanted SSH rule and holds its source and port, per IP version, unless an allow lets the source in first; never another port or network, another destination than the server'"'"'s, loopback or a Docker bridge, a later rule or one of server-prep'"'"'s'
+pass 'ufw_shadowed: the first deny or reject rule that comes before a wanted SSH rule and holds its source and port (or the first of several that together hold it), per IP version, unless an allow lets the source in first; never another port or network, another destination than the server'"'"'s, loopback or a Docker bridge, a later rule or one of server-prep'"'"'s'
 
 # --- ufw_exceptions: a rule of earlier answers whose delete would refuse sources the answers let in
 exc_is() {   # exc_is WANT LABEL STALE...: ufw_exceptions on the rule files as they are now, "|" between the fields
@@ -2037,7 +2065,7 @@ apply_todo() {   # apply_todo LABEL: runs, on the fake ufw, the commands of the 
     [[ $n -gt 0 ]] || fail "$1: no to-do puts the SSH rule above the deny: $(printf '%s | ' "${MANUAL_TODO[@]}")"
 }
 apply_keep() {   # apply_keep LABEL: runs the commands of the to-dos that keep in the sources a rule of earlier answers lets in before a deny
-    local t one n=0 re="keep them in with a rule of your own above it: (.+); refuse them: "
+    local t one n=0 re="keep them in with [^:]*: (.+); refuse them: "
     local -a list=()
     for t in "${MANUAL_TODO[@]}"; do
         [[ $t =~ $re ]] || continue
@@ -2311,7 +2339,8 @@ fw 'with an old limit rule before a deny of a part of the admin network' 1
 grep -qF "lets 192.168.1.0/25 in on port 822 before a UFW rule without the server-prep tag, which refuses them for IPv4: deny from 192.168.1.0/25 to any port 822 (number 2 in sudo ufw status numbered)" "$tmp/out" &&
     rules46 | grep -qxF "4 $LIMIT" ||
     fail "step_firewall with an old limit rule before a deny of a part of the admin network:"$'\n'"$(rules46)"$'\n'"$(cat "$tmp/out")"
-[[ ${MANUAL_TODO[*]} == *'keep them in with a rule of your own above it: sudo ufw insert 1 allow from 192.168.1.0/25 to any port 822 proto tcp; refuse them: sudo ufw delete limit 822/tcp comment '"'server-prep: ssh'"* ]] ||
+[[ ${MANUAL_TODO[*]} == *'keep them in with a rule of your own above it: sudo ufw insert 1 allow from 192.168.1.0/25 to any port 822 proto tcp; refuse them: sudo ufw delete limit 822/tcp comment '"'server-prep: ssh'"* &&
+    ${MANUAL_TODO[*]} != *'Each sudo ufw insert'* ]] ||
     fail "step_firewall with an old limit rule before a deny of a part of the admin network: todo '${MANUAL_TODO[*]}'"
 apply_keep 'the to-do of an old limit rule before a deny of a part of the admin network'
 fw 'once the operator lets that part in above the old limit rule' 0
@@ -2406,7 +2435,8 @@ fw 'with an old tailnet rule before a deny of another network' 0
 [[ $(rules46) == $'4 deny from 203.0.113.0/24\n'"4 $LIMIT"$'\n'"6 $LIMIT" ]] ||
     fail "step_firewall with an old tailnet rule before a deny of another network: the rules are:"$'\n'"$(rules46)"$'\n'"notes: $STEP_NOTES"
 grep -qF "deleted the UFW rule server-prep added for earlier answers 'allow in on tailscale0 to any port 822 proto tcp': it let in new SSH logins that come in on tailscale0 from any address, and a UFW rule without the server-prep tag now refuses those from 203.0.113.0/24 (IPv4) first: deny from 203.0.113.0/24 (number 1 in sudo ufw status numbered)" "$tmp/out" &&
-    [[ ${MANUAL_TODO[*]} == *"keep them in with a rule of your own above it: sudo ufw insert 1 allow in on tailscale0 from 203.0.113.0/24 to any port 822 proto tcp"* ]] ||
+    [[ ${MANUAL_TODO[*]} == *"keep them in with a rule of your own above it: sudo ufw insert 1 allow in on tailscale0 from 203.0.113.0/24 to any port 822 proto tcp"* &&
+    ${MANUAL_TODO[*]} != *'Each sudo ufw insert'* ]] ||
     fail "step_firewall with an old tailnet rule before a deny of another network: todo '${MANUAL_TODO[*]}'"$'\n'"$(cat "$tmp/out")"
 fake_cmd 'the to-do that keeps 203.0.113.0/24 in on tailscale0' 'sudo ufw insert 1 allow in on tailscale0 from 203.0.113.0/24 to any port 822 proto tcp'
 [[ $(rules46) == $'4 allow in on tailscale0 from 203.0.113.0/24 to any port 822 proto tcp\n4 deny from 203.0.113.0/24\n'"4 $LIMIT"$'\n'"6 $LIMIT" ]] ||
@@ -2522,7 +2552,8 @@ if [[ $have_py -eq 1 ]]; then
     FAKE4=("$LIMIT" 'deny from 192.168.1.0/25 to any port 822'); FAKE6=("$LIMIT" 'deny from 2001:db8::/56 to any port 822'); fake_files
     fw 'with an old limit rule before a deny of a part of the admin network, IPv4 and IPv6' 1
     rules46 | grep -qxF "4 $LIMIT" && rules46 | grep -qxF "6 $LIMIT" &&
-        [[ ${MANUAL_TODO[*]} == *'sudo ufw insert 4 allow from 2001:db8::/56 to any port 822 proto tcp'*'sudo ufw insert 1 allow from 192.168.1.0/25 to any port 822 proto tcp'* ]] ||
+        [[ ${MANUAL_TODO[*]} == *'sudo ufw insert 4 allow from 2001:db8::/56 to any port 822 proto tcp'*'sudo ufw insert 1 allow from 192.168.1.0/25 to any port 822 proto tcp'* &&
+            ${MANUAL_TODO[*]} == *'Each sudo ufw insert moves the rules from its number on down by one'* ]] ||
         fail "step_firewall with an old limit rule before a deny in each IP version: rules"$'\n'"$(rules46)"$'\n'"todo '${MANUAL_TODO[*]}'"
     apply_keep 'the to-dos of an old limit rule before a deny in each IP version'
     fw 'once the operator lets both parts in above the old limit rule' 0
@@ -2557,9 +2588,9 @@ pass 'step_firewall: a block list of the operator before the SSH rules starts no
 # replaced the deny, a run turns UFW on.
 stays_off() {   # stays_off LABEL: step_firewall left UFW off, with the warning, note and to-do of a rule that would refuse SSH
     [[ $FAKE_UP -eq 0 && " ${CALLS[*]} " != *' enable '* ]] || fail "step_firewall $1: turned UFW on: $(printf '%s; ' "${CALLS[@]}")"
-    grep -qF 'UFW stays off: turning it on now would refuse the new SSH logins named above, which UFW does not filter yet' "$tmp/out" &&
+    grep -qF 'UFW stays off: turning it on now would refuse the new SSH logins named above, which UFW does not filter yet. Do not run sudo ufw enable before the commands of the to-do' "$tmp/out" &&
         [[ $STEP_NOTES == *'UFW not enabled: a UFW rule the firewall step does not manage would refuse SSH rules the answers ask for'* &&
-        $STEP_NOTES != *'UFW enabled'* && ${MANUAL_TODO[*]} == *'UFW: the firewall step left UFW off'* ]] ||
+        $STEP_NOTES != *'UFW enabled'* && ${MANUAL_TODO[*]} == *'UFW: the firewall step left UFW off'*'Do not run sudo ufw enable before: run the commands of that to-do first'* ]] ||
         fail "step_firewall $1: notes '$STEP_NOTES', todo '${MANUAL_TODO[*]}'"$'\n'"$(cat "$tmp/out")"
 }
 SSH_PORT=822; CURRENT_SSH_PORTS='822 '; ADMIN_IPS=''; PANEL_ACCESS=''; PANEL_IP=''; EXPOSE_WEB=no; EXTRA_PORTS=''; PENDING=0
@@ -2624,3 +2655,137 @@ fw 'once the move from 22 is done, with UFW off and the operator deny 22/tcp' 0
 [[ $FAKE_UP -eq 1 && $STEP_NOTES == *'UFW enabled'* ]] ||
     fail "step_firewall once the move from 22 is done: UFW up $FAKE_UP, notes '$STEP_NOTES'"
 pass 'step_firewall: with UFW off, a deny or reject rule with the key of a wanted SSH rule keeps UFW off (each IP version, during a move too), as a deny that comes first does'
+
+# With UFW off, the operator's rule with the key of a wanted SSH rule and another action that lets SSH in (a
+# limit where the answers ask for allow, an allow where they ask for limit) after a deny of theirs that
+# refuses those logins first: UFW stays off too, and the to-do moves their rule above the deny as it is.
+# Then a run turns UFW on: with ufw_keep_held's command run too (the answer applied), or without it.
+SSH_PORT=822; CURRENT_SSH_PORTS='822 '; PANEL_ACCESS=''; PANEL_IP=''; EXPOSE_WEB=no; EXTRA_PORTS=''; PENDING=0; DRY_RUN=0
+fake_v6 yes
+ADMIN_IPS=192.168.1.50
+FAKE4=('deny from 192.168.1.0/24 to any port 822' 'limit from 192.168.1.50 to any port 822 proto tcp'); FAKE6=(); fake_files; FAKE_UP=0
+fw "with UFW off, the operator's limit for the admin after their deny of its network" 1
+stays_off "with UFW off, the operator's limit for the admin after their deny of its network"
+grep -qF 'comes first for IPv4 and refuses it: deny from 192.168.1.0/24 to any port 822' "$tmp/out" &&
+    [[ ${MANUAL_TODO[*]} == *'or put the SSH rule above it: sudo ufw delete limit from 192.168.1.50 to any port 822 proto tcp, then sudo ufw insert 1 limit from 192.168.1.50 to any port 822 proto tcp'* ]] ||
+    fail "step_firewall with UFW off and the operator's limit after their deny: todo '${MANUAL_TODO[*]}'"$'\n'"$(cat "$tmp/out")"
+apply_todo "the to-do that moves the operator's limit above their deny"
+fake_cmd "ufw_keep_held's command" "sudo ufw allow from 192.168.1.50 to any port 822 proto tcp comment 'server-prep: ssh admin'"
+fw "with UFW off, once the admin rule is above the deny of its network" 0
+[[ $FAKE_UP -eq 1 && $STEP_NOTES == *'UFW enabled'* && $(rules46) == "4 $ADMIN_RULE"$'\n4 deny from 192.168.1.0/24 to any port 822' ]] ||
+    fail "step_firewall with UFW off, once the admin rule is above the deny: UFW up $FAKE_UP, notes '$STEP_NOTES', rules:"$'\n'"$(rules46)"
+ADMIN_IPS=''
+FAKE4=('deny 800:900/tcp' 'allow 822/tcp'); FAKE6=('deny 800:900/tcp' 'allow 822/tcp'); fake_files; FAKE_UP=0
+fw "with UFW off, the operator's allow 822/tcp after their deny 800:900/tcp" 1
+stays_off "with UFW off, the operator's allow 822/tcp after their deny 800:900/tcp"
+grep -qF 'comes first for IPv4 and refuses it: deny 800:900/tcp' "$tmp/out" && grep -qF 'comes first for IPv6 and refuses it: deny 800:900/tcp' "$tmp/out" ||
+    fail "step_firewall with UFW off and the operator's allow 822/tcp after their deny 800:900/tcp: no warning:"$'\n'"$(cat "$tmp/out")"
+apply_todo "the to-dos that move the operator's allow 822/tcp above their deny 800:900/tcp"
+fw "with UFW off, once the operator's allow 822/tcp is above their deny 800:900/tcp" 0
+[[ $FAKE_UP -eq 1 && $STEP_NOTES == *'UFW enabled'* && $STEP_NOTES == *'not applied: limit 822/tcp'* &&
+    $(rules46) == $'4 allow 822/tcp\n4 deny 800:900/tcp\n6 allow 822/tcp\n6 deny 800:900/tcp' ]] ||
+    fail "step_firewall with UFW off, once the operator's allow 822/tcp is above their deny: UFW up $FAKE_UP, notes '$STEP_NOTES', rules:"$'\n'"$(rules46)"
+pass "step_firewall: with UFW off, the operator's rule in the place of a wanted SSH rule that lets SSH in, after a deny that refuses it first, keeps UFW off"
+
+# With UFW off, denies of parts that together hold the admin network keep UFW off as one deny of all of it
+# does; the to-do puts the SSH rule above the first of them
+ADMIN_IPS=192.168.1.0/24
+FAKE4=('deny from 192.168.1.0/25 to any port 822' 'deny from 192.168.1.128/25 to any port 822'); FAKE6=(); fake_files; FAKE_UP=0
+fw 'with UFW off and denies of the two halves of the admin network' 1
+stays_off 'with UFW off and denies of the two halves of the admin network'
+grep -qF 'comes first for IPv4 and refuses it: deny from 192.168.1.0/25 to any port 822' "$tmp/out" ||
+    fail "step_firewall with UFW off and denies of the two halves of the admin network: no warning:"$'\n'"$(cat "$tmp/out")"
+apply_todo 'the to-do of denies of the two halves of the admin network'
+fw 'with UFW off, once the admin rule is above both halves' 0
+[[ $FAKE_UP -eq 1 && $(rules46) == "4 $NET24"$'\n4 deny from 192.168.1.0/25 to any port 822\n4 deny from 192.168.1.128/25 to any port 822' ]] ||
+    fail "step_firewall with UFW off, once the admin rule is above both halves: UFW up $FAKE_UP, rules:"$'\n'"$(rules46)"
+pass 'step_firewall: with UFW off, denies of parts that together hold an SSH source keep UFW off'
+
+# UFW off is for SSH alone: the operator's deny 8080/tcp where the answers open 8080/tcp refuses no SSH
+# login, so the run turns UFW on (the answer is not applied: a warning and a to-do)
+ADMIN_IPS=''; EXTRA_PORTS=8080/tcp
+FAKE4=('deny 8080/tcp'); FAKE6=('deny 8080/tcp'); fake_files; FAKE_UP=0
+fw "with UFW off and the operator's deny 8080/tcp where the answers open 8080/tcp" 0
+[[ $FAKE_UP -eq 1 && $STEP_NOTES == *'UFW enabled'* && $STEP_NOTES == *'not applied: allow 8080/tcp'* &&
+    $STEP_NOTES != *'UFW not enabled'* ]] ||
+    fail "step_firewall with UFW off and the operator's deny 8080/tcp: UFW up $FAKE_UP, notes '$STEP_NOTES'"
+EXTRA_PORTS=''; FAKE_UP=1
+pass "step_firewall: with UFW off, a deny of the operator's in the place of a wanted rule that is not SSH's lets the run turn UFW on"
+
+# A deny with "proto tcp" has the key of the rule that keeps its sources in: ufw would skip an insert of
+# that rule ("Skipping inserting existing rule"), so the to-do gives that rule alone, which ufw puts in the
+# deny's place. For an old limit rule before such a deny of a part of the admin network, and for an old
+# tailnet rule before such a deny on tailscale0 of another network.
+ADMIN_IPS=192.168.1.0/24
+FAKE4=("$LIMIT" 'deny from 192.168.1.128/25 to any port 822 proto tcp'); FAKE6=("$LIMIT"); fake_files
+fw 'with an old limit rule before a deny with proto tcp of a part of the admin network' 1
+[[ ${MANUAL_TODO[*]} == *'keep them in with a rule of your own in its place (it refuses only them, and ufw replaces it with a rule of the same addresses, port and protocol): sudo ufw allow from 192.168.1.128/25 to any port 822 proto tcp; refuse them: '* &&
+    ${MANUAL_TODO[*]} != *'sudo ufw insert'* ]] ||
+    fail "step_firewall with an old limit rule before a deny with proto tcp: todo '${MANUAL_TODO[*]}'"
+apply_keep 'the to-do of an old limit rule before a deny with proto tcp'
+fw 'once the operator lets that part in, in the place of their deny with proto tcp' 0
+[[ $(rules46) == $'4 allow from 192.168.1.128/25 to any port 822 proto tcp\n'"4 $NET24" ]] ||
+    fail "step_firewall once the operator lets that part in, in the place of their deny: the rules are:"$'\n'"$(rules46)"
+ADMIN_IPS=''
+FAKE4=("$TSR" 'deny in on tailscale0 from 192.168.1.0/24 to any port 822 proto tcp'); FAKE6=("$TSR"); fake_files
+fw 'with an old tailnet rule before a deny with proto tcp on tailscale0 of another network' 0
+[[ ${MANUAL_TODO[*]} == *'keep them in with a rule of your own in its place (it refuses only them, and ufw replaces it with a rule of the same addresses, port and protocol): sudo ufw allow in on tailscale0 from 192.168.1.0/24 to any port 822 proto tcp'* &&
+    ${MANUAL_TODO[*]} != *'sudo ufw insert'* ]] ||
+    fail "step_firewall with an old tailnet rule before a deny with proto tcp on tailscale0: todo '${MANUAL_TODO[*]}'"
+fake_cmd 'the to-do that keeps 192.168.1.0/24 in on tailscale0' 'sudo ufw allow in on tailscale0 from 192.168.1.0/24 to any port 822 proto tcp'
+[[ $(rules46) == $'4 allow in on tailscale0 from 192.168.1.0/24 to any port 822 proto tcp\n'"4 $LIMIT"$'\n'"6 $LIMIT" ]] ||
+    fail "the to-do that keeps 192.168.1.0/24 in on tailscale0: the rules are:"$'\n'"$(rules46)"
+pass 'step_firewall: for a deny with the key of the rule that keeps its sources in, the to-do gives that rule, which takes its place'
+
+# The old tailnet rule before a deny of another network in each IP version: one to-do each, the IPv6 one
+# (the higher number) first. Run in that order, each insert lands above its deny; the IPv4 one first would
+# put the IPv6 number out of IPv6's range ("Invalid position").
+FAKE4=("$TSR" 'deny from 203.0.113.0/24 to any port 822'); FAKE6=("$TSR" 'deny from 2001:db8::/32 to any port 822'); fake_files
+fw 'with an old tailnet rule before a deny of another network, IPv4 and IPv6' 0
+n=0; re='keep them in with a rule of your own above it: sudo ufw (insert [0-9]+ allow in on tailscale0 from [^ ]+ to any port 822 proto tcp)'
+for t in "${MANUAL_TODO[@]}"; do
+    [[ $t =~ $re ]] || continue
+    fake_cmd 'the to-dos of an old tailnet rule, IPv4 and IPv6' "sudo ufw ${BASH_REMATCH[1]}"
+    n=$((n + 1))
+done
+[[ $n -eq 2 && ${MANUAL_TODO[*]} == *'Each sudo ufw insert moves the rules from its number on down by one'* &&
+    $(rules46) == $'4 allow in on tailscale0 from 203.0.113.0/24 to any port 822 proto tcp\n4 deny from 203.0.113.0/24 to any port 822\n'"4 $LIMIT"$'\n6 allow in on tailscale0 from 2001:db8::/32 to any port 822 proto tcp\n6 deny from 2001:db8::/32 to any port 822\n'"6 $LIMIT" ]] ||
+    fail "the to-dos of an old tailnet rule, IPv4 and IPv6 ($n run): todo '${MANUAL_TODO[*]}', rules:"$'\n'"$(rules46)"
+pass 'step_firewall: the to-dos of an old tailnet rule, IPv4 and IPv6, run in the order given, put each insert above its deny'
+
+# A delete of the old tailnet rule that fails: no warning that a deny now refuses what came in with it
+real_run="$(declare -f run)"
+run() { [[ $* == *' delete '* ]] && return 1; "$@" >> "$LOG_FILE" 2>&1; }
+FAKE4=("$TSR" 'deny from 203.0.113.0/24 to any port 822'); FAKE6=("$TSR"); fake_files
+fw 'with an old tailnet rule before a deny of another network, and a delete that fails' 1
+eval "$real_run"
+! grep -qF 'deleted the UFW rule server-prep added for earlier answers' "$tmp/out" &&
+    [[ ${MANUAL_TODO[*]} != *'keep them in with'* && $STEP_NOTES != *'refused from now on'* && $STEP_NOTES == *'could not delete: allow in on tailscale0'* ]] ||
+    fail "step_firewall with a delete of the old tailnet rule that fails: notes '$STEP_NOTES', todo '${MANUAL_TODO[*]}'"$'\n'"$(cat "$tmp/out")"
+pass 'step_firewall: when the delete of an old tailnet rule fails, it says nothing of what that rule let in'
+
+# A rule of the operator's that holds a wanted SSH rule back on purpose (no SSH over IPv6), and answers that
+# leave the rules of earlier answers: no answer says "IPv4 only", so the to-do also gives the deletes of the
+# rules of earlier answers (route rules with ufw route delete). Once the operator runs them, the run is OK,
+# and still warns of the deny.
+apply_dels() {   # apply_dels LABEL: runs the deletes the to-do of kept rules of earlier answers gives
+    local t one n=0 re='delete them yourself once you know the SSH rules that stay let you in \(sessions already open stay up\): (.+)$'
+    local -a list=()
+    for t in "${MANUAL_TODO[@]}"; do
+        [[ $t =~ $re ]] || continue
+        mapfile -t list <<<"${BASH_REMATCH[1]//; sudo ufw /$'\n'sudo ufw }"
+        for one in "${list[@]}"; do fake_cmd "$1" "$one"; n=$((n + 1)); done
+    done
+    [[ $n -gt 0 ]] || fail "$1: no to-do gives the deletes: $(printf '%s | ' "${MANUAL_TODO[@]}")"
+}
+ADMIN_IPS=''
+EX9000="allow 9000/tcp comment 'server-prep: extra'"; RX9000="route allow 9000/tcp comment 'server-prep: docker extra'"
+FAKE4=("$OLD" "$EX9000" "$RX9000"); FAKE6=('deny from ::/0 to any port 822' "$EX9000" "$RX9000"); fake_files
+fw 'with no SSH over IPv6 on purpose and rules of earlier answers' 1
+[[ ${MANUAL_TODO[*]} == *"Or, when the rule that blocks it is there on purpose, delete them yourself once you know the SSH rules that stay let you in (sessions already open stay up): sudo ufw delete allow from 203.0.113.4 to any port 822 proto tcp comment 'server-prep: ssh admin'; sudo ufw delete allow 9000/tcp comment 'server-prep: extra'; sudo ufw route delete allow 9000/tcp comment 'server-prep: docker extra'"* ]] ||
+    fail "step_firewall with no SSH over IPv6 on purpose: todo '${MANUAL_TODO[*]}'"
+apply_dels 'the deletes of the rules of earlier answers'
+fw 'once the rules of earlier answers are deleted by hand' 0
+[[ $(rules46) == "4 $LIMIT"$'\n6 deny from ::/0 to any port 822\n'"6 $LIMIT" && $STEP_NOTES == *'not applied for IPv6: limit 822/tcp'* ]] ||
+    fail "step_firewall once the rules of earlier answers are deleted by hand: notes '$STEP_NOTES', rules:"$'\n'"$(rules46)"
+pass 'step_firewall: the to-do of kept rules of earlier answers gives their deletes, for a rule that holds the answers back on purpose'

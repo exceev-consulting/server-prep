@@ -2427,9 +2427,11 @@ ufw_missing_rules() {
 # holds with another action or that the rule files do not show (ufw_unapplied, also in a dry run), a
 # wanted SSH rule a deny or reject rule of the operator's refuses first (ufw_shadowed), a rule of earlier
 # answers that is the exception of such a rule (ufw_exceptions: its delete would refuse SSH sources the
-# answers let in), or a wanted rule missing after the adds. Returns 1 too when a delete fails.
+# answers let in), or a wanted rule missing after the adds. Returns 1 too when a delete fails. While a rule
+# it does not manage blocks a wanted rule, the to-do also gives the deletes of the rules of earlier answers:
+# that rule may hold the answers back on purpose, which no answer can say.
 ufw_prune_rules() {
-    local keep_temp=0 added stale spec c list="" n=0 failed="" blocked exc loss lost="" line
+    local keep_temp=0 added stale spec c list="" n=0 failed="" blocked exc loss lost="" line dels
     local -a words=()
     local -A bad=()
     ssh_move_pending && keep_temp=1
@@ -2455,7 +2457,18 @@ ufw_prune_rules() {
     if [[ -n $blocked ]]; then
         warn "the UFW rules of earlier answers are kept: a UFW rule the firewall step does not manage blocks ${blocked} (see above)"
         note "UFW rules of earlier answers kept: not applied: ${blocked}"
-        todo "UFW: the rules server-prep added for earlier answers stay while ${blocked} is not applied. Apply it with the command of the to-do above, or change the answers, then re-run the firewall step: it deletes them"
+        # the rule that blocks it may be there on purpose ("deny from ::/0 to any port 822": no SSH over
+        # IPv6), and no answer says so: the to-do also gives the deletes, which the operator then runs
+        dels=""
+        while IFS=$'\t' read -r spec c; do
+            read -ra words <<<"$spec"
+            if [[ ${words[0]} == route ]]; then
+                dels+="${dels:+; }sudo ufw route delete ${words[*]:1} comment '${c}'"
+            else
+                dels+="${dels:+; }sudo ufw delete ${spec} comment '${c}'"
+            fi
+        done <<<"$stale"
+        todo "UFW: the rules server-prep added for earlier answers stay while ${blocked} is not applied. Apply it with the command of the to-do above, or change the answers, then re-run the firewall step: it deletes them. Or, when the rule that blocks it is there on purpose, delete them yourself once you know the SSH rules that stay let you in (sessions already open stay up): ${dels}"
         return 1
     fi
     if [[ -n $exc ]]; then
@@ -2604,28 +2617,17 @@ ufw_tuples_now() {
 # one rule per key in each file), whether the firewall step manages that rule (ufw_fw_owned: 1, so its
 # own add replaces it) or not (0), then its comment, when it has one (spaces and all, to the end of the
 # line). SPEC applies to the IP version of its source address, or without one to both (IPv4 alone when
-# ufw applies no IPv6 rules). Reads UFW_TUPLES (ufw_tuples_now). False, and prints nothing, when it
-# cannot tell: the files could not be read, SPEC is not one of the shapes the firewall step adds
-# (ufw_spec_fields), or it is an IPv6 rule while ufw applies none.
+# ufw applies no IPv6 rules). Reads UFW_TUPLES (ufw_tuples_now), through ufw_key_rule. False, and prints
+# nothing, when it cannot tell: the files could not be read, SPEC is not one of the shapes the firewall
+# step adds (ufw_spec_fields), or it is an IPv6 rule while ufw applies none.
 ufw_want_halves() {
-    local v tk got rest lg pre="" ver act route log proto dport dst sport tsrc dir tin tout dapp sapp c
+    local v got
     local -a vers=()
     [[ $UFW_TUPLES_OK -eq 1 ]] && ufw_spec_fields "$1" && ufw_want_vers "$UFW_F_SRC" || return 1
     vers=("${UFW_WV[@]}")
-    [[ $UFW_F_ROUTE == route ]] && pre="route "
-    rest="${1#route }"; rest="${rest#* }"   # SPEC without route and its action
     for v in "${vers[@]}"; do
-        ufw_want_tkey "$v"; tk="$UFW_WTK"
         got="- 0"
-        while IFS=$'\t' read -r ver act route log proto dport dst sport tsrc dir tin tout dapp sapp c; do
-            [[ $ver == "$v" ]] && ufw_is_tkey "$tk" "$route" "$proto" "$dport" "$dst" "$sport" "$tsrc" "$dir" "$tin" "$tout" "$dapp" "$sapp" || continue
-            # that rule as ufw show added writes it, near enough for ufw_fw_owned
-            lg=""; [[ $log == - ]] || lg=" $log"
-            got="$act 0"
-            ufw_fw_owned "${pre}${act}${lg} ${rest}" "$c" && got="$act 1"
-            got+="${c:+ $c}"
-            break
-        done <<<"$UFW_TUPLES"
+        ufw_key_rule "$1" "$v" && got="$UFW_K_ACT $UFW_K_OWNED${UFW_K_COMMENT:+ $UFW_K_COMMENT}"
         printf '%s %s\n' "$v" "$got"
     done
 }
@@ -3027,7 +3029,7 @@ ufw_want_src() {
 
 # ufw_ssh_comment COMMENT: COMMENT is one of the firewall step's SSH rules' (ssh*, server-prep-temp*),
 # tagged or not
-ufw_ssh_comment() { [[ ${1#"$UFW_TAG"} == ssh* || ${1#"$UFW_TAG"} == server-prep-temp* ]]; }
+ufw_ssh_comment() { [[ ${1#"$UFW_TAG"} == ssh* ]] || ufw_temp_comment "$1"; }
 
 # ufw_wanted_key SPEC: a wanted rule (UFW_WANT_KEYS) has the key of SPEC
 ufw_wanted_key() {
@@ -3178,50 +3180,135 @@ ufw_tuple_command() {
 #     source (a deny of a guest network where SSH is open to everyone, rate-limited) only narrows the
 #     wanted rule, as the operator meant (but see ufw_exceptions). Its source port can be a client's
 #     (ufw_sport_meets), its destination is any or one of the server's own addresses (ufw_dst_counts),
-#     and its interface one an admin can come in on (ufw_iface_meets). When the operator's rule with the
-#     wanted key has another action in that IP version, ufw_keep_held reports it already: nothing here.
+#     and its interface one an admin can come in on (ufw_iface_meets).
+#   - So do two or more such rules whose networks inside the wanted source refuse every wanted source
+#     together ("deny from 192.168.1.0/25" and "deny from 192.168.1.128/25" where ADMIN_IPS=192.168.1.0/24):
+#     each address meets one of them first, not an allow or limit rule that lets a part in (with the
+#     conditions above: ufw_parts_refuse). Then the first of them counts: it refuses a part, and the SSH
+#     rule put above it comes before all of them.
+#   - When the operator's rule with the wanted key is a deny or reject in that IP version, ufw_keep_held
+#     and ufw_held_refuses report it already: nothing here. One with another action that lets SSH in (an
+#     allow where the answers ask for limit, or the reverse: ufw_keep_held's to-do replaces it where it
+#     stands) still comes after such a rule, which refuses SSH first: it counts, and the to-do moves that
+#     rule of the operator's above it as it is.
 # Prints "WANT_SPEC<tab>WANT_COMMENT<tab>VERSION<tab>NUMBER<tab>RULE<tab>COMMENT" for the first such rule
 # in each IP version, RULE as "ufw show added" prints it (ufw_tuple_command), NUMBER its number in "ufw
 # status numbered" (ufw_numbered). Reads UFW_TUPLES (ufw_tuples_now): nothing when the files could not be
 # read (a dry run without root, whose "ufw show added" fails too).
 ufw_shadowed() {
-    local w spec wc wact wport wproto win fsrc v any tk wsrc numbered cmd
+    local w spec wc wport wproto win fsrc v any tk wsrc numbered cmd first firstc nd stop part rel cmpok
     local num ver act route log proto dport dst sport src dir fin fout dapp sapp c
-    local -a vers=()
+    local -a vers=() parts=() firstf=()
     [[ $UFW_TUPLES_OK -eq 1 ]] || return 0
     ufw_read_own_addrs
     numbered="$(ufw_numbered)"
     for w in "${UFW_WANT[@]}"; do
         spec="${w%%$'\t'*}"; wc="${w#*$'\t'}"
         ufw_ssh_comment "$wc" && ufw_spec_fields "$spec" && [[ $UFW_F_ROUTE == - ]] && ufw_want_vers "$UFW_F_SRC" || continue
-        wact="$UFW_F_ACTION"; wport="$UFW_F_PORT"; wproto="$UFW_F_PROTO"; win="$UFW_F_IN"; fsrc="$UFW_F_SRC"
+        wport="$UFW_F_PORT"; wproto="$UFW_F_PROTO"; win="$UFW_F_IN"; fsrc="$UFW_F_SRC"
         vers=("${UFW_WV[@]}")
         for v in "${vers[@]}"; do
             any=0.0.0.0/0; [[ $v == 6 ]] && any=::/0
             ufw_want_tkey "$v"; tk="$UFW_WTK"   # UFW_F_* stay SPEC's: ufw_key_rule below reads SPEC again
             wsrc="$any"; [[ $fsrc == - ]] || wsrc="$fsrc"
             wsrc="$(ufw_want_src "$wsrc" "$win" "$v")"
+            parts=(); nd=0; stop=0; cmpok=0
+            if ufw_net_bits "$wsrc"; then
+                UFW_CMP_V="$UFW_NB_V"; UFW_CMP_BITS="$UFW_NB_BITS"; UFW_CMP_LEN="$UFW_NB_LEN"; cmpok=1
+            fi
             while IFS=$'\t' read -r num ver act route log proto dport dst sport src dir fin fout dapp sapp c; do
                 [[ $ver == "$v" && $dir == in && $route == - && $fout == - ]] || continue
                 # the rule with the wanted key: the rules after it come too late
                 ufw_is_tkey "$tk" "$route" "$proto" "$dport" "$dst" "$sport" "$src" "$dir" "$fin" "$fout" "$dapp" "$sapp" && break
                 [[ $proto == any || $proto == "$wproto" ]] && ufw_port_holds "$dport" "$wport" || continue
                 if [[ $act == allow || $act == limit ]]; then
-                    [[ $sport == any && $dst == "$any" ]] && ufw_iface_holds "$fin" "$win" && ufw_net_holds "$src" "$wsrc" || continue
-                    cmd="$(ufw_tuple_command "$act" "$route" "$log" "$proto" "$dport" "$dst" "$sport" "$src" "$dir" "$fin" "$fout" "$dapp" "$sapp")"
-                    ufw_fw_owned "$cmd" "$c" && ! ufw_wanted_key "$cmd" && continue   # a rule of earlier answers
-                    break
+                    [[ $sport == any && $dst == "$any" ]] && ufw_iface_holds "$fin" "$win" || continue
+                else
+                    ufw_sport_meets "$sport" && ufw_iface_meets "$fin" "$win" && ufw_dst_counts "$dst" || continue
                 fi
-                ufw_sport_meets "$sport" && ufw_iface_meets "$fin" "$win" && ufw_dst_counts "$dst" && ufw_net_holds "$src" "$wsrc" || continue
-                cmd="$(ufw_tuple_command "$act" "$route" "$log" "$proto" "$dport" "$dst" "$sport" "$src" "$dir" "$fin" "$fout" "$dapp" "$sapp")"
-                ufw_fw_owned "$cmd" "$c" && continue
-                ufw_key_rule "$spec" "$v" && [[ $UFW_K_OWNED -eq 0 && $UFW_K_ACT != "$wact" ]] && break
-                printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$spec" "$wc" "$v" "$num" "$cmd" "$c"
-                break
+                # 0: the source holds every wanted source, 2: it lies inside them (a part), 1: neither
+                rel=3
+                [[ $cmpok -eq 0 ]] || { ufw_net_cmp "$src" && rel=0 || rel=$?; }
+                [[ $rel -ne 3 ]] || { ufw_net_holds "$src" "$wsrc" && rel=0 || rel=1; }
+                [[ $rel -ne 1 ]] || continue
+                part="$UFW_NB_BITS $UFW_NB_LEN"
+                if [[ -n $c ]]; then   # without a comment, no rule the step manages (ufw_fw_comment)
+                    cmd="$(ufw_tuple_command "$act" "$route" "$log" "$proto" "$dport" "$dst" "$sport" "$src" "$dir" "$fin" "$fout" "$dapp" "$sapp")"
+                    if [[ $act == allow || $act == limit ]]; then
+                        ufw_fw_owned "$cmd" "$c" && ! ufw_wanted_key "$cmd" && continue   # a rule of earlier answers
+                    else
+                        ufw_fw_owned "$cmd" "$c" && continue
+                    fi
+                fi
+                if [[ $act == allow || $act == limit ]]; then
+                    [[ $rel -ne 0 ]] || break   # every wanted source is in
+                    parts+=("A $part")
+                    continue
+                fi
+                if [[ $rel -eq 0 ]]; then
+                    stop=1
+                else
+                    parts+=("D $part"); nd=$((nd + 1))
+                    [[ $nd -eq 1 ]] || continue
+                fi
+                first="$num"; firstc="$c"
+                firstf=("$act" "$route" "$log" "$proto" "$dport" "$dst" "$sport" "$src" "$dir" "$fin" "$fout" "$dapp" "$sapp")
+                [[ $stop -eq 0 ]] || break
             done <<<"$numbered"
+            if [[ $stop -eq 0 ]]; then
+                [[ $nd -ge 2 ]] && ufw_net_bits "$wsrc" && ufw_parts_refuse "${UFW_NB_BITS:0:UFW_NB_LEN}" "$UFW_NB_LEN" "${parts[@]}" || continue
+            fi
+            # the operator's deny or reject rule with the wanted key: ufw_keep_held and ufw_held_refuses say so
+            ufw_key_rule "$spec" "$v" && [[ $UFW_K_OWNED -eq 0 && ( $UFW_K_ACT == deny || $UFW_K_ACT == reject ) ]] && continue
+            cmd="$(ufw_tuple_command "${firstf[@]}")"
+            printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$spec" "$wc" "$v" "$first" "$cmd" "$firstc"
         done
     done
     return 0
+}
+
+UFW_CMP_V=""; UFW_CMP_BITS=""; UFW_CMP_LEN=0   # ufw_net_cmp
+
+# ufw_net_cmp NET: NET, an address or network as ufw writes it in its files, against the network in
+# UFW_CMP_V, UFW_CMP_BITS and UFW_CMP_LEN (ufw_net_bits' fields of the wanted sources, set once for many
+# rules): 0 when NET holds it, 2 when NET lies inside it (UFW_NB_* then hold NET's fields), 1 when they have
+# no address in common (or are of two IP versions), 3 when ufw_net_bits cannot read NET (the caller then
+# asks ufw_net_holds). Bash alone: one read of NET for each rule of a block list.
+ufw_net_cmp() {
+    ufw_net_bits "$1" || return 3
+    [[ $UFW_NB_V == "$UFW_CMP_V" ]] || return 1
+    if (( UFW_NB_LEN <= UFW_CMP_LEN )); then
+        [[ ${UFW_NB_BITS:0:UFW_NB_LEN} == "${UFW_CMP_BITS:0:UFW_NB_LEN}" ]] && return 0
+    elif [[ ${UFW_NB_BITS:0:UFW_CMP_LEN} == "${UFW_CMP_BITS:0:UFW_CMP_LEN}" ]]; then
+        return 2
+    fi
+    return 1
+}
+
+# ufw_parts_refuse BITS LEN PART...: every address of the network whose first LEN bits are BITS (as
+# ufw_net_bits writes them) meets a deny or reject rule first. PARTS are rules before the wanted SSH rule,
+# in file order, each "A BITS LEN" (an allow or limit rule that lets that network in) or "D BITS LEN" (a
+# deny or reject rule that refuses it), each network inside the one checked or that one. The first part
+# that meets the network decides when it holds it; one inside it splits it in two halves, which the parts
+# that meet the network decide the same way, in their order. No part meets it: false (the wanted rule,
+# after them, lets it in). Bash alone, like ufw_net_bits.
+ufw_parts_refuse() {
+    local b="$1" n="$2" p t pb pn hit=0
+    local -a sub=()
+    shift 2
+    for p in "$@"; do
+        t="${p%% *}"; pb="${p#* }"; pn="${pb#* }"; pb="${pb%% *}"
+        if (( pn <= n )); then
+            [[ ${pb:0:pn} == "${b:0:pn}" ]] || continue
+            [[ $hit -eq 1 ]] || { [[ $t == D ]]; return; }
+        else
+            [[ ${pb:0:n} == "$b" ]] || continue
+        fi
+        hit=1; sub+=("$p")
+    done
+    # the first part that meets the network lies inside it (pn > n): its halves have n + 1 bits
+    [[ $hit -eq 1 ]] || return 1
+    ufw_parts_refuse "${b}0" $((n + 1)) "${sub[@]}" && ufw_parts_refuse "${b}1" $((n + 1)) "${sub[@]}"
 }
 
 UFW_STAYS_OFF=0   # 1 when step_firewall leaves UFW off (a rule of ufw_shadowed or ufw_held_refuses would refuse SSH logins)
@@ -3247,9 +3334,9 @@ ufw_number_where() {
 # (ufw_half_spec), so they leave the other one as it is. One to-do per rule, so its number is named once:
 # the rules they delete come after it, in the same IP version, so it keeps that number until the first
 # insert, and each insert at that number puts one more SSH rule above it. When the rule with the wanted
-# key in that IP version is the operator's (ufw_held_rules: same action), the commands move that rule as
-# it is, its comment included, so it stays theirs. server-prep never moves or changes these rules: they
-# may be there on purpose.
+# key in that IP version is the operator's (ufw_held_rules: the same action, or another one that lets SSH
+# in), the commands move that rule as it is, its comment included, so it stays theirs. server-prep never
+# moves or changes these rules: they may be there on purpose.
 ufw_warn_shadowed() {
     local line want wc v n rule c fix fc g whose
     local -a order=()
@@ -3314,8 +3401,12 @@ ufw_warn_shadowed() {
 # "sudo ufw") that keeps ADDRS in with a rule of the operator above RULE: S itself with a comment without
 # the tag when its words are the rule that keeps ADDRS in ("allow from ADDRS to any port PORT proto tcp", no
 # interface: ufw keeps the rule in its place and changes its comment), or else an insert at S's number (the
-# same comment on "allow 822/tcp" or "allow 800:900/tcp" would keep the whole port open). Reads UFW_TUPLES
-# (ufw_tuples_now): nothing when the files could not be read.
+# same comment on "allow 822/tcp" or "allow 800:900/tcp" would keep the whole port open). But when RULE has
+# the key of the rule that keeps ADDRS in ("deny from ADDRS to any port PORT proto tcp": it refuses ADDRS
+# alone, on that port and protocol), ufw would skip that insert ("Skipping inserting existing rule": one rule
+# per key), so KEEP is that rule alone: ufw puts it in RULE's place (ufw_keep_replaces), which lets ADDRS in
+# where RULE refused them, as the insert would. Reads UFW_TUPLES (ufw_tuples_now): nothing when the files
+# could not be read.
 # With "iface", the losses the cleanup does not wait for: above, the tailnet rule (in on tailscale0, from
 # any) as S lets in the tailnet's range alone (ufw_want_src), so a deny of another network after it never
 # holds the cleanup back, and never fails every re-run. Yet it lets in whatever comes in on tailscale0 from any
@@ -3323,23 +3414,29 @@ ufw_warn_shadowed() {
 # site-to-site link. So for such an S (one ufw_want_src narrows), the same search with all S lets in, and
 # a part outside the tailnet's range (a part inside it is the exception above) prints the same fields,
 # NUMBER the rule's number once the cleanup has deleted the rules of earlier answers, KEEP "insert NUMBER
-# allow in on IFACE from ADDRS to any port PORT proto PROTO" (it keeps them in above that rule). The run
-# that deletes S warns of them once (ufw_warn_iface_losses), and the plan names them.
+# allow in on IFACE from ADDRS to any port PORT proto PROTO" (it keeps them in above that rule), or without
+# "insert NUMBER" when RULE has that rule's key (in its place, as above). The run that deletes S warns of
+# them once (ufw_warn_iface_losses), and the plan names them. Only an S that ufw_want_src narrows counts
+# there: with none, nothing is read.
 ufw_exceptions() {
     local stale="$1" mode="${2:-}" numbered w spec wc wport wproto win fsrc any tk wsrc xin xsrc a keep l covered seen
     local snum sver sact sroute slog sproto sdport sdst ssport ssrc sdir sfin sfout sdapp ssapp sc scmd tnet n2 g
-    local num ver act route log proto dport dst sport src dir fin fout dapp sapp c cmd
+    local num ver act route log proto dport dst sport src dir fin fout dapp sapp c cmd narrowed=0
     local -a decided=() delnums=()
-    local -A old=() said=()
+    local -A old=() oldc=() said=()
     [[ $UFW_TUPLES_OK -eq 1 && -n $stale ]] || return 0
     while IFS=$'\t' read -r spec c; do
-        [[ -n $spec ]] && old["${spec}"$'\t'"${c}"]=1
+        [[ -n $spec ]] || continue
+        old["${spec}"$'\t'"${c}"]=1; oldc["$c"]=1
+        # iface: a tailnet rule (in on tailscale0, from any), which ufw_want_src narrows
+        [[ " $spec " == *' in on tailscale0 '* && " $spec " != *' from '* ]] && narrowed=1
     done <<<"$stale"
+    [[ $mode != iface || $narrowed -eq 1 ]] || return 0
     ufw_read_own_addrs
     numbered="$(ufw_numbered)"
     if [[ $mode == iface ]]; then   # the numbers of the rules the cleanup deletes
         while IFS=$'\t' read -r num ver act route log proto dport dst sport src dir fin fout dapp sapp c; do
-            [[ -n $num ]] || continue
+            [[ -n $num && -n $c && -n ${oldc["$c"]:-} ]] || continue   # a comment of a rule of earlier answers
             cmd="$(ufw_tuple_command "$act" "$route" "$log" "$proto" "$dport" "$dst" "$sport" "$src" "$dir" "$fin" "$fout" "$dapp" "$sapp")"
             [[ -n ${old["${cmd}"$'\t'"${c}"]:-} && " ${delnums[*]} " != *" $num "* ]] && delnums+=("$num")
         done <<<"$numbered"
@@ -3411,7 +3508,8 @@ ufw_exceptions() {
                 if [[ $mode == iface ]]; then
                     n2="$num"
                     for g in "${delnums[@]}"; do (( g < num )) && n2=$((n2 - 1)); done
-                    keep="insert ${n2} allow in on ${xin} from ${a} to any port ${wport} proto ${wproto}"
+                    keep="allow in on ${xin} from ${a} to any port ${wport} proto ${wproto}"
+                    [[ $(ufw_rule_key "$keep") == "$(ufw_rule_key "$cmd")" ]] || keep="insert ${n2} ${keep}"
                     printf '%s\t' "$scmd" "$sc" "$spec" "$sver" "$n2" "$a" "$wport" "$keep" "$cmd"
                     printf '%s\n' "$c"
                     break
@@ -3419,9 +3517,11 @@ ufw_exceptions() {
                 if [[ $xin == - && $scmd == "allow from ${a} to any port ${wport} proto ${wproto}" ]]; then
                     keep="allow from ${a} to any port ${wport} proto ${wproto} comment 'kept: ${sc#"$UFW_TAG"}'"
                 else
-                    keep="insert ${snum} allow"
+                    keep="allow"
                     [[ $xin == - ]] || keep+=" in on ${xin}"
                     keep+=" from ${a} to any port ${wport} proto ${wproto}"
+                    # RULE with those words (it refuses a alone): ufw would skip the insert, the add replaces it
+                    [[ $(ufw_rule_key "$keep") == "$(ufw_rule_key "$cmd")" ]] || keep="insert ${snum} ${keep}"
                 fi
                 printf '%s\t' "$scmd" "$sc" "$spec" "$sver" "$num" "$a" "$wport" "$keep" "$cmd"
                 printf '%s\n' "$c"
@@ -3443,16 +3543,40 @@ ufw_exception_text() {
     printf '%s\n' "$out"
 }
 
+# ufw_keep_replaces KEEP: KEEP, the command of ufw_exceptions that keeps sources in, is a rule with the key
+# of the deny or reject rule that refuses them, which ufw puts in that rule's place: neither an insert nor
+# a rule of earlier answers with a new comment
+ufw_keep_replaces() { [[ $1 != insert* && $1 != *" comment '"* ]]; }
+
+# ufw_keep_words GROUP_KEEPS: how a to-do names the commands of ufw_exceptions that keep sources in above a
+# deny or reject rule, or in its place (ufw_keep_replaces), "; " between them
+ufw_keep_words() {
+    local k above=0 place=0
+    local -a list=()
+    mapfile -t list <<<"${1//; sudo ufw /$'\n'sudo ufw }"
+    for k in "${list[@]}"; do
+        if ufw_keep_replaces "${k#sudo ufw }"; then place=1; else above=1; fi
+    done
+    if [[ $place -eq 0 ]]; then
+        echo "keep them in with a rule of your own above it"
+    elif [[ $above -eq 0 ]]; then
+        echo "keep them in with a rule of your own in its place (it refuses only them, and ufw replaces it with a rule of the same addresses, port and protocol)"
+    else
+        echo "keep them in with rules of your own above it and in its place"
+    fi
+}
+
 # ufw_warn_exceptions LINES: the lines of ufw_exceptions, for the operator: a warning for each, and for
 # each deny or reject rule they name, one to-do (its number named once) with the commands that keep
-# those sources in (a rule of the operator's above it) or refuse them (delete the rules of earlier
-# answers by hand). server-prep keeps the rules of earlier answers meanwhile (ufw_prune_rules). An insert
-# moves the rules from its number on down by one, and ufw numbers the IPv6 rules after the IPv4 ones: an
-# IPv4 insert run first would put an IPv6 one out of IPv6's range ("Invalid position"). So the to-dos and
-# their inserts go from the highest number of a rule of earlier answers down (ufw_exceptions lists them
-# from the lowest up): run in the order given, each insert still lands above its rule of earlier answers.
+# those sources in (a rule of the operator's above it, or in its place: ufw_keep_words) or refuse them
+# (delete the rules of earlier answers by hand). server-prep keeps the rules of earlier answers meanwhile
+# (ufw_prune_rules). An insert moves the rules from its number on down by one, and ufw numbers the IPv6
+# rules after the IPv4 ones: an IPv4 insert run first would put an IPv6 one out of IPv6's range ("Invalid
+# position"). So the to-dos and their inserts go from the highest number of a rule of earlier answers down
+# (ufw_exceptions lists them from the lowest up), and say so when there are two inserts or more: run in the
+# order given, each insert still lands above its rule of earlier answers.
 ufw_warn_exceptions() {
-    local line s sc w v n a p keep rule c g whose del ins i
+    local line s sc w v n a p keep rule c g whose del ins i nins=0
     local -a order=() lines=()
     local -A addrs=() keeps=() dels=() head=()
     mapfile -t lines <<<"$1"
@@ -3470,6 +3594,7 @@ ufw_warn_exceptions() {
         fi
         addrs[$g]+="${addrs[$g]:+, }${a}"
         keeps[$g]+="${keeps[$g]:+; }sudo ufw ${keep}"
+        [[ $keep != insert* ]] || nins=$((nins + 1))
         del="sudo ufw delete ${s} comment '${sc}'"
         [[ "; ${dels[$g]:-}; " == *"; ${del}; "* ]] || dels[$g]+="${dels[$g]:+; }${del}"
     done
@@ -3477,9 +3602,9 @@ ufw_warn_exceptions() {
         v="${g%% *}"; n="${g#* }"
         IFS=$'\t' read -r p whose rule <<<"${head[$g]}"
         ins=""
-        [[ ${keeps[$g]} != *'sudo ufw insert '* ]] ||
+        [[ $nins -lt 2 || ${keeps[$g]} != *'sudo ufw insert '* ]] ||
             ins=". Each sudo ufw insert moves the rules from its number on down by one: the to-dos give them from the highest number down, so run them in that order"
-        todo "UFW: rules server-prep added for earlier answers let ${addrs[$g]} in on port ${p} before ${whose}, which refuses them for IPv${v}: ${rule}. The answers let them in too, but with a rule that comes after it, so server-prep keeps the rules of earlier answers rather than refuse their new SSH logins. Re-run the firewall step after one of: keep them in with a rule of your own above it: ${keeps[$g]}; refuse them: ${dels[$g]}; or delete or change that rule ($(ufw_number_where "$n" todo))${ins}"
+        todo "UFW: rules server-prep added for earlier answers let ${addrs[$g]} in on port ${p} before ${whose}, which refuses them for IPv${v}: ${rule}. The answers let them in too, but with a rule that comes after it, so server-prep keeps the rules of earlier answers rather than refuse their new SSH logins. Re-run the firewall step after one of: $(ufw_keep_words "${keeps[$g]}"): ${keeps[$g]}; refuse them: ${dels[$g]}; or delete or change that rule ($(ufw_number_where "$n" todo))${ins}"
     done
 }
 
@@ -3498,13 +3623,18 @@ ufw_iface_loss_text() {
 # ufw_warn_iface_losses LINES: the lines of "ufw_exceptions STALE iface" whose rule of earlier answers the
 # run deletes (a dry run: would delete), for the operator, once: the next run no longer has that rule. A
 # warning for each. In a real run, a to-do for each too, with the insert that keeps those sources in above
-# the rule that now refuses them, from the highest number down (an insert moves the rules from its number
-# on down by one, see ufw_warn_exceptions). Nothing fails: the operator may refuse them on purpose, and
-# most tailnets send no such address.
+# the rule that now refuses them (or the rule that takes its place: ufw_keep_replaces), from the highest
+# number down (an insert moves the rules from its number on down by one, see ufw_warn_exceptions: said
+# when there are two inserts or more). Nothing fails: the operator may refuse them on purpose, and most
+# tailnets send no such address.
 ufw_warn_iface_losses() {
-    local line s sc w v n a p keep rule c whose i
+    local line s sc w v n a p keep rule c whose i nins=0
     local -a lines=()
-    mapfile -t lines < <(sort -t $'\t' -k5,5nr <<<"$1")
+    mapfile -t lines < <(grep -v '^$' <<<"$1" | sort -t $'\t' -k5,5nr)
+    for line in "${lines[@]}"; do
+        IFS=$'\t' read -r s sc w v n a p keep rule c <<<"$line"
+        [[ $keep != insert* ]] || nins=$((nins + 1))
+    done
     for line in "${lines[@]}"; do
         [[ -n $line ]] || continue
         IFS=$'\t' read -r s sc w v n a p keep rule c <<<"$line"
@@ -3516,8 +3646,8 @@ ufw_warn_iface_losses() {
         warn "deleted the UFW rule server-prep added for earlier answers '${s}': it let in new SSH logins that come in on ${UFW_F_IN} from any address, and ${whose} now refuses those from ${a} (IPv${v}) first: ${rule}${c:+ # $c} ($(ufw_number_where "$n")). The answers let them in too ('${w}'), but after that rule. Such addresses come in on ${UFW_F_IN} from devices behind a subnet router that keeps their own addresses (Tailscale without SNAT) or over a site-to-site link"
         note "new SSH logins that come in on ${UFW_F_IN} from ${a} (IPv${v}) are refused from now on: ${rule}${c:+ # $c} comes before the rule the answers ask for"
         i=""
-        [[ ${#lines[@]} -gt 1 ]] && i=". Each sudo ufw insert moves the rules from its number on down by one: the to-dos give them from the highest number down, so run them in that order"
-        todo "UFW: the firewall step deleted the UFW rule server-prep added for earlier answers '${s}', which let in SSH logins that come in on ${UFW_F_IN} from any address. Those from ${a} (IPv${v}), which the answers let in too, now meet ${whose} first, which refuses them: ${rule} ($(ufw_number_where "$n" todo)). If devices reach the server on ${UFW_F_IN} with such addresses (a subnet router that keeps their own addresses, a site-to-site link), keep them in with a rule of your own above it: sudo ufw ${keep}${i}"
+        [[ $nins -ge 2 && $keep == insert* ]] && i=". Each sudo ufw insert moves the rules from its number on down by one: the to-dos give them from the highest number down, so run them in that order"
+        todo "UFW: the firewall step deleted the UFW rule server-prep added for earlier answers '${s}', which let in SSH logins that come in on ${UFW_F_IN} from any address. Those from ${a} (IPv${v}), which the answers let in too, now meet ${whose} first, which refuses them: ${rule} ($(ufw_number_where "$n" todo)). If devices reach the server on ${UFW_F_IN} with such addresses (a subnet router that keeps their own addresses, a site-to-site link), $(ufw_keep_words "sudo ufw ${keep}"): sudo ufw ${keep}${i}"
     done
 }
 
@@ -3640,9 +3770,9 @@ step_firewall() {
         # answers let in when that rule is "deny 822/tcp" where they ask for "limit 822/tcp". It stays off
         # until the to-do's commands put the SSH rules above that rule or replace it.
         if [[ -n $shadowed || -n $refused ]]; then
-            warn "UFW stays off: turning it on now would refuse the new SSH logins named above, which UFW does not filter yet"
+            warn "UFW stays off: turning it on now would refuse the new SSH logins named above, which UFW does not filter yet. Do not run sudo ufw enable before the commands of the to-do"
             note "UFW not enabled: a UFW rule the firewall step does not manage would refuse SSH rules the answers ask for"
-            todo "UFW: the firewall step left UFW off: turning it on would let the rule named in the to-do above refuse new SSH logins the answers let in. Run the commands of that to-do first, then re-run the firewall step, which turns UFW on: sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only firewall --dry-run, then without --dry-run"
+            todo "UFW: the firewall step left UFW off: turning it on would let the rule named in the to-do above refuse new SSH logins the answers let in. Do not run sudo ufw enable before: run the commands of that to-do first, then re-run the firewall step, which turns UFW on: sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only firewall --dry-run, then without --dry-run"
             return 1
         fi
         run ufw --force enable && { changed; note "UFW enabled"; }

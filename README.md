@@ -199,10 +199,11 @@ auditd, rkhunter, AIDE, account and Docker checks plus a panel-readiness section
   it adds the new rule for the other one, whatever your rule's action, and leaves yours as it is. ufw applies the first
   rule that matches and adds new rules at the end. So a `deny` or `reject` rule of yours that covers a new SSH source on
   the SSH port and comes first, such as `deny from 192.168.1.0/24 to any port 822` before the new rule for
-  `192.168.1.50`, refuses that source, unless an `allow` or `limit` rule lets it in before. The run then deletes nothing
-  either, warns, and its to-do gives the `sudo ufw insert` command that puts the SSH rule above yours. When UFW is off,
-  the run leaves it off until then, as it does for a `deny` or `reject` rule of yours with the source and port of a new
-  SSH rule, such as `deny 822/tcp` where the answers ask for `limit 822/tcp`. It also keeps an old rule of its own on
+  `192.168.1.50`, refuses that source, unless an `allow` or `limit` rule lets it in before; so do several such rules
+  that cover it together. The run then deletes nothing either, warns, and its to-do gives the `sudo ufw insert` command
+  that puts the SSH rule above yours. When UFW is off, the run leaves it off until then (do not run `sudo ufw enable`
+  before), as it does for a `deny` or `reject` rule of yours with the source and port of a new SSH rule, such as
+  `deny 822/tcp` where the answers ask for `limit 822/tcp`. It also keeps an old rule of its own on
   the SSH port (an SSH rule, or an extra port or range that holds it) that comes before such a rule of yours and lets in
   a source the new answers let in, such as `allow from 192.168.1.50` before your `deny from 192.168.1.0/24` once SSH is
   open to everyone: deleting it would refuse that source, and the to-do says how to keep it in or refuse it. An old
