@@ -839,14 +839,16 @@ sc_firewall_rerun() {
     as_root "ufw allow from 192.0.2.4 to any port 822 proto tcp comment 'server-prep: ssh admin' && ufw deny 8080/tcp" \
         < /dev/null 2>&1 | log_to > /dev/null
     check "an SSH rule of earlier answers and the operator's deny 8080/tcp are in UFW" "${PIPESTATUS[0]}"
+    n="$(wc -l < "$OUT/$SC_ID.log")"
     run_prep fw-b-deny --config "$b" --yes --only firewall; rc=$?
+    out="$(tail -n +"$((n + 1))" "$OUT/$SC_ID.log")"
     check_eq "with the operator's deny 8080/tcp, the firewall run with answers B exits 0" "$rc" 0
     UFW_ADDED="$(as_root 'ufw show added' < /dev/null 2>&1)"
     printf 'ufw show added after B with the deny 8080/tcp:\n%s\n' "$UFW_ADDED" >> "$OUT/$SC_ID.log"
     ! grep -qF '192.0.2.4' <<<"$UFW_ADDED"
     check "with the operator's deny 8080/tcp, the SSH rule of an admin address B does not have is gone" $?
     ufw_added_has 'deny 8080/tcp'; check "the operator's deny 8080/tcp stays" $?
-    grep -qF "the answers ask for 'allow 8080/tcp', but a UFW rule without the server-prep tag is in its place" "$OUT/$SC_ID.log"
+    grep -qF "the answers ask for 'allow 8080/tcp', but a UFW rule without the server-prep tag is in its place" <<<"$out"
     check "the run warns that the operator's deny 8080/tcp is in the place of B's extra port" $?
     as_root "ufw delete deny 8080/tcp && ufw allow 8080/tcp comment 'server-prep: extra'" < /dev/null 2>&1 | log_to > /dev/null
     check "the operator's deny 8080/tcp is deleted and B's extra port is back" "${PIPESTATUS[0]}"
@@ -974,6 +976,9 @@ sc_firewall_rerun() {
     grep -qF '[dry-run] ufw --force delete allow 9200/tcp comment server-prep: extra' <<<"$out" &&
         ! grep -qF '[dry-run] ufw --force delete allow in on tailscale0' <<<"$out"
     check "the dry run with answers D prints the delete of the old extra port alone" $?
+    # the tailscale0 rule stays, so the deny of 192.0.2.0/24 refuses nothing that came in on tailscale0
+    ! grep -qF 'come in on tailscale0 from' <<<"$out"
+    check "the plan and the dry run with answers D say nothing of logins that come in on tailscale0 (the rule is kept)" $?
     check_eq "the dry run with answers D changes no UFW rule" "$(as_root 'cat /etc/ufw/user.rules /etc/ufw/user6.rules | sha256sum' < /dev/null)" "$sum"
     n="$(wc -l < "$OUT/$SC_ID.log")"
     run_prep fw-d --config "$d" --yes --only firewall; rc=$?
@@ -982,6 +987,8 @@ sc_firewall_rerun() {
     grep -qF 'but a UFW rule without the server-prep tag comes first for IPv4 and refuses it: deny from 192.0.2.0/24 to any port 822' <<<"$out"
     check "the run with answers D warns that the operator's deny comes first" $?
     grep -qF "then sudo ufw insert " <<<"$out"; check "the to-do of the run with answers D gives the ufw insert command" $?
+    ! grep -qF 'come in on tailscale0 from' <<<"$out"
+    check "the run with answers D says nothing of logins that come in on tailscale0 (the rule is kept)" $?
     check_eq "the admin still logs in on 822" "$(ssh_as admin admin "$P822" 'id -un' 2>&1)" admin
     UFW_ADDED="$(as_root 'ufw show added' < /dev/null 2>&1)"
     printf 'ufw show added after D:\n%s\n' "$UFW_ADDED" >> "$OUT/$SC_ID.log"
