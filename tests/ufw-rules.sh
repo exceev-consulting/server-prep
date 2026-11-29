@@ -3473,3 +3473,39 @@ rules46 | grep -qxF "4 $A10" && ! rules46 | grep -qF '80/tcp' ||
     fail "step_firewall with the operator's deny of an extra range before the temporary rule: notes '$STEP_NOTES'"$'\n'"$(cat "$tmp/out")"
 SSH_PORT=822; CURRENT_SSH_PORTS='822 '; LISTEN=''; EXTRA_PORTS=''; PENDING=0
 pass "step_firewall: the operator's deny of an extra range that holds the SSH port holds the cleanup back only when it refuses an SSH rule of the answers first"
+
+# Only the rules the run deletes count for what it warns about: those it keeps on the SSH ports stay open. The
+# operator's allow 822/tcp for IPv6 where the answers ask for limit (no SSH sources) keeps the old tailnet rule
+# on 822, so a deny of another network after it refuses nothing that came in on tailscale0: the plan, the dry
+# run and the run say nothing of it, and 80/tcp of earlier answers goes.
+ADMIN_IPS=''
+TSR="allow in on tailscale0 to any port 822 proto tcp comment 'server-prep: ssh tailscale'"
+FAKE4=("$TSR" "$HTTP" 'deny from 203.0.113.0/24'); FAKE6=("$TSR" "$HTTP" 'allow 822/tcp'); fake_files
+out="$(ufw_plan_cleanup 2>&1)"
+[[ $out == *"                        ${HTTP%% comment *}  # server-prep: http"* && $out != *"${TSR%% comment *}  #"* &&
+    $out == *'Firewall cleanup .. keeps the rules of earlier answers on the SSH port(s) 822'* && $out != *'on tailscale0 from'* ]] ||
+    fail "ufw_plan_cleanup with the old tailnet rule kept on the SSH port and a deny after it: the plan is:"$'\n'"$out"
+DRY_RUN=1
+fw 'dry run with the old tailnet rule kept on the SSH port and a deny after it' 1
+grep -qxF '  [dry-run] ufw --force delete allow 80/tcp comment server-prep: http' "$tmp/out" && ! grep -qF 'on tailscale0 from' "$tmp/out" ||
+    fail "step_firewall: the dry run with the old tailnet rule kept on the SSH port and a deny after it:"$'\n'"$(cat "$tmp/out")"
+DRY_RUN=0
+fw 'with the old tailnet rule kept on the SSH port and a deny after it' 1
+rules46 | grep -qxF "4 $TSR" && rules46 | grep -qxF "6 $TSR" && ! rules46 | grep -qF '80/tcp' && ! grep -qF 'on tailscale0 from' "$tmp/out" &&
+    [[ $STEP_NOTES != *'on tailscale0 from'* && ${MANUAL_TODO[*]} != *'on tailscale0 from'* ]] ||
+    fail "step_firewall with the old tailnet rule kept on the SSH port and a deny after it: notes '$STEP_NOTES'"$'\n'"$(rules46)"$'\n'"$(cat "$tmp/out")"
+# A wanted limit rule ufw skips for IPv6 (a kernel that cannot rate-limit IPv6), while an old SSH rule for IPv6
+# on 822 is kept (the old IPv4 admin rule is a deny's exception): it stays open there, so the plan does not warn
+# that the deletes may stay, and the run deletes 80/tcp.
+FAKE_SKIP='6:limit'
+FAKE4=("$ADMIN_RULE" 'deny from 192.168.1.0/24 to any port 822' 'limit 822/tcp' "$HTTP")
+FAKE6=("allow from 2001:db8::4 to any port 822 proto tcp comment 'server-prep: ssh admin'" "$HTTP"); fake_files
+out="$(ufw_plan_cleanup 2>&1)"
+[[ $out == *"                        ${HTTP%% comment *}  # server-prep: http"* && $out != *'have it for IPv4'* ]] ||
+    fail "ufw_plan_cleanup with a limit rule ufw skips for IPv6 and an old IPv6 SSH rule kept: the plan is:"$'\n'"$out"
+fw 'with a limit rule ufw skips for IPv6 and an old IPv6 SSH rule kept' 1
+rules46 | grep -qxF "6 allow from 2001:db8::4 to any port 822 proto tcp comment 'server-prep: ssh admin'" && ! rules46 | grep -qF '80/tcp' &&
+    [[ $STEP_NOTES == *'deleted 1 UFW rule(s) of earlier answers: allow 80/tcp (server-prep: http)'* && $STEP_NOTES != *'no new rule for'* ]] ||
+    fail "step_firewall with a limit rule ufw skips for IPv6 and an old IPv6 SSH rule kept: notes '$STEP_NOTES'"$'\n'"$(rules46)"
+FAKE_SKIP=''
+pass 'step_firewall: the rules kept on the SSH ports count neither for the tailnet warning nor for a rule missing in one IP version'
