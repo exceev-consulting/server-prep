@@ -75,9 +75,15 @@ Highlights of each release. The full list of merged pull requests is in each
   network (devices behind a subnet router that keeps their own addresses, or a site-to-site link) are refused from now
   on, and the to-do gives the `sudo ufw insert` command that keeps them in. For a rule of yours with the address, port
   and protocol of that command (`deny from 192.168.1.128/25 to any port 822 proto tcp`), ufw would skip the insert, so
-  these to-dos give the rule without `insert`, which ufw puts in your rule's place. It does not keep the old tailnet
-  rule for them: it counts as the tailnet's own addresses, so such a deny never makes every re-run fail. server-prep
-  never moves or changes your rules ([#247](https://github.com/exceev-consulting/server-prep/issues/247)).
+  these to-dos give the rule without `insert`, which ufw puts in your rule's place; for another rule with them, the
+  to-do first deletes it (server-prep's) or moves it above yours as it is (yours). It does not keep the old tailnet
+  rule for them: it counts as the tailnet's own addresses, so such a deny never makes every re-run fail, and a `deny`
+  of one address after it is a ban, never a warning. The to-dos of one run that insert rules come in one order, from
+  the highest number down, each number as you see it once the ones before have run. With a block list of yours after
+  an old rule, the warnings and to-dos name the first five and count the rest (each one in the log). A `deny` or
+  `reject` rule of yours on a LAN bridge with a `br-` name (`br-lan`) counts like one on `eth0`: only the bridges
+  Docker names never do. server-prep never moves or changes your rules
+  ([#247](https://github.com/exceev-consulting/server-prep/issues/247)).
 - `--validate` refuses `0.0.0.0/0` and `::/0` in `ADMIN_IPS` and `PANEL_IP`: they are every address, so SSH would be
   open to everyone and fail2ban and CrowdSec would ban no one. To open SSH to everyone (rate-limited), leave
   `ADMIN_IPS` empty.
