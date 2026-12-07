@@ -922,6 +922,35 @@ pkg_install() {   # install missing packages only
 }
 pkg_available() { apt-cache show "$1" >/dev/null 2>&1; }
 
+# apt_update: `apt-get update` through run, tried again when apt says an index changed while it was downloaded:
+# "Mirror sync in progress?" (its size does not match the Release file) or "Hash Sum mismatch". A mirror being
+# synced, or a CDN whose caches disagree for a while, gives that error for some minutes, and a try a little later
+# often gets an index that matches (repos.influxdata.com and security.ubuntu.com, issue #241). APT_UPDATE_WAITS
+# holds the seconds to wait before each new try. Any other error fails at once. apt runs in the C locale, so its
+# message reads the same on a server set to another language; the message is read back from the log, where run
+# writes apt's output. Returns the status of the last try.
+APT_UPDATE_WAITS=(30 60)
+apt_update() {
+    local from rc try=1 wait
+    for wait in "${APT_UPDATE_WAITS[@]}" last; do
+        from="$(stat -c %s "$LOG_FILE" 2>/dev/null || echo 0)"
+        LC_ALL=C run apt-get -o DPkg::Lock::Timeout=600 update -q; rc=$?
+        if [[ $rc -eq 0 ]]; then
+            [[ $try -gt 1 ]] && info "apt-get update passed on try ${try}"
+            return 0
+        fi
+        tail -c "+$((from + 1))" "$LOG_FILE" 2>/dev/null | grep -qE 'Mirror sync in progress|Hash Sum mismatch' \
+            || return "$rc"
+        if [[ $wait == last ]]; then
+            note "an apt index still changed while it was downloaded after ${try} tries (mirror sync in progress?): re-run this step later"
+            return "$rc"
+        fi
+        warn "apt-get update: an index changed while it was downloaded (mirror sync in progress?), trying again in ${wait} s"
+        sleep "$wait"
+        try=$((try + 1))
+    done
+}
+
 # key_fingerprint GNUPGHOME FILE: the fingerprint of the key in FILE (armored or binary), or nothing when FILE
 # holds no key, more than one primary key (pub or sec), or any secret key material (sec, ssb): apt would load a
 # bundled secret key as one more signing key, so such a file never passes the fingerprint check.
@@ -1537,7 +1566,7 @@ run_audit() {   # run_audit before|after
 # ============================================================================
 
 step_update() {
-    run apt-get -o DPkg::Lock::Timeout=600 update -q || { note "apt-get update failed"; return 1; }
+    apt_update || { note "apt-get update failed"; return 1; }
     local n
     n=$(apt-get -s dist-upgrade 2>/dev/null | grep -c '^Inst ' || true)
     if [[ $n -gt 0 ]]; then
@@ -1684,7 +1713,7 @@ step_docker() {
     if ! have docker; then
         info "installing Docker CE from download.docker.com"
         docker_repo "$distro" || return 1
-        run apt-get -o DPkg::Lock::Timeout=600 update -q
+        apt_update
         run apt-get install "${APT_OPTS[@]}" docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin \
             || { note "Docker install failed (is ${OS_CODENAME} supported by download.docker.com?)"; return 1; }
         run systemctl enable --now docker
@@ -2839,7 +2868,7 @@ EOF
         # build (1.4.x, whatever its version string says), gets the official release.
         if ! pkg_from crowdsec packagecloud.io/crowdsec/crowdsec/; then
             [[ -n "$cs_ver" ]] && info "replacing crowdsec ${cs_ver} (not from packagecloud.io) with the official release"
-            run apt-get -o DPkg::Lock::Timeout=600 update -q \
+            apt_update \
                 || { note "apt-get update failed - ${cs_left} (re-run with --only ips)"; return 1; }
             # apt-get update can succeed while a repository did not download: then apt would pick the old
             # distro/ESM crowdsec, which is what this step must never install
@@ -3378,7 +3407,7 @@ Pin: origin repos.influxdata.com
 Pin-Priority: 900
 EOF
     if ! pkg_installed telegraf; then
-        run apt-get -o DPkg::Lock::Timeout=600 update -q || { note "apt-get update failed"; return 1; }
+        apt_update || { note "apt-get update failed"; return 1; }
         pkg_install telegraf || return 1
         # the package starts it with a sample config pointing to localhost:8086 - keep it off until configured
         run systemctl disable --now telegraf
@@ -3518,7 +3547,7 @@ step_cloudflared() {
     else
         if ! have cloudflared; then
             cloudflared_repo || { note "cloudflared not installed: ${PANEL_LABEL} cannot use the tunnel yet"; return 1; }
-            run apt-get -o DPkg::Lock::Timeout=600 update -q
+            apt_update
             pkg_install cloudflared || return 1
         fi
         run_secret "$CLOUDFLARED_TOKEN" cloudflared service install "$CLOUDFLARED_TOKEN" || { note "cloudflared service install failed"; return 1; }
