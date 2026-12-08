@@ -3760,6 +3760,9 @@ EOF
 # daily scan only from /etc/cron.daily/rkhunter and has no systemd timer, and the Debian 12 and 13 cloud
 # images have no cron (issue #256): without one of these, step_rkhunter adds server-prep-rkhunter.timer,
 # which runs that same script. server-audit.sh (mon.rkhunter) has the same list.
+# Limit: a daemon counts when its binary is there (apt remove deletes it), not when its unit is enabled: a
+# disabled or masked cron gets no timer, and systemd-cron (no /usr/sbin/cron, runs /etc/cron.daily from its
+# own timers) would get a second daily scan. Neither case is on the supported cloud images.
 CRON_DAEMONS=(/usr/sbin/cron /usr/sbin/anacron)
 
 cron_daemon() {   # cron_daemon: true when a cron daemon of CRON_DAEMONS is installed

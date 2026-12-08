@@ -1727,6 +1727,9 @@ fi
 # nothing runs that script. The package has no systemd timer and Debian's cloud images have no cron:
 # without cron or anacron (the DAEMONs, CRON_DAEMONS in server-prep.sh), the rkhunter step adds the
 # timer (issue #256). Test: tests/rkhunter-daily.sh.
+# Limit: a DAEMON counts when its binary is there (apt remove deletes it), not when its unit is enabled, so a
+# disabled or masked cron still reads as "cron"; systemd-cron (no /usr/sbin/cron) is not seen. Neither case
+# is on the supported cloud images.
 rkhunter_daily() {
     local defaults="$1" daemon on
     shift
