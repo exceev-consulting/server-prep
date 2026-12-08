@@ -283,6 +283,7 @@ MADISON=""
 
 ran() { local c; for c in "${RAN[@]}"; do [[ "$c" == *"$1"* ]] && return 0; done; return 1; }
 ran_exact() { local c; for c in "${RAN[@]}"; do [[ "$c" == "$1" ]] && return 0; done; return 1; }
+updates() { local c n=0; for c in "${RAN[@]}"; do [[ "$c" == "apt-get "*" update"* ]] && n=$((n + 1)); done; echo "$n"; }
 expect_step() {   # expect_step LABEL FUNCTION WANT_STATUS [WANT_NOTE]
     local label="$1" fn="$2" want="$3" want_note="${4:-}" status=0
     STEP_CHANGED=0; STEP_NOTES=""; MANUAL_TODO=(); KEYS=(); RAN=(); SECRETS=(); SLEPT=()
@@ -314,6 +315,16 @@ grep -qxF 'Pin: origin download.docker.com' "$tmp/written-docker" && grep -qxF '
     fail "docker: no 900 pin for download.docker.com"
 ran 'apt-get install' || fail "docker: a dry run does not show the Docker install"
 pass 'docker: signed-by source on the checked key, pinned at 900'
+# A mirror sync on every try (issue #241): the step warns and installs from the lists already on the server. It
+# adds no note to re-run it: the step passes, so its details must not say so.
+UPDATE_SYNC=3
+expect_step 'docker: a mirror sync on every try warns and installs anyway' step_docker 0 'Docker CE installed'
+[[ $(updates) -eq 3 ]] || fail "docker: $(updates) apt-get update tries, want 3"
+ran 'apt-get install' || fail "docker: Docker not installed after apt-get update failed"
+[[ "$STEP_NOTES" != *'still changed while it was downloaded'* ]] || fail "docker: notes '$STEP_NOTES' say to re-run a step that passed"
+grep -q 'installing from the lists already on the server' "$tmp/out" || fail "docker: no warning that apt-get update failed"
+UPDATE_SYNC=0
+pass 'docker: a failed apt-get update leaves no note to re-run the step'
 
 # Docker already installed: from download.docker.com for this release, its key is checked and it is pinned;
 # another Docker is left alone
@@ -362,16 +373,15 @@ pass 'ips: no source and no install when the key check fails'
 KEY_RC=0; UPDATE_RC=100
 expect_step 'ips: a failed apt-get update FAILS the step' step_ips 1 'apt-get update failed'
 ran_exact "$cs_install" && fail "ips: crowdsec installed although apt-get update failed"
-updates() { local c n=0; for c in "${RAN[@]}"; do [[ "$c" == "apt-get "*" update"* ]] && n=$((n + 1)); done; echo "$n"; }
 [[ $(updates) -eq 1 && ${#SLEPT[@]} -eq 0 ]] ||
     fail "ips: an apt-get update error that is not a mirror sync was tried $(updates) times (waits: ${SLEPT[*]})"
 UPDATE_RC=0
 # A mirror being synced (issue #241): apt_update tries again, 30 s then 60 s later, and gives up after 3 tries
 UPDATE_SYNC=3
-expect_step 'ips: a mirror sync on every try FAILS the step after 3 tries' step_ips 1 'still changed while it was downloaded after 3 tries'
+expect_step 'ips: a mirror sync on every try FAILS the step after 3 tries' step_ips 1 'apt-get update failed'
 [[ $(updates) -eq 3 && "${SLEPT[*]}" == "30 60" ]] || fail "ips: $(updates) apt-get update tries, waits '${SLEPT[*]}', want 3 and '30 60'"
 ran_exact "$cs_install" && fail "ips: crowdsec installed although apt-get update failed"
-[[ "$STEP_NOTES" == *'apt-get update failed'* ]] || fail "ips: notes '$STEP_NOTES' do not say apt-get update failed"
+grep -q 'still changed while it was downloaded after 3 tries' "$tmp/out" || fail "ips: no warning after the third try"
 UPDATE_SYNC=0
 
 MADISON=' crowdsec |   1.4.6-10 | http://deb.debian.org/debian trixie/main amd64 Packages'
@@ -490,6 +500,13 @@ grep -qxF 'Package: cloudflared' "$tmp/written-cloudflared" && grep -qxF 'Pin: o
     grep -qxF 'Pin-Priority: 900' "$tmp/written-cloudflared" || fail "cloudflared: no 900 pin for pkg.cloudflare.com"
 [[ ${#SECRETS[@]} -eq 1 ]] || fail "cloudflared: the service install was not run through run_secret"
 pass 'cloudflared: signed-by source in /etc/apt/keyrings, pinned at 900'
+UPDATE_SYNC=3
+expect_step 'cloudflared: a mirror sync on every try warns and installs anyway' step_cloudflared 0 'cloudflared tunnel service installed'
+[[ $(updates) -eq 3 && ${#SECRETS[@]} -eq 1 ]] || fail "cloudflared: $(updates) apt-get update tries, service installs: ${#SECRETS[@]}"
+[[ "$STEP_NOTES" != *'still changed while it was downloaded'* ]] || fail "cloudflared: notes '$STEP_NOTES' say to re-run a step that passed"
+grep -q 'installing from the lists already on the server' "$tmp/out" || fail "cloudflared: no warning that apt-get update failed"
+UPDATE_SYNC=0
+pass 'cloudflared: a failed apt-get update leaves no note to re-run the step'
 
 # cloudflared installed by an earlier run (key in /usr/share/keyrings, no pin): checked and pinned on a re-run
 have() { [[ $1 == cloudflared ]]; }

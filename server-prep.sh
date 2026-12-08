@@ -933,7 +933,9 @@ pkg_available() { apt-cache show "$1" >/dev/null 2>&1; }
 # often gets an index that matches (repos.influxdata.com and security.ubuntu.com, issue #241). APT_UPDATE_WAITS
 # holds the seconds to wait before each new try. Any other error fails at once. apt runs in the C locale, so its
 # message reads the same on a server set to another language; the message is read back from the log, where run
-# writes apt's output. Returns the status of the last try.
+# writes apt's output. Returns the status of the last try. It adds no step note, only a warning after the last
+# try: the caller says what failed. The docker and cloudflared steps go on with the lists already on the server,
+# so a note to re-run them would stay in the details of a step that passed.
 APT_UPDATE_WAITS=(30 60)
 apt_update() {
     local from rc try=1 wait
@@ -947,7 +949,7 @@ apt_update() {
         tail -c "+$((from + 1))" "$LOG_FILE" 2>/dev/null | grep -qE 'Mirror sync in progress|Hash Sum mismatch' \
             || return "$rc"
         if [[ $wait == last ]]; then
-            note "an apt index still changed while it was downloaded after ${try} tries (mirror sync in progress?): re-run this step later"
+            warn "apt-get update: an index still changed while it was downloaded after ${try} tries (mirror sync in progress?): if this step fails, re-run it later"
             return "$rc"
         fi
         warn "apt-get update: an index changed while it was downloaded (mirror sync in progress?), trying again in ${wait} s"
@@ -1724,7 +1726,7 @@ step_docker() {
     if ! have docker; then
         info "installing Docker CE from download.docker.com"
         docker_repo "$distro" || return 1
-        apt_update
+        apt_update || warn "apt-get update failed, installing from the lists already on the server"
         run apt-get install "${APT_OPTS[@]}" docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin \
             || { note "Docker install failed (is ${OS_CODENAME} supported by download.docker.com?)"; return 1; }
         run systemctl enable --now docker
@@ -4080,7 +4082,7 @@ step_cloudflared() {
     else
         if ! have cloudflared; then
             cloudflared_repo || { note "cloudflared not installed: ${PANEL_LABEL} cannot use the tunnel yet"; return 1; }
-            apt_update
+            apt_update || warn "apt-get update failed, installing from the lists already on the server"
             pkg_install cloudflared || return 1
         fi
         run_secret "$CLOUDFLARED_TOKEN" cloudflared service install "$CLOUDFLARED_TOKEN" || { note "cloudflared service install failed"; return 1; }

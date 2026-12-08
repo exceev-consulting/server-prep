@@ -34,7 +34,8 @@ Highlights of each release. The full list of merged pull requests is in each
   `Hash Sum mismatch`), as InfluxData's repository and Ubuntu's security mirror do for a while after they publish
   ([#241](https://github.com/exceev-consulting/server-prep/issues/241)). `apt-get update` is now tried again 30 s, then
   60 s later, only for those two errors, and the run shows a warning before each new try. When the third try fails
-  too, the step fails as before, with a note to re-run it later.
+  too, the run warns to re-run the step later and the step fails as before (the `docker` and `cloudflared` steps go
+  on with the package lists already on the server, as before).
 - Security: `server-prep.sh --yes` answered yes to every question, even the safety ones whose default is no, and
   closed the old SSH port without any login test ([#65](https://github.com/exceev-consulting/server-prep/issues/65)).
   It went on with the SSH step when the admin had no SSH key (only the console could log in afterwards), restarted

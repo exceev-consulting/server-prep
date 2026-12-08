@@ -417,7 +417,9 @@ fake_apt() {
     as_script apt_update >"$BATS_TEST_TMPDIR/out" || rc=$?
     [[ $rc -eq 100 ]]
     [[ $APT_CALLS -eq 3 && ${SLEPT[*]} == '30 60' ]]
-    [[ $STEP_NOTES == *'still changed while it was downloaded after 3 tries'*'re-run this step later'* ]]
+    grep -qF 'still changed while it was downloaded after 3 tries' "$BATS_TEST_TMPDIR/out"
+    # a warning only: the caller adds the step note (docker and cloudflared go on, so they add none)
+    [[ -z $STEP_NOTES ]]
 }
 
 @test "apt_update: any other error fails at once, with no wait and no note" {
