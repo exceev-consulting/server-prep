@@ -254,7 +254,7 @@ check_audit_clean() {   # 0 FAIL, and the checks a prepared server must pass
     for id in ssh.root_login ssh.password_auth ssh.port ssh.max_auth ssh.allow_users ssh.dropin_override fw.status \
         fw.docker_bypass net.exposure ips.fail2ban ips.crowdsec ips.crowdsec_bouncer ips.f2b_sshd_jail ips.f2b_ignoreip \
         upd.unattended upd.third_party upd.repo_keys acc.sudo_log acc.password_policy acc.password_dict kern.sysctl mon.auditd \
-        dock.log_rotation res.swap panel.root_key; do
+        mon.rkhunter dock.log_rotation res.swap panel.root_key; do
         st="$(audit_status "$id")"
         check_eq "$id passes" "$st" PASS
     done
@@ -493,6 +493,16 @@ sc_prep_run() {
     as_root 'f=/etc/aide/aide.conf.d/99_server-prep; r=/etc/audit/rules.d/50-server-prep.rules
         test -f "$f" && test -f "$r" && ! grep -qiE "openship|openresty|letsencrypt" "$f" "$r"' < /dev/null
     check "a Coolify run adds no Openship lines to AIDE or auditd" $?
+    # issue #256: rkhunter's package scans only from cron, and Debian's cloud images have no cron
+    v="$(as_root 'if test -x /usr/sbin/cron || test -x /usr/sbin/anacron; then echo cron
+        else systemctl is-enabled server-prep-rkhunter.timer; fi' < /dev/null 2>&1)"
+    [[ $v == cron || $v == enabled ]]
+    check "rkhunter's daily scan is scheduled (cron, or server-prep-rkhunter.timer without cron)" $? "${v:0:200}"
+    if [[ $v == enabled ]]; then
+        v="$(SSH_LIMIT=900 as_root 'n=$(grep -cs "Start date" /var/log/rkhunter.log); systemctl start server-prep-rkhunter.service
+            m=$(grep -cs "Start date" /var/log/rkhunter.log); echo $((${m:-0} - ${n:-0}))' < /dev/null 2>&1)"
+        check_eq "server-prep-rkhunter.service runs one rkhunter scan (/var/log/rkhunter.log)" "$v" 1
+    fi
     [[ $CHANNEL == root ]] && PREP_DONE=1
     [[ $PREP_DONE -eq 1 ]]; check "the panel key logs in as root on port 822" $?
     finish

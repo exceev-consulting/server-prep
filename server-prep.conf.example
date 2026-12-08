@@ -54,7 +54,7 @@ LAPTOP_MODE="auto"                       # auto|yes|no - ignore lid close, disab
 
 # --- Monitoring extras -------------------------------------------------------
 INSTALL_AUDITD="yes"
-INSTALL_RKHUNTER="yes"
+INSTALL_RKHUNTER="yes"                   # daily rootkit scan: by cron, or by a systemd timer when there is no cron
 INSTALL_AIDE="yes"
 INSTALL_ENDLESSH="yes"                   # tarpit on 22 once SSH has moved
 INSTALL_TELEGRAF="yes"                   # InfluxDB metrics agent, installed from InfluxData repo, left stopped

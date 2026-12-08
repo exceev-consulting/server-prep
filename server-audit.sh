@@ -1721,9 +1721,44 @@ else
     result mon.auditd WARN "auditd" "Not running - no audit trail of sensitive changes" "apt install auditd"
 fi
 
+# rkhunter_daily DEFAULTS DAEMON...: prints how rkhunter's daily scan starts, "cron" or
+# "server-prep-rkhunter.timer". It prints "off" and fails when the package's daily script would not scan
+# (CRON_DAILY_RUN in the DEFAULTS file is not true, Debian's default), and prints nothing and fails when
+# nothing runs that script. The package has no systemd timer and Debian's cloud images have no cron:
+# without cron or anacron (the DAEMONs, CRON_DAEMONS in server-prep.sh), the rkhunter step adds the
+# timer (issue #256). Test: tests/rkhunter-daily.sh.
+rkhunter_daily() {
+    local defaults="$1" daemon on
+    shift
+    # /etc/cron.daily/rkhunter sources the file and scans when the value starts with y or t
+    on=$(sed -nE 's/^[[:space:]]*CRON_DAILY_RUN=["'\'']?([^"'\'']*).*$/\1/p' "$defaults" 2>/dev/null | tail -n 1)
+    if [[ $on != [YyTt]* ]]; then
+        printf 'off\n'
+        return 1
+    fi
+    for daemon in "$@"; do
+        if [[ -x $daemon ]]; then
+            printf 'cron\n'
+            return 0
+        fi
+    done
+    if systemctl is-enabled --quiet server-prep-rkhunter.timer 2>/dev/null; then
+        printf 'server-prep-rkhunter.timer\n'
+        return 0
+    fi
+    return 1
+}
+
 # step: rkhunter
 if have rkhunter; then
-    result mon.rkhunter PASS "rkhunter" "Installed"
+    rk_fix="sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only rkhunter --yes"
+    if rk_daily=$(rkhunter_daily /etc/default/rkhunter /usr/sbin/cron /usr/sbin/anacron); then
+        result mon.rkhunter PASS "rkhunter" "Installed, daily scan by ${rk_daily}"
+    elif [[ $rk_daily == off ]]; then
+        result mon.rkhunter WARN "rkhunter" "Installed, but its daily scan is off (CRON_DAILY_RUN in /etc/default/rkhunter)" "$rk_fix"
+    else
+        result mon.rkhunter WARN "rkhunter" "Installed, but no daily scan runs: no cron, and server-prep-rkhunter.timer is not on" "$rk_fix"
+    fi
 else
     result mon.rkhunter WARN "rkhunter" "Not installed (rootkit scanner)" "apt install rkhunter"
 fi

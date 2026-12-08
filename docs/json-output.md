@@ -259,7 +259,7 @@ not a FAIL. The id's prefix is not always its category: `net.exposure` is in `fi
 | Id | What it checks | Statuses | When it appears |
 |---|---|---|---|
 | `mon.auditd` | auditd is running | PASS, WARN | always |
-| `mon.rkhunter` | rkhunter is installed | PASS, WARN | always |
+| `mon.rkhunter` | rkhunter is installed and its daily scan runs (`CRON_DAILY_RUN="true"`, started by cron or by `server-prep-rkhunter.timer`) | PASS, WARN | always |
 | `mon.aide` | the AIDE database exists | PASS, WARN | always |
 | `mon.auditd_panel` | auditd watches the Openship SSH key folders (`ausearch -k panel`) | INFO | an Openship SSH key folder exists and auditd is running |
 | `mon.aide_panel` | AIDE leaves out Openship's deploy files and still checks its SSH key folders | INFO | `/var/lib/openship` or `/etc/openship` exists and AIDE is installed |
