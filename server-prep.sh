@@ -940,7 +940,7 @@ APT_UPDATE_WAITS=(30 60)
 apt_update() {
     local from rc try=1 wait
     for wait in "${APT_UPDATE_WAITS[@]}" last; do
-        from="$(stat -c %s "$LOG_FILE" 2>/dev/null || echo 0)"
+        from="$(wc -c 2>/dev/null <"$LOG_FILE" || echo 0)"
         LC_ALL=C run apt-get -o DPkg::Lock::Timeout=600 update -q; rc=$?
         if [[ $rc -eq 0 ]]; then
             [[ $try -gt 1 ]] && info "apt-get update passed on try ${try}"
