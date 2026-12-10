@@ -3,7 +3,8 @@
 # Tests the third-party apt key check of issue #70: apt_repo_key with a fake curl and a fake gpg, the removal of a
 # second source for the same repository (drop_other_sources), the origin test of an installed package (pkg_from),
 # then the docker, ips (CrowdSec), telegraf and cloudflared steps with apt_repo_key and every command that would
-# reach the host replaced. No root, no network, and the host is not changed.
+# reach the host replaced, including their apt-get update tries when a mirror is being synced (apt_update, issue
+# #241). No root, no network, and the host is not changed.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -227,14 +228,25 @@ rm -f "$APT_SOURCES" "$D"/*
 
 # --- the steps ---------------------------------------------------------------------------------------------
 # apt_repo_key is tested above: here it only records its arguments and returns KEY_RC. `run` records the
-# command; an "apt-get ... update" returns UPDATE_RC. Every other command that would reach the host is a stub.
+# command; an "apt-get ... update" returns UPDATE_RC, after UPDATE_SYNC tries that fail with apt's mirror sync
+# error (issue #241, written to the log, where apt_update reads it). sleep records its argument and waits for
+# nothing. Every other command that would reach the host is a stub.
 # INSTALLED is the "package version" list of installed packages; MADISON is what `apt-cache madison` prints.
-KEY_RC=0; UPDATE_RC=0; MADISON=""; INSTALLED=()
-KEYS=(); RAN=(); SECRETS=()
+KEY_RC=0; UPDATE_RC=0; UPDATE_SYNC=0; MADISON=""; INSTALLED=()
+KEYS=(); RAN=(); SECRETS=(); SLEPT=()
+MIRROR_SYNC='E: Failed to fetch https://apt.example.com/dists/stable/main/binary-amd64/Packages.gz  File has unexpected size (34093 != 33985). Mirror sync in progress? [IP: 203.0.113.10 443]'
 apt_repo_key() { KEYS+=("$*"); return "$KEY_RC"; }
+sleep() { SLEPT+=("$1"); }
 run() {
     RAN+=("$*")
-    [[ "$*" == "apt-get "*" update"* ]] && return "$UPDATE_RC"
+    if [[ "$*" == "apt-get "*" update"* ]]; then
+        if [[ $UPDATE_SYNC -gt 0 ]]; then
+            UPDATE_SYNC=$((UPDATE_SYNC - 1))
+            printf '%s\n' "$MIRROR_SYNC" >> "$LOG_FILE"
+            return 100
+        fi
+        return "$UPDATE_RC"
+    fi
     # INSTALL_SETS="pkg version": what apt-get install leaves installed (unset: nothing changes)
     [[ "$*" == "apt-get install"* && -n "${INSTALL_SETS:-}" ]] && INSTALLED=("$INSTALL_SETS" "${INSTALLED[@]:1}")
     return 0
@@ -271,9 +283,10 @@ MADISON=""
 
 ran() { local c; for c in "${RAN[@]}"; do [[ "$c" == *"$1"* ]] && return 0; done; return 1; }
 ran_exact() { local c; for c in "${RAN[@]}"; do [[ "$c" == "$1" ]] && return 0; done; return 1; }
+updates() { local c n=0; for c in "${RAN[@]}"; do [[ "$c" == "apt-get "*" update"* ]] && n=$((n + 1)); done; echo "$n"; }
 expect_step() {   # expect_step LABEL FUNCTION WANT_STATUS [WANT_NOTE]
     local label="$1" fn="$2" want="$3" want_note="${4:-}" status=0
-    STEP_CHANGED=0; STEP_NOTES=""; MANUAL_TODO=(); KEYS=(); RAN=(); SECRETS=()
+    STEP_CHANGED=0; STEP_NOTES=""; MANUAL_TODO=(); KEYS=(); RAN=(); SECRETS=(); SLEPT=()
     rm -f "$tmp"/written-*
     "$fn" > "$tmp/out" 2>&1 || status=$?
     [[ $status -eq $want ]] || fail "$label: status $status, want $want (notes: $STEP_NOTES)"
@@ -302,6 +315,16 @@ grep -qxF 'Pin: origin download.docker.com' "$tmp/written-docker" && grep -qxF '
     fail "docker: no 900 pin for download.docker.com"
 ran 'apt-get install' || fail "docker: a dry run does not show the Docker install"
 pass 'docker: signed-by source on the checked key, pinned at 900'
+# A mirror sync on every try (issue #241): the step warns and installs from the lists already on the server. It
+# adds no note to re-run it: the step passes, so its details must not say so.
+UPDATE_SYNC=3
+expect_step 'docker: a mirror sync on every try warns and installs anyway' step_docker 0 'Docker CE installed'
+[[ $(updates) -eq 3 ]] || fail "docker: $(updates) apt-get update tries, want 3"
+ran 'apt-get install' || fail "docker: Docker not installed after apt-get update failed"
+[[ "$STEP_NOTES" != *'still changed while it was downloaded'* ]] || fail "docker: notes '$STEP_NOTES' say to re-run a step that passed"
+grep -q 'installing from the lists already on the server' "$tmp/out" || fail "docker: no warning that apt-get update failed"
+UPDATE_SYNC=0
+pass 'docker: a failed apt-get update leaves no note to re-run the step'
 
 # Docker already installed: from download.docker.com for this release, its key is checked and it is pinned;
 # another Docker is left alone
@@ -350,7 +373,16 @@ pass 'ips: no source and no install when the key check fails'
 KEY_RC=0; UPDATE_RC=100
 expect_step 'ips: a failed apt-get update FAILS the step' step_ips 1 'apt-get update failed'
 ran_exact "$cs_install" && fail "ips: crowdsec installed although apt-get update failed"
+[[ $(updates) -eq 1 && ${#SLEPT[@]} -eq 0 ]] ||
+    fail "ips: an apt-get update error that is not a mirror sync was tried $(updates) times (waits: ${SLEPT[*]})"
 UPDATE_RC=0
+# A mirror being synced (issue #241): apt_update tries again, 30 s then 60 s later, and gives up after 3 tries
+UPDATE_SYNC=3
+expect_step 'ips: a mirror sync on every try FAILS the step after 3 tries' step_ips 1 'apt-get update failed'
+[[ $(updates) -eq 3 && "${SLEPT[*]}" == "30 60" ]] || fail "ips: $(updates) apt-get update tries, waits '${SLEPT[*]}', want 3 and '30 60'"
+ran_exact "$cs_install" && fail "ips: crowdsec installed although apt-get update failed"
+grep -q 'still changed while it was downloaded after 3 tries' "$tmp/out" || fail "ips: no warning after the third try"
+UPDATE_SYNC=0
 
 MADISON=' crowdsec |   1.4.6-10 | http://deb.debian.org/debian trixie/main amd64 Packages'
 expect_step 'ips: no crowdsec from packagecloud FAILS instead of installing the distro one' step_ips 1 'not installing the distro one'
@@ -441,6 +473,14 @@ expect_step 'telegraf: dry run with the checked key' step_telegraf 0
 [[ "${KEYS[0]:-}" == "InfluxData https://repos.influxdata.com/influxdata-archive.key 24C975CBA61A024EE1B631787C3D57159FC2F927 /etc/apt/keyrings/influxdata-archive.gpg" ]] ||
     fail "telegraf: apt_repo_key got '${KEYS[0]:-}'"
 DRY_RUN=0
+# InfluxData's index out of sync for one try (issue #241): the step waits 30 s, tries again and installs telegraf
+UPDATE_SYNC=1
+expect_step 'telegraf: one mirror sync error, then apt-get update passes' step_telegraf 0
+[[ $(updates) -eq 2 && "${SLEPT[*]}" == 30 ]] || fail "telegraf: $(updates) apt-get update tries, waits '${SLEPT[*]}', want 2 and '30'"
+ran 'systemctl disable --now telegraf' || fail "telegraf: not installed after the second apt-get update passed"
+grep -q 'mirror sync in progress?), trying again in 30 s' "$tmp/out" || fail "telegraf: no warning before the second try"
+[[ $UPDATE_SYNC -eq 0 ]] || fail "telegraf: the mirror sync try was not used"
+pass 'telegraf: a mirror sync is tried again'
 
 # cloudflared
 PANEL_ACCESS=cloudflared; CLOUDFLARED_TOKEN=test-token
@@ -460,6 +500,13 @@ grep -qxF 'Package: cloudflared' "$tmp/written-cloudflared" && grep -qxF 'Pin: o
     grep -qxF 'Pin-Priority: 900' "$tmp/written-cloudflared" || fail "cloudflared: no 900 pin for pkg.cloudflare.com"
 [[ ${#SECRETS[@]} -eq 1 ]] || fail "cloudflared: the service install was not run through run_secret"
 pass 'cloudflared: signed-by source in /etc/apt/keyrings, pinned at 900'
+UPDATE_SYNC=3
+expect_step 'cloudflared: a mirror sync on every try warns and installs anyway' step_cloudflared 0 'cloudflared tunnel service installed'
+[[ $(updates) -eq 3 && ${#SECRETS[@]} -eq 1 ]] || fail "cloudflared: $(updates) apt-get update tries, service installs: ${#SECRETS[@]}"
+[[ "$STEP_NOTES" != *'still changed while it was downloaded'* ]] || fail "cloudflared: notes '$STEP_NOTES' say to re-run a step that passed"
+grep -q 'installing from the lists already on the server' "$tmp/out" || fail "cloudflared: no warning that apt-get update failed"
+UPDATE_SYNC=0
+pass 'cloudflared: a failed apt-get update leaves no note to re-run the step'
 
 # cloudflared installed by an earlier run (key in /usr/share/keyrings, no pin): checked and pinned on a re-run
 have() { [[ $1 == cloudflared ]]; }

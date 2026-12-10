@@ -4,7 +4,7 @@
 # shellcheck disable=SC2034
 #
 # Unit tests of the server-prep.sh helpers: the source guard, --list-steps, yes_, step_selected,
-# valid_pubkey, write_file, set_kv, compute_root_sources, add_key and the config loading. No root:
+# valid_pubkey, write_file, set_kv, compute_root_sources, add_key, apt_update and the config loading. No root:
 # every file they write is under $BATS_TEST_TMPDIR, and nothing on the host changes (helpers.bash).
 #
 # Run: ./scripts/check.sh --only tests   (with the pinned bats-core), or bats tests/unit
@@ -366,6 +366,98 @@ reset_bookkeeping() {
 
     as_script add_key "$user" "$file" "$key" "$from"
     [[ $(cat "$file") == "$other"$'\n'"$from $key" ]]
+}
+
+# --- apt_update ---------------------------------------------------------------
+# apt-get is a function here: call N prints APT_SAYS[N] and returns APT_RCS[N] (the last entry repeats),
+# and records the LC_ALL it got. sleep records its argument and waits for nothing.
+
+MIRROR_SYNC='E: Failed to fetch https://apt.example.com/dists/stable/main/binary-amd64/Packages.gz  File has unexpected size (34093 != 33985). Mirror sync in progress? [IP: 203.0.113.10 443]'
+HASH_SUM='E: Failed to fetch https://apt.example.com/dists/stable/main/binary-amd64/by-hash/SHA256/0a1b  Hash Sum mismatch'
+NO_RELEASE="E: The repository 'https://apt.example.com stable Release' does not have a Release file."
+
+fake_apt() {
+    APT_CALLS=0
+    APT_LOCALES=()
+    SLEPT=()
+    apt-get() {
+        local i=$((APT_CALLS < ${#APT_RCS[@]} ? APT_CALLS : ${#APT_RCS[@]} - 1))
+        APT_CALLS=$((APT_CALLS + 1))
+        APT_LOCALES+=("${LC_ALL:-}")
+        printf '%s\n' "${APT_SAYS[i]}"
+        return "${APT_RCS[i]}"
+    }
+    sleep() { SLEPT+=("$1"); }
+}
+
+@test "apt_update: one try when apt-get update passes" {
+    fake_apt
+    APT_SAYS=('Hit:1 https://apt.example.com stable InRelease') APT_RCS=(0)
+    as_script apt_update >"$BATS_TEST_TMPDIR/out"
+    [[ $APT_CALLS -eq 1 && ${#SLEPT[@]} -eq 0 ]]
+    [[ -z $STEP_NOTES ]]
+    grep -qF 'Hit:1 https://apt.example.com stable InRelease' "$LOG_FILE"
+}
+
+@test "apt_update: a mirror sync is tried again 30 s later, and passes" {
+    fake_apt
+    APT_SAYS=("$MIRROR_SYNC" 'Hit:1 https://apt.example.com stable InRelease') APT_RCS=(100 0)
+    as_script apt_update >"$BATS_TEST_TMPDIR/out"
+    [[ $APT_CALLS -eq 2 && ${SLEPT[*]} == 30 ]]
+    grep -qF 'trying again in 30 s' "$BATS_TEST_TMPDIR/out"
+    grep -qF 'apt-get update passed on try 2' "$BATS_TEST_TMPDIR/out"
+    # a pass after a retry adds no note: the step's details stay what they were
+    [[ -z $STEP_NOTES ]]
+}
+
+@test "apt_update: a Hash Sum mismatch on every try fails after 3 tries, 30 s then 60 s apart" {
+    local rc=0
+    fake_apt
+    APT_SAYS=("$HASH_SUM") APT_RCS=(100)
+    as_script apt_update >"$BATS_TEST_TMPDIR/out" || rc=$?
+    [[ $rc -eq 100 ]]
+    [[ $APT_CALLS -eq 3 && ${SLEPT[*]} == '30 60' ]]
+    grep -qF 'still changed while it was downloaded after 3 tries' "$BATS_TEST_TMPDIR/out"
+    # a warning only: the caller adds the step note (docker and cloudflared go on, so they add none)
+    [[ -z $STEP_NOTES ]]
+}
+
+@test "apt_update: any other error fails at once, with no wait and no note" {
+    local rc=0
+    fake_apt
+    APT_SAYS=("$NO_RELEASE") APT_RCS=(100)
+    as_script apt_update >"$BATS_TEST_TMPDIR/out" || rc=$?
+    [[ $rc -eq 100 ]]
+    [[ $APT_CALLS -eq 1 && ${#SLEPT[@]} -eq 0 ]]
+    [[ -z $STEP_NOTES ]]
+}
+
+@test "apt_update: a mirror sync error an earlier command left in the log does not count" {
+    local rc=0
+    fake_apt
+    printf '%s\n' "$MIRROR_SYNC" >"$LOG_FILE"
+    APT_SAYS=("$NO_RELEASE") APT_RCS=(100)
+    as_script apt_update >"$BATS_TEST_TMPDIR/out" || rc=$?
+    [[ $rc -eq 100 && $APT_CALLS -eq 1 && ${#SLEPT[@]} -eq 0 ]]
+}
+
+@test "apt_update: apt runs in the C locale on a server set to another language" {
+    fake_apt
+    APT_SAYS=("$MIRROR_SYNC" 'Hit:1 https://apt.example.com stable InRelease') APT_RCS=(100 0)
+    LC_ALL=fr_FR.UTF-8
+    as_script apt_update >"$BATS_TEST_TMPDIR/out"
+    [[ ${APT_LOCALES[*]} == 'C C' ]]
+    # the locale is apt's only: the script's own stays as it was
+    [[ $LC_ALL == fr_FR.UTF-8 ]]
+}
+
+@test "apt_update with DRY_RUN=1 runs nothing and shows the command" {
+    fake_apt
+    APT_SAYS=("$MIRROR_SYNC") APT_RCS=(100)
+    DRY_RUN=1
+    as_script apt_update >"$BATS_TEST_TMPDIR/out"
+    [[ $APT_CALLS -eq 0 && ${#SLEPT[@]} -eq 0 ]]
+    grep -qF '[dry-run] apt-get -o DPkg::Lock::Timeout=600 update -q' "$BATS_TEST_TMPDIR/out"
 }
 
 # --- Config loading -----------------------------------------------------------
