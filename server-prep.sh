@@ -3865,19 +3865,39 @@ cron_daemon() {   # cron_daemon: true when a cron daemon of CRON_DAEMONS is inst
     return 1
 }
 
+# rkhunter_ssh_root_user [SSHD_CONFIG]: the ALLOW_SSH_ROOT_USER value for rkhunter.conf.local. rkhunter 1.4.6
+# reads PermitRootLogin only from the main sshd_config, never from sshd_config.d/, and warns on every scan when
+# its last line there differs from ALLOW_SSH_ROOT_USER, or when there is none and the value is not "unset".
+# server-prep writes a PermitRootLogin line in that file only in the panel's root access block
+# (write_sshd_config): prohibit-password with the block, "unset" without it (issue #257). It reads the file,
+# not ROOT_SOURCES: the ssh step may be skipped, and --only rkhunter does not call compute_root_sources.
+# server-audit.sh (mon.rkhunter_config) checks what rkhunter will see.
+rkhunter_ssh_root_user() {
+    if grep -qs '^# BEGIN server-prep root access' "${1:-/etc/ssh/sshd_config}"; then
+        printf 'prohibit-password\n'
+    else
+        printf 'unset\n'
+    fi
+}
+
 step_rkhunter() {
     yes_ "$INSTALL_RKHUNTER" || return $SKIP_RC
     pkg_install rkhunter || return 1
-    local f=/etc/default/rkhunter
+    local f=/etc/default/rkhunter root_user
     set_kv "$f" CRON_DAILY_RUN '"true"' '='
     set_kv "$f" CRON_DB_UPDATE '"false"' '='
     set_kv "$f" APT_AUTOGEN '"true"' '='
-    write_file /etc/rkhunter.conf.local 644 <<'EOF'
+    root_user="$(rkhunter_ssh_root_user /etc/ssh/sshd_config)"
+    # ALLOWHIDDENFILE: systemd's stamp file (systemd-update-done.service) and the copy of resolv.conf that
+    # systemd-resolved keeps, on the Debian and Ubuntu images. rkhunter takes a path that does not exist.
+    write_file /etc/rkhunter.conf.local 644 <<EOF
 # Managed by server-prep.sh
 UPDATE_MIRRORS=0
 MIRRORS_MODE=1
 WEB_CMD=""
-ALLOW_SSH_ROOT_USER=prohibit-password
+ALLOW_SSH_ROOT_USER=${root_user}
+ALLOWHIDDENFILE=/etc/.updated
+ALLOWHIDDENFILE=/etc/.resolv.conf.systemd-resolved.bak
 PKGMGR=DPKG
 EOF
     run rkhunter --propupd --nocolors
@@ -4115,7 +4135,8 @@ reboot=$([ -f /var/run/reboot-required ] && echo "YES" || echo "no")
 f2b=$(fail2ban-client status sshd 2>/dev/null | awk -F: '/Total banned/{gsub(/ /,"",$2);print $2}')
 cs=$(cscli decisions list -o raw 2>/dev/null | tail -n +2 | wc -l)
 failed=$(systemctl --failed --no-legend | awk '{print $2}' | tr '\n' ' ')
-rk=$([ -r /var/log/rkhunter.log ] && grep -c 'Warning:' /var/log/rkhunter.log || true)
+# rkhunter's cron job appends to its log (--appendlog) until the weekly logrotate: count the last scan only
+rk=$([ -r /var/log/rkhunter.log ] && awk '/Info: Start date is/ {n = 0} /Warning:/ {n++} END {print n + 0}' /var/log/rkhunter.log)
 aide=$(journalctl -u dailyaidecheck --since "24 hours ago" 2>/dev/null | grep -oE '(added|removed|changed) entries: [0-9]+' | tr '\n' ' ')
 logins=$(journalctl --since "24 hours ago" SYSLOG_IDENTIFIER=sshd SYSLOG_IDENTIFIER=sshd-session 2>/dev/null | grep -c 'Accepted publickey')
 ctr=$(docker ps -q 2>/dev/null | wc -l)

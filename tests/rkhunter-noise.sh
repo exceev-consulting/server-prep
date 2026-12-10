@@ -1,0 +1,194 @@
+#!/usr/bin/env bash
+# shellcheck disable=SC2034
+# Tests the warnings rkhunter gave on every scan of a clean server (issue #257): the daily Telegram report's
+# count on sample logs (the last scan only), the audit's rkhunter_noise (mon.rkhunter_config) on sample files,
+# and the rkhunter.conf.local that step_rkhunter writes, with and without server-prep's root access block.
+# No root needed and nothing on the host changes.
+set -u
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+tmp="$(mktemp -d)"
+trap 'chmod -R u+rw "$tmp" 2>/dev/null; rm -rf "$tmp"' EXIT
+
+fail() { printf 'not ok: %s\n' "$*"; exit 1; }
+
+# ---------------------------------------------------------------------------
+# The daily report: the rk= line of server-prep-daily-report, run on a sample log.
+# ---------------------------------------------------------------------------
+rk_line="$(grep -E '^rk=.*/var/log/rkhunter\.log' "$SCRIPT_DIR/server-prep.sh")"
+[[ $(grep -c . <<<"$rk_line") -eq 1 ]] || fail "report: want one rk= line in server-prep.sh, found: $rk_line"
+grep -qF 'rkhunter warnings: ${rk:--}' "$SCRIPT_DIR/server-prep.sh" || fail "report: the message no longer shows \${rk:--}"
+LOG="$tmp/rkhunter.log"
+rk_line="${rk_line//\/var\/log\/rkhunter.log/$LOG}"
+
+# expect_count LABEL WANT   (writes nothing: set up $LOG first)
+expect_count() {
+    local rk=""
+    eval "$rk_line"
+    [[ ${rk:--} == "$2" ]] || fail "report: $1 shows '${rk:--}', want '$2'"
+    printf 'ok: report: %s shows rkhunter warnings: %s\n' "$1" "$2"
+}
+
+# One scan as rkhunter --cronjob --report-warnings-only --appendlog logs it: WARNINGS lines of warnings.
+scan() {
+    local i
+    printf '[06:25:01] Running Rootkit Hunter version 1.4.6 on web-01\n'
+    printf '[06:25:01] Info: Start date is Thu Dec 10 06:25:01 UTC 2026\n'
+    printf '[06:25:02] Checking for hidden files and directories [ Warning ]\n'
+    for ((i = 1; i <= $1; i++)); do
+        printf '[06:25:02] Warning: Hidden file found: /etc/.hidden%s: ASCII text\n' "$i"
+        printf '           Continuation line of the warning\n'
+    done
+    printf '[06:26:40] System checks summary\n'
+    printf '[06:26:40] Info: End date is Thu Dec 10 06:26:40 UTC 2026\n'
+}
+
+{ scan 3; scan 3; } > "$LOG"
+expect_count 'two appended scans of 3 warnings' 3
+{ scan 3; scan 3; scan 0; } > "$LOG"
+expect_count 'a clean last scan after two with warnings' 0
+{ scan 0; scan 2; } > "$LOG"
+expect_count 'a clean scan, then one with 2 warnings' 2
+scan 1 > "$LOG"
+expect_count 'one scan of 1 warning' 1
+: > "$LOG"
+expect_count 'an empty log' 0
+rm -f "$LOG"
+expect_count 'no log' -
+if [[ $(id -u) -ne 0 ]]; then
+    scan 3 > "$LOG"; chmod 000 "$LOG"
+    expect_count 'a log it cannot read' -
+    rm -f "$LOG"
+fi
+
+# ---------------------------------------------------------------------------
+# The audit: server-audit.sh runs its checks on load, so it cannot be sourced: load only the function.
+# ---------------------------------------------------------------------------
+eval "$(sed -n '/^rkhunter_noise() {/,/^}/p' "$SCRIPT_DIR/server-audit.sh")"
+declare -F rkhunter_noise >/dev/null || fail "rkhunter_noise not found in server-audit.sh"
+
+BLOCK='# BEGIN server-prep root access
+Match Address 100.64.0.0/10
+    PermitRootLogin prohibit-password
+# END server-prep root access'
+# Debian's and Ubuntu's sshd_config: PermitRootLogin commented out, the drop-ins first.
+STOCK='Include /etc/ssh/sshd_config.d/*.conf
+#PermitRootLogin prohibit-password
+KbdInteractiveAuthentication no'
+
+# sample ROOT: an empty fake / with the package's rkhunter.conf (ALLOW_SSH_ROOT_USER commented out)
+sample() {
+    rm -rf "$tmp/root"
+    mkdir -p "$tmp/root/etc/ssh"
+    printf '#ALLOW_SSH_ROOT_USER=no\nALLOWHIDDENFILE=/etc/.java\n' > "$tmp/root/etc/rkhunter.conf"
+}
+# expect_noise LABEL WANT_TEXT
+expect_noise() {
+    local out
+    out="$(rkhunter_noise "$tmp/root")"
+    [[ $out == "$2" ]] || fail "audit: $1 gives '$out', want '$2'"
+    printf 'ok: audit: %s gives %s\n' "$1" "${out:-nothing}"
+}
+NOT_SET='no PermitRootLogin line in /etc/ssh/sshd_config (rkhunter reads only that file), ALLOW_SSH_ROOT_USER is'
+
+# What the step wrote before the fix, on a Debian 13 server without a panel: the 3 warnings of the issue.
+sample
+printf '%s\n' "$STOCK" > "$tmp/root/etc/ssh/sshd_config"
+printf 'ALLOW_SSH_ROOT_USER=prohibit-password\n' > "$tmp/root/etc/rkhunter.conf.local"
+: > "$tmp/root/etc/.updated"; : > "$tmp/root/etc/.resolv.conf.systemd-resolved.bak"
+expect_noise 'the old settings without a panel' "$NOT_SET prohibit-password
+hidden file /etc/.updated is not in ALLOWHIDDENFILE
+hidden file /etc/.resolv.conf.systemd-resolved.bak is not in ALLOWHIDDENFILE"
+# rkhunter's own default when no file sets it is "no"
+printf '' > "$tmp/root/etc/rkhunter.conf.local"
+rm -f "$tmp/root/etc/.updated" "$tmp/root/etc/.resolv.conf.systemd-resolved.bak"
+expect_noise 'no ALLOW_SSH_ROOT_USER anywhere' "$NOT_SET no"
+printf 'ALLOW_SSH_ROOT_USER=unset\n' > "$tmp/root/etc/rkhunter.conf.local"
+expect_noise 'ALLOW_SSH_ROOT_USER=unset without a line' ''
+# with the panel's block: its line is the last one, and must match
+printf '%s\n\n%s\n' "$STOCK" "$BLOCK" > "$tmp/root/etc/ssh/sshd_config"
+expect_noise 'the block and ALLOW_SSH_ROOT_USER=unset' 'PermitRootLogin is prohibit-password in /etc/ssh/sshd_config, ALLOW_SSH_ROOT_USER is unset'
+printf 'ALLOW_SSH_ROOT_USER="Prohibit-Password"\n' > "$tmp/root/etc/rkhunter.conf.local"
+expect_noise 'the block and ALLOW_SSH_ROOT_USER="Prohibit-Password" (quotes, case)' ''
+# rkhunter takes the last value of rkhunter.conf, rkhunter.conf.local, then rkhunter.d/*.conf
+mkdir -p "$tmp/root/etc/rkhunter.d"
+printf 'ALLOW_SSH_ROOT_USER=no\n' > "$tmp/root/etc/rkhunter.d/local.conf"
+expect_noise 'rkhunter.d/ sets another value last' 'PermitRootLogin is prohibit-password in /etc/ssh/sshd_config, ALLOW_SSH_ROOT_USER is no'
+rm -r "$tmp/root/etc/rkhunter.d"
+# the last PermitRootLogin line counts, whatever its case, with = or spaces
+printf 'PERMITROOTLOGIN=yes # comment\n' >> "$tmp/root/etc/ssh/sshd_config"
+expect_noise 'a later PERMITROOTLOGIN=yes' 'PermitRootLogin is yes in /etc/ssh/sshd_config, ALLOW_SSH_ROOT_USER is prohibit-password'
+# no sshd_config (no openssh-server): rkhunter has nothing to compare
+rm -f "$tmp/root/etc/ssh/sshd_config"
+expect_noise 'no sshd_config' ''
+# the hidden files: listed when they exist and no ALLOWHIDDENFILE names them; wildcards count
+sample
+: > "$tmp/root/etc/.updated"
+printf 'ALLOW_SSH_ROOT_USER=unset\n' > "$tmp/root/etc/rkhunter.conf.local"
+expect_noise '/etc/.updated, not whitelisted' 'hidden file /etc/.updated is not in ALLOWHIDDENFILE'
+printf 'ALLOW_SSH_ROOT_USER=unset\nALLOWHIDDENFILE="/etc/.upd*"\n' > "$tmp/root/etc/rkhunter.conf.local"
+expect_noise '/etc/.updated and ALLOWHIDDENFILE="/etc/.upd*"' ''
+printf 'ALLOW_SSH_ROOT_USER=unset\nALLOWHIDDENFILE=/etc/.java /etc/.updated\n' > "$tmp/root/etc/rkhunter.conf.local"
+expect_noise '/etc/.updated in a space-separated ALLOWHIDDENFILE' ''
+
+# ---------------------------------------------------------------------------
+# The step: load the real functions without starting a run (see tests/exit-status.sh).
+# ---------------------------------------------------------------------------
+# shellcheck disable=SC1091
+. "$SCRIPT_DIR/server-prep.sh" --yes
+LOG_FILE="$tmp/run.log"
+DRY_RUN=0
+INSTALL_RKHUNTER=yes
+ONLY=""; SKIP=""
+
+# rkhunter_ssh_root_user: prohibit-password only with server-prep's block
+printf '%s\n' "$STOCK" > "$tmp/sshd_config"
+[[ $(rkhunter_ssh_root_user "$tmp/sshd_config") == unset ]] || fail "step: no block does not give unset"
+printf '%s\n\n%s\n' "$STOCK" "$BLOCK" > "$tmp/sshd_config"
+[[ $(rkhunter_ssh_root_user "$tmp/sshd_config") == prohibit-password ]] || fail "step: the block does not give prohibit-password"
+[[ $(rkhunter_ssh_root_user "$tmp/missing") == unset ]] || fail "step: no sshd_config does not give unset"
+printf 'ok: step: rkhunter_ssh_root_user reads the root access block of sshd_config\n'
+
+# Fake host: write_file writes under $ROOT; the step reads the sample sshd_config instead of /etc/ssh's.
+ROOT="$tmp/root"
+pkg_install() { :; }
+set_kv() { :; }
+run() { :; }
+cron_daemon() { return 0; }
+write_file() {
+    local path="$ROOT$1" text
+    text="$(cat)"
+    [[ -f $path && "$(cat "$path")" == "$text" ]] && return 0
+    mkdir -p "$(dirname "$path")"
+    printf '%s\n' "$text" > "$path"
+    changed
+}
+eval "real_$(declare -f rkhunter_ssh_root_user)"
+rkhunter_ssh_root_user() { real_rkhunter_ssh_root_user "$ROOT/etc/ssh/sshd_config"; }
+
+# expect_step LABEL SSHD_CONFIG_TEXT WANT_ROOT_USER WANT_RESULT: the written file, then what the audit says of it
+expect_step() {
+    local label="$1" want="$3" out
+    STEP_IDS=(); STEP_NAMES=(); STEP_RESULTS=(); STEP_DETAILS=(); MANUAL_TODO=()
+    printf '%s\n' "$2" > "$ROOT/etc/ssh/sshd_config"
+    run_step rkhunter "rkhunter" step_rkhunter > "$tmp/out" 2>&1
+    [[ ${STEP_RESULTS[0]} == "$4" ]] || fail "step: $label: result ${STEP_RESULTS[0]}, want $4 (${STEP_DETAILS[0]})"
+    grep -qx "ALLOW_SSH_ROOT_USER=$want" "$ROOT/etc/rkhunter.conf.local" ||
+        fail "step: $label: rkhunter.conf.local has $(grep ALLOW_SSH "$ROOT/etc/rkhunter.conf.local"), want $want"
+    grep -qx 'ALLOWHIDDENFILE=/etc/.updated' "$ROOT/etc/rkhunter.conf.local" &&
+        grep -qx 'ALLOWHIDDENFILE=/etc/.resolv.conf.systemd-resolved.bak' "$ROOT/etc/rkhunter.conf.local" ||
+        fail "step: $label: rkhunter.conf.local does not allow systemd's hidden files"
+    out="$(rkhunter_noise "$ROOT")"
+    [[ -z $out ]] || fail "step: $label: the audit says rkhunter still warns: $out"
+    printf 'ok: step: %s: %s, ALLOW_SSH_ROOT_USER=%s, the audit finds no warning\n' "$label" "$4" "$want"
+}
+
+sample
+: > "$ROOT/etc/.updated"; : > "$ROOT/etc/.resolv.conf.systemd-resolved.bak"
+expect_step 'no panel (no block)' "$STOCK" unset CHANGED
+expect_step 'no panel, re-run' "$STOCK" unset "OK (already)"
+# a panel added later, then --only rkhunter: the file follows the block
+expect_step 'a panel (the block)' "$STOCK"$'\n\n'"$BLOCK" prohibit-password CHANGED
+expect_step 'the panel removed' "$STOCK" unset CHANGED
+
+printf 'ok: rkhunter warning tests passed\n'
