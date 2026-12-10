@@ -63,10 +63,11 @@ Highlights of each release. The full list of merged pull requests is in each
   `reject` rule of yours with the source and port of a new SSH rule, for IPv4 or IPv6, such as `deny 822/tcp` where the
   answers ask for `limit 822/tcp`: on a first run, turning UFW on would refuse every new SSH login the answers let in.
   Its warning and to-do say not to run `sudo ufw enable` before, unless your rule refuses those logins on purpose and an
-  SSH rule of the answers still lets you in for the other IP version: the to-do names it, and once you turn UFW on
-  yourself, the next runs leave it on and warn. The audit's fix for an inactive UFW (`fw.status`) is now the firewall
-  step's `--dry-run`, then its run, not a bare `sudo ufw enable`. The run also keeps an old rule of server-prep's on the
-  SSH port (an SSH rule, or an extra port or range that holds it) that comes before such a rule of yours and lets in an
+  SSH rule of the answers on the new SSH port still lets you in for the other IP version (never the temporary rule of an
+  old SSH port, which the SSH step of the same run closes): the to-do names it, and once you turn UFW on yourself, the
+  next runs leave it on and warn. The audit's fix for an inactive UFW (`fw.status`) is now the firewall step's
+  `--dry-run`, then its run, not a bare `sudo ufw enable`. The run also keeps an old rule of server-prep's on the SSH
+  port (an SSH rule, or an extra port or range that holds it) that comes before such a rule of yours and lets in an
   address the new answers let in. Example: `allow from 192.168.1.50` before your `deny from 192.168.1.0/24`, with new
   answers that open SSH to everyone. Deleting the old rule would refuse that address, and the to-do says how to keep it
   in or refuse it. When the run deletes an old tailnet SSH rule (`allow in on tailscale0 to any port 822 proto tcp`)
@@ -84,7 +85,10 @@ Highlights of each release. The full list of merged pull requests is in each
   bridge with a `br-` name (`br-lan`) counts like one on `eth0`: only the bridges Docker names never do. Without SSH
   sources, an old SSH port that is 443 (`EXPOSE_WEB=yes`) or one of `EXTRA_PORTS` gets the `https` or `extra` rule in
   the place of its temporary rule: until SSH has moved, a rule of yours there counts as it does for that temporary rule.
-  server-prep never moves or changes your rules ([#247](https://github.com/exceev-consulting/server-prep/issues/247)).
+  During a move of the SSH port, the automatic login check of `--yes` also fails when such a rule of yours refuses an
+  SSH rule of the answers on the new port, first or in its place: `ufw status verbose` cannot show that a `deny` of a
+  network comes first, and closing the old port would leave no SSH opening. server-prep never moves or changes your
+  rules ([#247](https://github.com/exceev-consulting/server-prep/issues/247)).
 - `--validate` refuses `0.0.0.0/0` and `::/0` in `ADMIN_IPS` and `PANEL_IP`: they are every address, so SSH would be
   open to everyone and fail2ban and CrowdSec would ban no one. To open SSH to everyone (rate-limited), leave
   `ADMIN_IPS` empty.

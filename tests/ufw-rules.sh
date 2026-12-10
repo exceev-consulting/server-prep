@@ -3150,3 +3150,16 @@ done
 CURRENT_SSH_PORTS='822 '; EXTRA_PORTS=''; PENDING=0; FAKE_UP=1
 pass "step_firewall: the rule in the place of an old SSH port's temporary rule counts as SSH's: a deny of the operator's keeps UFW off or the old rule, whatever EXPOSE_WEB and EXTRA_PORTS say"
 
+# With UFW off during a move of the SSH port, the to-do that leaves UFW off never offers "sudo ufw enable"
+# because of a temporary rule of the old port: the SSH step of the same run moves SSH off that port, and
+# while UFW is off, phase B cannot delete that rule. Once the move is done, ufw enable would let the
+# operator's deny refuse the only SSH port, while the old port is open with nothing behind it.
+SSH_PORT=822; CURRENT_SSH_PORTS='22 '; ADMIN_IPS=192.168.1.50; PENDING=1
+FAKE4=('deny from 192.168.1.0/24 to any port 800:900 proto tcp'); FAKE6=(); fake_files; FAKE_UP=0
+fw "moving SSH from 22, with UFW off and the operator's deny of the admin network on 800:900" 1
+stays_off "moving SSH from 22, with UFW off and the operator's deny of the admin network on 800:900"
+rules46 | grep -qxF "4 allow from 192.168.1.50 to any port 22 proto tcp comment 'server-prep: server-prep-temp admin'" &&
+    [[ ${MANUAL_TODO[*]} != *'turn UFW on yourself'* ]] && ! grep -qF 'unless that rule refuses those logins on purpose' "$tmp/out" ||
+    fail "step_firewall moving SSH from 22 with UFW off and a deny of the admin network: offers to turn UFW on: todo '${MANUAL_TODO[*]}'"$'\n'"$(cat "$tmp/out")"$'\n'"$(rules46)"
+CURRENT_SSH_PORTS='822 '; ADMIN_IPS=''; PENDING=0; FAKE_UP=1
+pass "step_firewall: with UFW off during a move of the SSH port, the to-do never offers ufw enable because of the old port's temporary rule"

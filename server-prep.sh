@@ -3890,19 +3890,23 @@ ufw_warn_iface_losses() {
     ufw_queue_insert_todo "UFW: ${rest} more rule(s) of yours now refuse new SSH logins that come in on ${ifc} from networks the answers let in, which the deleted rule let in before them. $LOG_FILE names each one, with the insert that keeps them in (its number as it was before the inserts of the to-dos above: run those first, then sudo ufw status numbered to check it)"
 }
 
-# ufw_ssh_open SHADOWED: the wanted SSH rules (ufw_ssh_comment) that let new SSH logins in once UFW is on,
-# each with the IP versions where they do ("limit 822/tcp (IPv4)"), ", " between them, for the to-do that
-# leaves UFW off: in such an IP version, the rule with its key in the rule files (ufw_key_rule, read after
-# the adds) is an allow or limit, the step's or the operator's, and no rule of ufw_shadowed (SHADOWED, its
-# lines) refuses it first. A deny or reject there (ufw_held_refuses), or no rule (an add that failed, or a
-# dry run, which adds nothing), does not let them in. Nothing when the rule files could not be read.
+# ufw_ssh_open SHADOWED: the wanted SSH rules of SSH_PORT (comments ssh*) that let new SSH logins in once
+# UFW is on, each with the IP versions where they do ("limit 822/tcp (IPv4)"), ", " between them, for the
+# to-do that leaves UFW off: in such an IP version, the rule with its key in the rule files (ufw_key_rule,
+# read after the adds) is an allow or limit, the step's or the operator's, and no rule of ufw_shadowed
+# (SHADOWED, its lines) refuses it first. A deny or reject there (ufw_held_refuses), or no rule (an add that
+# failed, or a dry run, which adds nothing), does not let them in. The rules of an old SSH port never count
+# (the temporary ones, and the rule that took the place of one: ufw_ssh_opening): the SSH step of the same
+# run moves SSH off that port, and while UFW is off, phase B cannot delete them (ufw status numbered lists
+# no rule). Once the move is done, they open a port sshd no longer listens on, and "sudo ufw enable" would
+# leave the deny on the only SSH port. Nothing when the rule files could not be read.
 ufw_ssh_open() {
     local w spec wc v vs out="" s sc sv hit
     local -a vers=()
     [[ $UFW_TUPLES_OK -eq 1 ]] || return 0
     for w in "${UFW_WANT[@]}"; do
         spec="${w%%$'\t'*}"; wc="${w#*$'\t'}"
-        ufw_ssh_comment "$wc" && ufw_spec_fields "$spec" && [[ $UFW_F_ROUTE == - ]] && ufw_want_vers "$UFW_F_SRC" || continue
+        [[ ${wc#"$UFW_TAG"} == ssh* ]] && ufw_spec_fields "$spec" && [[ $UFW_F_ROUTE == - ]] && ufw_want_vers "$UFW_F_SRC" || continue
         vers=("${UFW_WV[@]}"); vs=""
         for v in "${vers[@]}"; do
             ufw_key_rule "$spec" "$v" && [[ $UFW_K_ACT == allow || $UFW_K_ACT == limit ]] || continue
@@ -4607,11 +4611,37 @@ ufw_allows_port() {
     [[ $first =~ ${to}(ALLOW|LIMIT) ]]
 }
 
+# ufw_ssh_refused: the wanted SSH rules of SSH_PORT (comments ssh*) that a rule the firewall step does not
+# manage refuses once UFW applies it: a deny or reject that comes first (ufw_shadowed), or one with their key
+# (ufw_held_refuses). Each as "'WANT' for IPvV (RULE)", or "'WANT' (RULE)" for a rule with its key, ", "
+# between them. ufw_allows_port reads "ufw status verbose", where it skips a deny of one source or network
+# (a ban looks the same): so it passed with the operator's "deny from 192.168.1.0/24" before "allow from
+# 192.168.1.50 to any port 822 proto tcp", and phase B then deleted the temporary rule of the old port, the
+# admin's only SSH opening. Reads the rule files (ufw_tuples_now): nothing from ufw_shadowed when they
+# cannot be read. Read-only.
+ufw_ssh_refused() {
+    local spec c hspec hc v n rule out=""
+    ufw_wanted_rules
+    ufw_tuples_now
+    while IFS=$'\t' read -r spec c hspec hc; do
+        [[ -n $spec && ${c#"$UFW_TAG"} == ssh* ]] || continue
+        ufw_held_refuses "$spec" "$c" "$hspec" "$(ufw_held_state "$spec" "$hspec" "$c")" &&
+            out+="${out:+, }'${spec}' (${hspec})"
+    done <<<"$(ufw_added 2>/dev/null | ufw_held_rules)"
+    while IFS=$'\t' read -r spec c v n rule _; do
+        [[ -n $spec && ${c#"$UFW_TAG"} == ssh* ]] || continue
+        out+="${out:+, }'${spec}' for IPv${v} (${rule})"
+    done <<<"$(ufw_shadowed)"
+    [[ -z $out ]] || printf '%s\n' "$out"
+}
+
 # ssh_login_check [nokey]: run with --yes once SSH has restarted on its phase A ports, in place of the
 # operator's test. Each check is logged: sshd listens on SSH_PORT; sshd -T for the admin from 127.0.0.1
 # allows a key login (AllowUsers, DenyUsers, the groups, Match); the admin has a key in an
 # AuthorizedKeysFile; when UFW is active and filters incoming traffic, a rule lets SSH_PORT in (none
-# is needed when ufw_allow_ssh adds none: SSH only through the Cloudflare tunnel, on loopback); an SSH
+# is needed when ufw_allow_ssh adds none: SSH only through the Cloudflare tunnel, on loopback) and, when
+# phase B closes an old port (SSH_OLD_PORTS), no rule the firewall step does not manage refuses an SSH
+# rule of the answers there (ufw_ssh_refused: the safe way, whichever source the admin comes from); an SSH
 # handshake (banner and key exchange, no key needed) works on 127.0.0.1:SSH_PORT, which UFW always
 # lets in. Status 1 when one fails, with SSH_CHECK_FAILED saying which. "nokey": --yes --force went
 # past the no-key guard, so the key check is skipped (as the "s" answer skips the operator's test) and
@@ -4620,7 +4650,7 @@ SSH_CHECK_FAILED=""
 SSH_CHECK_PASSED=""
 SSH_CHECK_SKIPPED=""
 ssh_login_check() {
-    local live cfg kcfg kfrom="" akc home uid groups why f n=0 keys ufw_out failed=() passed=() skipped=()
+    local live cfg kcfg kfrom="" akc home uid groups why f n=0 keys ufw_out refused failed=() passed=() skipped=()
     live="$(ssh_listen_ports)"
     if [[ " $live " == *" $SSH_PORT "* ]]; then
         passed+=("sshd listens on ${SSH_PORT}")
@@ -4674,10 +4704,12 @@ ssh_login_check() {
     if [[ $ufw_out == *"Status: active"* && $ufw_out != *"Default: allow (incoming)"* ]]; then
         if [[ -z "$(ufw_allow_ssh "$SSH_PORT" check echo)" ]]; then
             passed+=("UFW needs no rule for ${SSH_PORT}: SSH comes only through the Cloudflare tunnel, on loopback")
-        elif ufw_allows_port "$SSH_PORT" <<<"$ufw_out"; then
-            passed+=("UFW lets port ${SSH_PORT} in")
-        else
+        elif ! ufw_allows_port "$SSH_PORT" <<<"$ufw_out"; then
             failed+=("UFW is active and no ALLOW or LIMIT rule lets port ${SSH_PORT} in, or a DENY or REJECT rule for it comes first (the firewall step adds the ALLOW or LIMIT rule)")
+        elif [[ -n $(ports_except "$SSH_PORT" <<<"$SSH_OLD_PORTS") ]] && refused="$(ufw_ssh_refused)" && [[ -n $refused ]]; then
+            failed+=("UFW lets port ${SSH_PORT} in, but a UFW rule the firewall step does not manage refuses SSH rules the answers ask for there: ${refused} (the firewall step's warning and to-do name it)")
+        else
+            passed+=("UFW lets port ${SSH_PORT} in")
         fi
     fi
     if ! have ssh-keyscan; then

@@ -68,12 +68,13 @@ see [SECURITY.md](SECURITY.md#supported-versions)), shows what changes and asks 
 when the admin has no SSH key, and running containers are not restarted for Docker's log rotation (a to-do says when to).
 Add `--force` to answer yes to those too; without `--yes`, `--force` does nothing. With `--yes` nobody tests a login from
 a second terminal, so the SSH step checks it on the server before it closes the old port: sshd listens on the new port,
-it allows the admin to log in with a key, the admin has a key, UFW (when it is on) lets the new port in, and an SSH
-handshake on `127.0.0.1` works. When `--force` went on with no key for the admin, the key check is skipped and logged
-(the admin can then log in only on the console), and the others still run. If a check fails, the old port and its
-firewall rule stay, the 10-minute rollback puts back the old SSH configuration, and the step fails with a to-do that
-names the check: finish with an interactive run of `--only ssh,endlessh`. This check cannot see a firewall outside the
-server (a cloud security group) or the key on your computer, so make the first run on a server interactive.
+it allows the admin to log in with a key, the admin has a key, UFW (when it is on) lets the new port in and no rule of
+yours refuses an SSH rule of the answers there (first, or in its place), and an SSH handshake on `127.0.0.1` works. When
+`--force` went on with no key for the admin, the key check is skipped and logged (the admin can then log in only on the
+console), and the others still run. If a check fails, the old port and its firewall rule stay, the 10-minute rollback
+puts back the old SSH configuration, and the step fails with a to-do that names the check: finish with an interactive
+run of `--only ssh,endlessh`. This check cannot see a firewall outside the server (a cloud security group) or the key on
+your computer, so make the first run on a server interactive.
 Check the file first, no root needed: `./server-prep.sh --config web-01.conf --validate` reads it without running it
 and prints one line per problem, with its line number and what to do. It runs on Linux, or on any machine with bash 4
 or later (the `/bin/bash` of macOS is too old: install a current bash first).
@@ -204,20 +205,20 @@ auditd, rkhunter, AIDE, account and Docker checks plus a panel-readiness section
   that puts the SSH rule above yours. When UFW is off, the run leaves it off until then (do not run `sudo ufw enable`
   before), as it does for a `deny` or `reject` rule of yours with the source and port of a new SSH rule, such as
   `deny 822/tcp` where the answers ask for `limit 822/tcp`. When your rule refuses those logins on purpose (no SSH over
-  IPv6) and an SSH rule of the answers still lets you in for the other IP version, the to-do names that rule: once you
-  log in through it, turn UFW on yourself. It also keeps an old rule of its own on
-  the SSH port (an SSH rule, or an extra port or range that holds it) that comes before such a rule of yours and lets in
-  a source the new answers let in, such as `allow from 192.168.1.50` before your `deny from 192.168.1.0/24` once SSH is
-  open to everyone: deleting it would refuse that source, and the to-do says how to keep it in or refuse it. An old
-  tailnet SSH rule counts as the tailnet's addresses there: when the run deletes it while such a rule of yours for
-  another network comes after it, it warns once that devices that come in on tailscale0 with those addresses (behind a
-  subnet router that keeps their own addresses) are refused from now on, and its to-do gives the `sudo ufw insert`
-  command that keeps them in. It never moves or changes your rules. It deletes only its own rules: the ones with a
-  comment that starts with `server-prep: ` (`sudo ufw status`), or from an older version, with one of its old comments
-  on the exact rule it added. A rule you added yourself stays, unless you gave it such a comment. The temporary rules of
-  the old SSH port stay until the SSH step finishes moving SSH to its new port, also when the login check of `--yes`
-  failed. Without SSH sources, when that old port is 443 (`EXPOSE_WEB=yes`) or one of `EXTRA_PORTS`, the `https` or
-  `extra` rule takes the place of its temporary rule, and a rule of yours there counts as for an SSH rule until then.
+  IPv6) and an SSH rule of the answers on the new SSH port still lets you in for the other IP version, the to-do names
+  that rule: once you log in through it, turn UFW on yourself. It also keeps an old rule of its own on the SSH port (an
+  SSH rule, or an extra port or range that holds it) that comes before such a rule of yours and lets in a source the new
+  answers let in, such as `allow from 192.168.1.50` before your `deny from 192.168.1.0/24` once SSH is open to everyone:
+  deleting it would refuse that source, and the to-do says how to keep it in or refuse it. An old tailnet SSH rule
+  counts as the tailnet's addresses there: when the run deletes it while such a rule of yours for another network comes
+  after it, it warns once that devices that come in on tailscale0 with those addresses (behind a subnet router that
+  keeps their own addresses) are refused from now on, and its to-do gives the `sudo ufw insert` command that keeps them
+  in. It never moves or changes your rules. It deletes only its own rules: the ones with a comment that starts with
+  `server-prep: ` (`sudo ufw status`), or from an older version, with one of its old comments on the exact rule it
+  added. A rule you added yourself stays, unless you gave it such a comment. The temporary rules of the old SSH port
+  stay until the SSH step finishes moving SSH to its new port, also when the login check of `--yes` failed. Without SSH
+  sources, when that old port is 443 (`EXPOSE_WEB=yes`) or one of `EXTRA_PORTS`, the `https` or `extra` rule takes the
+  place of its temporary rule, and a rule of yours there counts as for an SSH rule until then.
 - Found a security problem? Report it privately: see [SECURITY.md](SECURITY.md).
 
 ## Community

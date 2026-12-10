@@ -28,6 +28,19 @@ trap 'rm -rf "$tmp"' EXIT
 fail() { printf 'not ok: %s\n' "$*"; exit 1; }
 pass() { printf 'ok: %s\n' "$*"; }
 LOG_FILE="$tmp/run.log"
+# Never the host's UFW files, rules or addresses: the login check reads the rule files during a move of the
+# SSH port (ufw_ssh_refused). UFW_ADDED is what "ufw show added" prints; the server's own addresses are
+# web-01's, as `ip -o addr show` lists them.
+UFW_DIR="$tmp/ufw"; UFW_DEFAULTS="$tmp/ufw/default-ufw"; UFW_PROC_IPV6="$tmp"
+mkdir -p "$UFW_DIR" || fail "cannot create $UFW_DIR"
+printf 'IPV6=yes\n' > "$UFW_DEFAULTS"
+UFW_ADDED=''
+ufw_added() { [[ -n $UFW_ADDED ]] && printf "Added user rules (see 'ufw status' for running firewall):\n%s\n" "$UFW_ADDED"; }
+ip() {
+    [[ $* == '-o addr show' ]] || return 0
+    printf '%s\n' '1: lo    inet 127.0.0.1/8 scope host lo\       valid_lft forever preferred_lft forever' \
+        '2: eth0    inet 192.168.1.10/24 brd 192.168.1.255 scope global eth0\       valid_lft forever preferred_lft forever'
+}
 : > "$LOG_FILE"
 
 # --- confirm: --yes gives the default, --yes --force gives yes ---------------------------------------
@@ -85,6 +98,7 @@ else
 fi
 
 # --- ssh_glob, ssh_host_match, ssh_user_match: OpenSSH's patterns -----------------------------------
+real_yes="$(declare -f yes_)"   # the script's own yes_, which ufw_wanted_rules calls: back after these tests
 yes_() { "$@" || fail "want a match: $*"; }
 no_() { "$@" && fail "want no match: $*"; return 0; }
 yes_ ssh_glob admin admin
@@ -109,6 +123,7 @@ yes_ ssh_user_match admin localhost 127.0.0.1 'admin@127.0.0.0/8'
 yes_ ssh_user_match admin localhost 127.0.0.1 '*@localhost'
 no_ ssh_user_match admin localhost 127.0.0.1 'admin@192.168.1.0/24'
 no_ ssh_user_match admin localhost 127.0.0.1 'root@127.0.0.1'
+eval "$real_yes"
 pass 'ssh_glob, ssh_host_match and ssh_user_match read wildcards, CIDRs, negations and user@host like OpenSSH'
 
 # --- sshd_login_refused: "sshd -T -C user=admin,..." output, as OpenSSH 10 prints it ------------------
@@ -312,6 +327,56 @@ reset_check
 expect_check 'with UFW off' ok 'admin has 1 SSH key(s)'
 [[ $SSH_CHECK_PASSED != *UFW* ]] || fail "ssh_login_check, UFW off: a UFW check ran: '$SSH_CHECK_PASSED'"
 pass 'ssh_login_check fails when UFW is active and lets the new port in by no rule or denies it first, and needs none when UFW is off, lets everything in or SSH comes only through the tunnel'
+
+# During a move of the SSH port (phase B closes the old one: SSH_OLD_PORTS), the operator's deny of the
+# admin's network that comes before the new SSH rule (issue #247). ufw status verbose shows it as a DENY of
+# a network, which ufw_allows_port skips (a ban looks the same), so the check passed and phase B deleted the
+# temporary rule of 22, the admin's only SSH opening. The rule files show the order: the check fails, and
+# the old port and its temporary rule stay. So it does for a deny of one admin address in the place of its
+# SSH rule while another admin address is let in. Without a move, nothing closes: as before. Once the SSH
+# rule is above the deny, it passes.
+hex() { printf '%s' "$1" | od -An -v -tx1 | tr -d ' \n'; }
+write_rules() {   # write_rules FILE TUPLE...: a rule file with these tuples, laid out as ufw writes it
+    local t
+    {
+        printf '*filter\n:ufw-user-input - [0:0]\n### RULES ###\n'
+        for t in "${@:2}"; do printf '\n### tuple ### %s\n-A ufw-user-input -p tcp -j ACCEPT\n' "$t"; done
+        printf '\n### END RULES ###\nCOMMIT\n'
+    } > "$1"
+}
+T_TEMP="allow tcp 22 0.0.0.0/0 any 192.168.1.50 in comment=$(hex 'server-prep: server-prep-temp admin')"
+T_DENY='deny any any 0.0.0.0/0 any 192.168.1.0/24 in'
+T_NEW="allow tcp 822 0.0.0.0/0 any 192.168.1.50 in comment=$(hex 'server-prep: ssh admin')"
+A_TEMP="ufw allow from 192.168.1.50 to any port 22 proto tcp comment 'server-prep: server-prep-temp admin'"
+A_NEW="ufw allow from 192.168.1.50 to any port 822 proto tcp comment 'server-prep: ssh admin'"
+S_TEMP='22/tcp                     ALLOW IN    192.168.1.50               # server-prep: server-prep-temp admin'
+S_DENY='Anywhere                   DENY IN     192.168.1.0/24'
+S_NEW='822/tcp                    ALLOW IN    192.168.1.50               # server-prep: ssh admin'
+write_rules "$UFW_DIR/user6.rules"
+ADMIN_IPS=192.168.1.50; CURRENT_SSH_PORTS='22 '
+write_rules "$UFW_DIR/user.rules" "$T_TEMP" "$T_DENY" "$T_NEW"
+UFW_ADDED="$(printf '%s\n' "$A_TEMP" 'ufw deny from 192.168.1.0/24' "$A_NEW")"
+reset_check; UFW_OUT="$(ufw_rules "$(printf '%s\n' "$S_TEMP" "$S_DENY" "$S_NEW")")"; SSH_OLD_PORTS='22 '
+expect_check 'during a move, with a deny of the admin network before the new SSH rule' fail \
+    "UFW lets port 822 in, but a UFW rule the firewall step does not manage refuses SSH rules the answers ask for there: 'allow from 192.168.1.50 to any port 822 proto tcp' for IPv4 (deny from 192.168.1.0/24) (the firewall step's warning and to-do name it)"
+reset_check; UFW_OUT="$(ufw_rules "$(printf '%s\n' "$S_TEMP" "$S_DENY" "$S_NEW")")"; SSH_OLD_PORTS='822 '
+expect_check 'without a move, with a deny of the admin network before the SSH rule' ok 'UFW lets port 822 in'
+write_rules "$UFW_DIR/user.rules" "$T_TEMP" "$T_NEW" "$T_DENY"
+UFW_ADDED="$(printf '%s\n' "$A_TEMP" "$A_NEW" 'ufw deny from 192.168.1.0/24')"
+reset_check; UFW_OUT="$(ufw_rules "$(printf '%s\n' "$S_TEMP" "$S_NEW" "$S_DENY")")"; SSH_OLD_PORTS='22 '
+expect_check 'during a move, with the new SSH rule above the deny of the admin network' ok 'UFW lets port 822 in'
+ADMIN_IPS='192.168.1.50 203.0.113.10'
+write_rules "$UFW_DIR/user.rules" "$T_TEMP" 'deny tcp 822 0.0.0.0/0 any 192.168.1.50 in' \
+    "allow tcp 822 0.0.0.0/0 any 203.0.113.10 in comment=$(hex 'server-prep: ssh admin')"
+UFW_ADDED="$(printf '%s\n' "$A_TEMP" 'ufw deny from 192.168.1.50 to any port 822 proto tcp' \
+    "ufw allow from 203.0.113.10 to any port 822 proto tcp comment 'server-prep: ssh admin'")"
+reset_check; SSH_OLD_PORTS='22 '
+UFW_OUT="$(ufw_rules "$(printf '%s\n' "$S_TEMP" '822/tcp                    DENY IN     192.168.1.50' \
+    '822/tcp                    ALLOW IN    203.0.113.10               # server-prep: ssh admin')")"
+expect_check 'during a move, with a deny of one admin address in the place of its SSH rule' fail \
+    "UFW lets port 822 in, but a UFW rule the firewall step does not manage refuses SSH rules the answers ask for there: 'allow from 192.168.1.50 to any port 822 proto tcp' (deny from 192.168.1.50 to any port 822 proto tcp) (the firewall step's warning and to-do name it)"
+ADMIN_IPS=''; CURRENT_SSH_PORTS=''; SSH_OLD_PORTS=''; UFW_ADDED=''; rm -f "$UFW_DIR/user.rules" "$UFW_DIR/user6.rules"
+pass 'ssh_login_check fails during a move of the SSH port when a rule of the operator refuses an SSH rule of the answers first or in its place, which ufw status verbose cannot show'
 
 # A ListenAddress without 0.0.0.0 or 127.0.0.1: the handshake failure says why
 reset_check; KEYSCAN=0; SSHD_T="$(printf '%s\nlistenaddress 192.0.2.10:822\n' "$T_PREP")"
