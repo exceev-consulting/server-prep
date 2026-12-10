@@ -764,11 +764,13 @@ sc_dokploy_overrides() {
 # ones, and only those: the operator's rule and a look-alike (a server-prep comment on another shape)
 # stay. Answers A and B keep 198.51.100.2, the harness's SSH route (answers C drop it: the harness then
 # keeps its own rule for it), and the CI answers come back at the end for the scenarios after this one.
-# Issue #247, with a deny of the operator's on the SSH port: answers D (the deny comes before the new SSH
-# rule: the old rules stay, the to-do's commands move the new rule above it), E (the deny comes after the
-# old tailnet rule: its delete warns once, the to-do's insert keeps those sources in) and F (the deny comes
-# after an old SSH rule, which lets an address F lets in before it: that rule stays, and the to-do's command
-# makes it the operator's, in its place).
+# Issue #249, right after B: the operator's deny 8080/tcp in the place of B's extra port holds nothing back,
+# so the SSH rule of an admin address B does not have goes. Issue #247, with a deny of the operator's on the
+# SSH port: answers D (the deny comes before the new SSH rule: the old rules on the SSH port stay, an old
+# extra port 9200/tcp goes (issue #249), and the to-do's commands move the new rule above the deny), E (the
+# deny comes after the old tailnet rule: its delete warns once, the to-do's insert keeps those sources in)
+# and F (the deny comes after an old SSH rule, which lets an address F lets in before it: that rule stays,
+# 9200/tcp goes, and the to-do's command makes the old SSH rule the operator's, in its place).
 sc_firewall_rerun() {
     begin firewall-rerun
     local a=/var/tmp/e2e/fw-a.cfg b=/var/tmp/e2e/fw-b.cfg c=/var/tmp/e2e/fw-c.cfg d=/var/tmp/e2e/fw-d.cfg e=/var/tmp/e2e/fw-e.cfg
@@ -835,7 +837,7 @@ sc_firewall_rerun() {
     # Issue #249: a rule of the operator's in the place of a rule the answers ask for on another port than
     # SSH's (deny 8080/tcp, which takes the place of B's extra port: ufw keeps one rule per key) no longer
     # holds back the cleanup. The SSH rule of an admin address B does not have goes, the deny stays, and the
-    # run warns and exits 0. Nothing here touches 822. Then B's extra port is put back by hand, as B left it.
+    # run warns and exits 0. The deny is not on 822. Then B's extra port is put back by hand, as B left it.
     as_root "ufw allow from 192.0.2.4 to any port 822 proto tcp comment 'server-prep: ssh admin' && ufw deny 8080/tcp" \
         < /dev/null 2>&1 | log_to > /dev/null
     check "an SSH rule of earlier answers and the operator's deny 8080/tcp are in UFW" "${PIPESTATUS[0]}"
