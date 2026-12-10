@@ -1793,11 +1793,12 @@ crowdsec_in_docker_user() {   # false when the CrowdSec bouncer should filter DO
 # names: ufw6-user-forward. IPv6 counts only when ip6tables has a DOCKER-USER chain: Docker creates
 # it when it manages ip6tables (the default since Docker 27), and forwards ports published on a
 # network with IPv6 through it. UFW loads after6.rules only with IPV6=yes in /etc/default/ufw.
+# The jump is matched as the audit's docker_user_filtered does, so a -custom chain does not count.
 ufw_docker_missing() {
     local miss="" rules6
-    iptables -S DOCKER-USER 2>/dev/null | grep -q -- '-j ufw-user-forward' || miss="IPv4"
+    iptables -S DOCKER-USER 2>/dev/null | grep -qE -- '^-A DOCKER-USER( .*)? -j ufw-user-forward( |$)' || miss="IPv4"
     if have ip6tables && rules6=$(ip6tables -S DOCKER-USER 2>/dev/null) \
-        && ! grep -q -- '-j ufw6-user-forward' <<<"$rules6"; then
+        && ! grep -qE -- '^-A DOCKER-USER( .*)? -j ufw6-user-forward( |$)' <<<"$rules6"; then
         miss+="${miss:+ and }IPv6"
     fi
     printf '%s' "$miss"

@@ -445,6 +445,8 @@ expect_missing 'IPv4 rules, empty IPv6 chain (UFW with IPV6=no)' "$UFW4" "$EMPTY
 expect_missing 'IPv4 rules, IPv4 jump name in the IPv6 chain' "$UFW4" "$UFW4" 'IPv6'
 expect_missing 'IPv6 rules only' "$EMPTY" "$UFW6" 'IPv4'
 expect_missing 'no rules in either chain' "$EMPTY" "$EMPTY" 'IPv4 and IPv6'
+expect_missing 'jumps to -custom chains only' '-A DOCKER-USER -j ufw-user-forward-custom' \
+    '-A DOCKER-USER -j ufw6-user-forward-custom' 'IPv4 and IPv6'
 DOCKER_USER_RULES=""; DOCKER_USER_RULES6=""
 unset UFW4 UFW6 EMPTY
 
