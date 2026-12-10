@@ -3389,8 +3389,9 @@ pass "step_firewall: the operator's rule with another action for IPv6 alone keep
 
 # A deny of the admin network that comes first (SSH was open to everyone, rate-limited; EXPOSE_WEB went from
 # yes to no): the old limit rule stays, 80/tcp and its route copy go, in the plan, the dry run and the run,
-# which fails. Those deletes move the deny up: the warning and the to-do name its number after them, and the
-# to-do's commands put the new SSH rule right above it. The next run deletes the limit rule.
+# which fails. Those deletes move the deny up: the warning and the to-do name its number after them, the dry
+# run's too (it deletes nothing, but names what the run names), and the to-do's commands put the new SSH rule
+# right above it. The next run deletes the limit rule.
 ADMIN_IPS=192.168.1.50
 FAKE4=("$LIMIT" "$HTTP" "$DHTTP" 'deny from 192.168.1.0/24 to any port 822'); FAKE6=("$LIMIT" "$HTTP" "$DHTTP"); fake_files
 out="$(ufw_plan_cleanup 2>&1)"
@@ -3402,6 +3403,9 @@ DRY_RUN=1
 fw 'dry run with a deny of the admin network that comes first, and 80/tcp of earlier answers' 1
 grep -qxF '  [dry-run] ufw --force delete allow 80/tcp comment server-prep: http' "$tmp/out" && ! grep -qF 'delete limit 822/tcp' "$tmp/out" ||
     fail "step_firewall: the dry run with a deny of the admin network that comes first:"$'\n'"$(cat "$tmp/out")"
+grep -qF 'comes first for IPv4 and refuses it: deny from 192.168.1.0/24 to any port 822 (number 2 in sudo ufw status numbered)' "$tmp/out" &&
+    [[ ${MANUAL_TODO[*]} == *'then sudo ufw insert 2 allow from 192.168.1.50 to any port 822 proto tcp'* ]] ||
+    fail "step_firewall: the dry run with a deny that comes first does not name its number after the deletes of 80/tcp: todo '${MANUAL_TODO[*]}'"$'\n'"$(cat "$tmp/out")"
 DRY_RUN=0
 fw 'with a deny of the admin network that comes first, and 80/tcp of earlier answers' 1
 [[ $(rules46) == "4 $LIMIT"$'\n4 deny from 192.168.1.0/24 to any port 822\n'"4 $ADMIN_RULE"$'\n'"6 $LIMIT" ]] ||
@@ -3420,10 +3424,17 @@ pass 'step_firewall: a deny that comes first keeps the rules of earlier answers 
 # An old admin rule that a deny of its network makes an exception, once the answers open SSH to everyone, after
 # 80/tcp of earlier answers, and another old SSH rule (of an address the deny does not cover) after the deny:
 # both rules on the SSH port stay, as for an answer on the SSH port that is not applied, 80/tcp and its route
-# copy go, and the run fails. The warning and the to-do name the deny's number after the deletes. Once the
-# to-do's command makes the old admin rule the operator's, the next run deletes the other old SSH rule.
+# copy go, and the run fails. The warning and the to-do name the deny's number after the deletes, the dry
+# run's too. Once the to-do's command makes the old admin rule the operator's, the next run deletes the other
+# old SSH rule.
 ADMIN_IPS=''
 FAKE4=("$HTTP" "$ADMIN_RULE" 'deny from 192.168.1.0/24 to any port 822' "$DHTTP" "$OLD10"); FAKE6=("$HTTP" "$DHTTP"); fake_files
+DRY_RUN=1
+fw 'dry run with an old admin rule a deny makes an exception, and 80/tcp of earlier answers' 1
+grep -qF "lets 192.168.1.50 in on port 822 before a UFW rule without the server-prep tag, which refuses them for IPv4: deny from 192.168.1.0/24 to any port 822 (number 2 in sudo ufw status numbered)" "$tmp/out" &&
+    [[ ${MANUAL_TODO[*]} == *'(number 2 in sudo ufw status numbered after the firewall step: check it there)'* ]] ||
+    fail "step_firewall: the dry run with an old admin rule a deny makes an exception does not name its number after the deletes of 80/tcp: todo '${MANUAL_TODO[*]}'"$'\n'"$(cat "$tmp/out")"
+DRY_RUN=0
 out="$(ufw_plan_cleanup 2>&1)"
 [[ $out == *"                        ${HTTP%% comment *}  # server-prep: http"* &&
     $out == *'Firewall cleanup .. keeps the rules of earlier answers on the SSH port(s) 822: deleting allow from 192.168.1.50 to any port 822 proto tcp would refuse new SSH logins from 192.168.1.50 (IPv4), which the answers let in: deny from 192.168.1.0/24 to any port 822 comes next'* &&

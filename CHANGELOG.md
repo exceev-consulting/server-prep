@@ -56,41 +56,43 @@ Highlights of each release. The full list of merged pull requests is in each
   too, such as `deny from 192.168.1.0/25` and `deny from 192.168.1.128/25` where `ADMIN_IPS=192.168.1.0/24`, and so does
   a rule of yours with the source and port of the new SSH rule and another action that lets SSH in (`limit` where the
   answers ask for `allow`) when such a deny comes before it. The warning names your rule (the first one; a rule for one
-  IP version in the words that add it, `deny from ::/0 to any port 822`) and its number in `sudo ufw status numbered`,
-  and the to-do gives the commands that put the SSH rules above it, from the highest number down when there are several.
-  Meanwhile the plan, `--dry-run` and the run keep the rules of earlier answers on the SSH ports (the others go), and
-  the run fails. When your rule is there on purpose (`deny from ::/0 to any port 822`: no SSH over IPv6), the to-do also
-  gives the commands that delete those rules of earlier answers yourself. With no rules of earlier answers there, the
-  run only warns. When UFW is off, the run leaves it off and fails: turning it on would refuse those new SSH logins. It
-  does the same for a `deny` or `reject` rule of yours with the source and port of a new SSH rule, for IPv4 or IPv6,
-  such as `deny 822/tcp` where the answers ask for `limit 822/tcp`: on a first run, turning UFW on would refuse every
-  new SSH login the answers let in. Its warning and to-do say not to run `sudo ufw enable` before, unless your rule
-  refuses those logins on purpose and an SSH rule of the answers on the new SSH port still lets you in for the other IP
-  version (never the temporary rule of an old SSH port, which the SSH step of the same run closes): the to-do names it,
-  and once you turn UFW on yourself, the next runs leave it on and warn. The audit's fix for an inactive UFW
-  (`fw.status`) is now the firewall step's `--dry-run`, then its run, not a bare `sudo ufw enable`. The run also keeps
-  an old rule of server-prep's on the SSH port (an SSH rule, or an extra port or range that holds it) that comes before
-  such a rule of yours and lets in an address the new answers let in, with the other rules of earlier answers on the SSH
-  ports. Example: `allow from 192.168.1.50` before your `deny from 192.168.1.0/24`, with new answers that open SSH to
-  everyone. Deleting the old rule would refuse that address, and the to-do says how to keep it in or refuse it. When the
-  run deletes an old tailnet SSH rule (`allow in on tailscale0 to any port 822 proto tcp`) while a `deny` or `reject`
-  rule of yours for another network comes after it, it warns once that new SSH logins that come in on tailscale0 from
-  that network (devices behind a subnet router that keeps their own addresses, or a site-to-site link) are refused from
-  now on, and the to-do gives the `sudo ufw insert` command that keeps them in. For a rule of yours with the address,
-  port and protocol of that command (`deny from 192.168.1.128/25 to any port 822 proto tcp`), ufw would skip the insert,
-  so these to-dos give the rule without `insert`, which ufw puts in your rule's place; for another rule with them, the
-  to-do first deletes it (server-prep's) or moves it above yours as it is (yours). It does not keep the old tailnet rule
-  for them: it counts as the tailnet's own addresses, so such a deny never makes every re-run fail, and a `deny` of one
-  address after it is a ban, never a warning. The to-dos of one run that insert rules come in one order, from the
-  highest number down, each number as you see it once the ones before have run. With a block list of yours after an old
-  rule, the warnings and to-dos name the first five and count the rest (each one in the log). A `deny` or `reject` rule
-  of yours on a LAN bridge with a `br-` name (`br-lan`) counts like one on `eth0`: only the bridges Docker names never
-  do. Without SSH sources, an old SSH port that is 443 (`EXPOSE_WEB=yes`) or one of `EXTRA_PORTS` gets the `https` or
-  `extra` rule in the place of its temporary rule: until SSH has moved, a rule of yours there counts as it does for that
-  temporary rule. During a move of the SSH port, the automatic login check of `--yes` also fails when such a rule of
-  yours refuses an SSH rule of the answers on the new port, first or in its place: `ufw status verbose` cannot show that
-  a `deny` of a network comes first, and closing the old port would leave no SSH opening. server-prep never moves or
-  changes your rules ([#247](https://github.com/exceev-consulting/server-prep/issues/247)).
+  IP version in the words that add it, `deny from ::/0 to any port 822`) and its number in `sudo ufw status numbered`
+  once the run has deleted the rules of earlier answers (`--dry-run` too, but for IPv6 it cannot count the rules the run
+  adds for IPv4), and the to-do gives the commands that put the SSH rules above it, from the highest number down when
+  there are several. Meanwhile the plan, `--dry-run` and the run keep the rules of earlier answers on the SSH ports (the
+  others go), and the run fails. When your rule is there on purpose (`deny from ::/0 to any port 822`: no SSH over
+  IPv6), the to-do also gives the commands that delete those rules of earlier answers yourself. With no rules of earlier
+  answers there, the run only warns. When UFW is off, the run leaves it off and fails: turning it on would refuse those
+  new SSH logins. It does the same for a `deny` or `reject` rule of yours with the source and port of a new SSH rule,
+  for IPv4 or IPv6, such as `deny 822/tcp` where the answers ask for `limit 822/tcp`: on a first run, turning UFW on
+  would refuse every new SSH login the answers let in. Its warning and to-do say not to run `sudo ufw enable` before,
+  unless your rule refuses those logins on purpose and an SSH rule of the answers on the new SSH port still lets you in
+  for the other IP version (never the temporary rule of an old SSH port, which the SSH step of the same run closes): the
+  to-do names it, and once you turn UFW on yourself, the next runs leave it on and warn. The audit's fix for an inactive
+  UFW (`fw.status`) is now the firewall step's `--dry-run`, then its run, not a bare `sudo ufw enable`. The run also
+  keeps an old rule of server-prep's on the SSH port (an SSH rule, or an extra port or range that holds it) that comes
+  before such a rule of yours and lets in an address the new answers let in, with the other rules of earlier answers on
+  the SSH ports. Example: `allow from 192.168.1.50` before your `deny from 192.168.1.0/24`, with new answers that open
+  SSH to everyone. Deleting the old rule would refuse that address, and the to-do says how to keep it in or refuse it.
+  When the run deletes an old tailnet SSH rule (`allow in on tailscale0 to any port 822 proto tcp`) while a `deny` or
+  `reject` rule of yours for another network comes after it, it warns once that new SSH logins that come in on
+  tailscale0 from that network (devices behind a subnet router that keeps their own addresses, or a site-to-site link)
+  are refused from now on, and the to-do gives the `sudo ufw insert` command that keeps them in. For a rule of yours
+  with the address, port and protocol of that command (`deny from 192.168.1.128/25 to any port 822 proto tcp`), ufw
+  would skip the insert, so these to-dos give the rule without `insert`, which ufw puts in your rule's place; for
+  another rule with them, the to-do first deletes it (server-prep's) or moves it above yours as it is (yours). It does
+  not keep the old tailnet rule for them: it counts as the tailnet's own addresses, so such a deny never makes every
+  re-run fail, and a `deny` of one address after it is a ban, never a warning. The to-dos of one run that insert rules
+  come in one order, from the highest number down, each number as you see it once the ones before have run. With a block
+  list of yours after an old rule, the warnings and to-dos name the first five and count the rest (each one in the log).
+  A `deny` or `reject` rule of yours on a LAN bridge with a `br-` name (`br-lan`) counts like one on `eth0`: only the
+  bridges Docker names never do. Without SSH sources, an old SSH port that is 443 (`EXPOSE_WEB=yes`) or one of
+  `EXTRA_PORTS` gets the `https` or `extra` rule in the place of its temporary rule: until SSH has moved, a rule of
+  yours there counts as it does for that temporary rule. During a move of the SSH port, the automatic login check of
+  `--yes` also fails when such a rule of yours refuses an SSH rule of the answers on the new port, first or in its
+  place: `ufw status verbose` cannot show that a `deny` of a network comes first, and closing the old port would leave
+  no SSH opening. server-prep never moves or changes your rules
+  ([#247](https://github.com/exceev-consulting/server-prep/issues/247)).
 - A rule of yours that holds back an answer on another port than SSH's no longer holds back the whole firewall cleanup.
   With `deny 80/tcp` where `EXPOSE_WEB=yes` asks to open 80, or a `deny` on an `EXTRA_PORTS` entry, the run still warns
   and gives the `ufw` command that applies the answer, but it now deletes the rules of earlier answers, such as the SSH

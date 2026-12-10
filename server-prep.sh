@@ -2572,6 +2572,7 @@ ufw_prune_rules() {
     local keep_temp=0 added stale spec c list="" n=0 failed="" exc loss="" lost="" line dels="" kept="" rc=0
     local -a words=()
     local -A bad=()
+    UFW_DEL=""; UFW_KEEP=""   # ufw_cleanup_split sets them below; nothing deleted when it does not run
     ssh_move_pending && keep_temp=1
     added="$(ufw_added 2>/dev/null)"
     stale="$(ufw_stale_rules "$keep_temp" <<<"$added")"
@@ -2649,10 +2650,17 @@ ufw_prune_rules() {
         fi
     fi
     # The exceptions' warnings and to-dos name rules by their number in "ufw status numbered": after the
-    # deletes above, which can move them up, read again (the rules kept stay, so the same exceptions)
+    # deletes above, which can move them up, read again (the rules kept stay, so the same exceptions). A dry
+    # run deletes nothing: it reads the rule files as those deletes leave them (ufw_tuples_without), so it
+    # names the numbers the run names.
     if [[ -n $exc && $DRY_RUN -eq 0 && $n -gt 0 ]]; then
         ufw_tuples_now
         exc="$(ufw_exceptions "$(ufw_added 2>/dev/null | ufw_stale_rules "$keep_temp")")"
+    elif [[ -n $exc && $DRY_RUN -eq 1 && -n $UFW_DEL ]]; then
+        ufw_tuples_now
+        ufw_tuples_without "$UFW_DEL"
+        exc="$(ufw_exceptions "$UFW_KEEP")"
+        ufw_tuples_now
     fi
     [[ -z $exc ]] || ufw_warn_exceptions "$exc"
     while IFS= read -r line; do
@@ -2766,6 +2774,31 @@ ufw_tuples_now() {
     UFW_TUPLES_OK=1
     ufw_ipv6_on && UFW_V6=1
     return 0
+}
+
+# ufw_tuples_without DEL: UFW_TUPLES (ufw_tuples_now) without the rules of DEL ("SPEC<tab>COMMENT" lines, the
+# UFW_DEL of ufw_cleanup_split), as the rule files are once the firewall step has deleted them: ufw deletes a
+# rule by its words and comment (ufw_tuple_command and its comment), its copy for the other IP version too.
+# For a dry run, which deletes nothing: the numbers its warnings and to-dos name (ufw_numbered) are then the
+# ones the run names after its deletes. A rule without a comment is never one of them, so a block list of the
+# operator's is not rewritten into commands.
+ufw_tuples_without() {
+    local line ver act route log proto dport dst sport src dir fin fout dapp sapp c cmd out=""
+    local -A del=()
+    while IFS= read -r line; do
+        [[ -n $line ]] && del["$line"]=1
+    done <<<"$1"
+    [[ ${#del[@]} -gt 0 && $UFW_TUPLES_OK -eq 1 ]] || return 0
+    while IFS= read -r line; do
+        [[ -n $line ]] || continue
+        IFS=$'\t' read -r ver act route log proto dport dst sport src dir fin fout dapp sapp c <<<"$line"
+        if [[ -n $c ]]; then
+            cmd="$(ufw_tuple_command "$act" "$route" "$log" "$proto" "$dport" "$dst" "$sport" "$src" "$dir" "$fin" "$fout" "$dapp" "$sapp")"
+            [[ -n ${del["${cmd}"$'\t'"${c}"]:-} ]] && continue
+        fi
+        out+="${line}"$'\n'
+    done <<<"$UFW_TUPLES"
+    UFW_TUPLES="${out%$'\n'}"
 }
 
 # ufw_want_halves SPEC: for each IP version the wanted rule SPEC applies to, "VERSION ACTION OURS[ COMMENT]":
@@ -4179,10 +4212,13 @@ step_firewall() {
     # all of them), so the numbers in the warnings and to-dos are the ones "ufw status numbered" shows after
     # the firewall step (later steps of the run can move them: the to-do says to check them there). Those
     # deletes can move the deny up, never change what it refuses: ufw_shadowed leaves the rules of earlier
-    # answers out. A dry run deletes nothing, so it names the numbers of before the deletes.
-    if [[ -n $shadowed && $DRY_RUN -eq 0 ]]; then
+    # answers out. A dry run deletes nothing: it reads the rule files as the deletes of the run leave them
+    # (ufw_tuples_without UFW_DEL), so it names the same numbers.
+    if [[ -n $shadowed ]]; then
         ufw_tuples_now
+        [[ $DRY_RUN -eq 1 ]] && ufw_tuples_without "$UFW_DEL"
         shadowed="$(ufw_shadowed)"
+        [[ $DRY_RUN -eq 1 ]] && ufw_tuples_now
     fi
     [[ -z $shadowed ]] || ufw_warn_shadowed "$shadowed"
     # the to-dos with inserts of ufw_warn_shadowed and of ufw_prune_rules (ufw_warn_exceptions,
