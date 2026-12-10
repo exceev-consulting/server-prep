@@ -26,16 +26,23 @@ Highlights of each release. The full list of merged pull requests is in each
   tags it, or deletes it when the answers no longer ask for it. Any other rule, such as one you added yourself, is never
   touched, even with the same port, unless you gave it a `server-prep: ` comment. When such a rule contradicts the
   answers, such as a `deny 80/tcp` with `EXPOSE_WEB=yes`, the run warns and its to-do gives the `ufw` command that
-  applies the answers, and it still deletes the rules of earlier answers. When such a rule is on an SSH port (the new
-  one, or the old one until SSH has moved, also when that old port is 443 or one of `EXTRA_PORTS`), a run that finds
-  rules of earlier answers on the SSH ports keeps them and fails, so a `deny` of yours for a new SSH source (same
-  address and port) never leaves the server without an SSH rule. It still deletes the others (more below). An `allow`
-  of yours where the answers ask for `limit` counts as another action too, and so does a rule of yours with another
-  action for IPv4 or IPv6 alone. The temporary SSH rules of the old port stay while SSH is moving to its new port, also
-  after the automatic login check of `--yes` failed and kept the old port: until the SSH step finishes the move. When
-  UFW was on before a run, its `rollback.sh` now also puts back the UFW rules and default policies of that time. On a
-  server prepared earlier, run
-  `sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only firewall --dry-run` to see what goes.
+  applies the answers, and it still deletes the rules of earlier answers, such as the SSH rule of an address you removed
+  from `ADMIN_IPS`: its result follows those deletes. When such a rule is in the place of an SSH rule the answers ask
+  for, a run that finds rules of earlier answers on the SSH ports keeps them and fails, so a `deny` of yours for a new
+  SSH source (same address and port) never leaves the server without an SSH rule. It still deletes the others, such as
+  80/443 after `EXPOSE_WEB=no`, and so it does for the other rules of yours below that hold back an SSH rule. The SSH
+  ports are the new one and the old one until SSH has moved, and an old rule counts by its port, not its comment (an old
+  `EXTRA_PORTS` range that holds an SSH port too). Route rules never count: they filter what the server forwards to
+  containers, not SSH to the server. Without SSH sources, the `https` or `extra` rule that takes the place of the
+  temporary rule of an old SSH port 443 or `EXTRA_PORTS` entry counts as an SSH rule; a `deny` of yours on an
+  `EXTRA_PORTS` entry or range on the SSH port, beside SSH rules with sources, holds nothing back unless it refuses a
+  new SSH rule first ([#249](https://github.com/exceev-consulting/server-prep/issues/249)). An `allow` of yours where
+  the answers ask for `limit` counts as another action too, and so does a rule of yours with another action for IPv4 or
+  IPv6 alone. The temporary SSH rules of the old port stay while SSH is moving to its new port, also after the automatic
+  login check of `--yes` failed and kept the old port: until the SSH step finishes the move. When UFW was on before a
+  run, its `rollback.sh` now also puts back the UFW rules and default policies of that time. On a server prepared
+  earlier, run `sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only firewall --dry-run` to see what
+  goes.
 - The firewall step reads UFW's rule files (`/etc/ufw/user.rules` for IPv4, `user6.rules` for IPv6) to see whether a
   rule of yours covers IPv4, IPv6 or both: `ufw show added` prints a rule for one IP version like a rule for both.
   When a rule of yours is in the place of a rule the answers ask for (same port and source) but covers only one IP
@@ -93,20 +100,6 @@ Highlights of each release. The full list of merged pull requests is in each
   place: `ufw status verbose` cannot show that a `deny` of a network comes first, and closing the old port would leave
   no SSH opening. server-prep never moves or changes your rules
   ([#247](https://github.com/exceev-consulting/server-prep/issues/247)).
-- A rule of yours that holds back an answer on another port than SSH's no longer holds back the whole firewall cleanup.
-  With `deny 80/tcp` where `EXPOSE_WEB=yes` asks to open 80, or a `deny` on an `EXTRA_PORTS` entry, the run still warns
-  and gives the `ufw` command that applies the answer, but it now deletes the rules of earlier answers, such as the SSH
-  rule of an address you removed from `ADMIN_IPS`, and its result follows those deletes. Whatever holds the cleanup back
-  on an SSH port (a rule of yours with another action, for both IP versions or one; a rule UFW's files do not show; a
-  `deny` that comes before the new SSH rule; an old rule that such a `deny` makes an exception), the run keeps only the
-  rules of earlier answers on the SSH ports and deletes the others, such as 80/443 after `EXPOSE_WEB=no`. The SSH ports
-  are the new one and the old one until SSH has moved, and an old rule counts by its port, not its comment (an old
-  `EXTRA_PORTS` range that holds an SSH port too). A rule of yours in the place of the answer for an old SSH port that
-  is 443 or one of `EXTRA_PORTS` holds them back too; your `deny` on an `EXTRA_PORTS` range that holds the SSH port
-  does not, unless it refuses a new SSH rule first. Route rules never count: they filter what the server forwards to
-  containers, not SSH to the server. The plan and `--dry-run` list exactly the rules the run deletes, and the warnings
-  and to-dos that name a rule's number in `sudo ufw status numbered` give its number after those deletes
-  ([#249](https://github.com/exceev-consulting/server-prep/issues/249)).
 - `--validate` refuses `0.0.0.0/0` and `::/0` in `ADMIN_IPS` and `PANEL_IP`: they are every address, so SSH would be
   open to everyone and fail2ban and CrowdSec would ban no one. To open SSH to everyone (rate-limited), leave
   `ADMIN_IPS` empty.
