@@ -885,8 +885,10 @@ sc_docker_log_driver() {
     check "the prepared daemon.json is kept aside (Docker logs to ${driver0:-?})" $? "${got:0:200}"
     [[ -n $sum0 && -n $driver0 ]] || { finish; return 1; }
 
-    # journald and no log-opts, as an operator who chose the journal has it: Docker runs with that file
-    got="$(SSH_LIMIT=300 as_root 'install -m 644 /dev/stdin /etc/docker/daemon.json && systemctl restart docker &&
+    # journald and no log-opts, as an operator who chose the journal has it: Docker runs with that file.
+    # cat, not install: Ubuntu 26.04's install (Rust coreutils) cannot copy /dev/stdin over a file that
+    # exists ("install: No such file or directory"). The file keeps its mode.
+    got="$(SSH_LIMIT=300 as_root 'cat > /etc/docker/daemon.json && systemctl restart docker &&
         docker info --format "{{.LoggingDriver}}"' <<<'{"log-driver": "journald"}' 2>> "$OUT/$SC_ID.log")"
     check_eq "control: with journald and no log-opts in daemon.json, Docker restarts and logs to journald" "$got" journald
     sum="$(as_root 'sha256sum < /etc/docker/daemon.json' < /dev/null)"
@@ -915,7 +917,7 @@ sc_docker_log_driver() {
 
     # journald with max-size: Docker would not start with this file, so it is not restarted here and keeps
     # the file above. The step must fail with the to-do and leave the file; the audit must FAIL.
-    as_root 'install -m 644 /dev/stdin /etc/docker/daemon.json' <<<'{"log-driver": "journald", "log-opts": {"max-size": "10m"}}'
+    as_root 'cat > /etc/docker/daemon.json' <<<'{"log-driver": "journald", "log-opts": {"max-size": "10m"}}'
     check "a daemon.json of journald with max-size is in place (Docker not restarted)" $?
     sum="$(as_root 'sha256sum < /etc/docker/daemon.json' < /dev/null)"
     run_prep docker-refused --config "$VM_CFG" --yes --only docker; rc=$?
