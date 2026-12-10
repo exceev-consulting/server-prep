@@ -16,6 +16,7 @@ audit-prepared|audit|Audit the prepared server: 0 FAIL
 prep-rerun|server-prep|Second run changes nothing
 dokploy-overrides|server-prep|The files of the Dokploy Security dialog: the audit and the SSH step warn, the ips step restores the whitelist
 firewall-rerun|firewall|Firewall re-run with other answers: only the rules they ask for stay
+docker-log-driver|server-prep|Docker log driver journald: the docker step adds no rotation and Docker keeps running; with max-size it fails
 openship-paths|server-prep|PANEL=openship: AIDE skips the deploy files, auditd watches the SSH keys
 reboot|reboot|Reboot: SSH comes back on 822 and the settings stay
 audit-rebooted|audit|Audit after the reboot: still 0 FAIL
@@ -863,6 +864,101 @@ sc_firewall_rerun() {
     UFW_ADDED="$(as_root 'ufw show added' < /dev/null 2>&1)"
     printf 'ufw show added after the CI answers:\n%s\n' "$UFW_ADDED" >> "$OUT/$SC_ID.log"
     ! grep -qE '(8080|9443)/tcp' <<<"$UFW_ADDED"; check "with the CI answers again, the extra ports of B and C are gone" $?
+    finish
+}
+
+# Issue #239: only the json-file and local log drivers take max-size and max-file, and dockerd does not
+# start when its default driver gets an option it refuses. With journald, the docker step leaves
+# daemon.json as it is and Docker keeps running. With journald and max-size, the step fails with the
+# to-do and leaves the file, and the audit FAILs. The prepared daemon.json comes back at the end and
+# Docker restarts with it, so the scenarios after this one see the prepared server.
+sc_docker_log_driver() {
+    begin docker-log-driver
+    local rc st msg got sum sum0 driver0 fix saved=/var/tmp/e2e/daemon.json.prepared
+    # the to-do's command, as server-prep.sh writes it
+    fix="$(eval "$(grep -m1 '^DOCKER_LOG_OPTS_FIX=' "$REPO_DIR/server-prep.sh")"; printf '%s' "${DOCKER_LOG_OPTS_FIX:-}")"
+    [[ -n $fix ]]; check "the to-do's command (DOCKER_LOG_OPTS_FIX) is read from server-prep.sh" $?
+    got="$(as_root "mkdir -p /var/tmp/e2e && cp -p /etc/docker/daemon.json $saved && sha256sum < $saved &&
+        docker info --format '{{.LoggingDriver}}'" < /dev/null 2>> "$OUT/$SC_ID.log")"
+    { read -r sum0; read -r driver0; } <<<"$got"
+    [[ -n $sum0 && -n $driver0 ]]
+    check "the prepared daemon.json is kept aside (Docker logs to ${driver0:-?})" $? "${got:0:200}"
+    [[ -n $sum0 && -n $driver0 ]] || { finish; return 1; }
+
+    # journald and no log-opts, as an operator who chose the journal has it: Docker runs with that file
+    got="$(SSH_LIMIT=300 as_root 'install -m 644 /dev/stdin /etc/docker/daemon.json && systemctl restart docker &&
+        docker info --format "{{.LoggingDriver}}"' <<<'{"log-driver": "journald"}' 2>> "$OUT/$SC_ID.log")"
+    check_eq "control: with journald and no log-opts in daemon.json, Docker restarts and logs to journald" "$got" journald
+    sum="$(as_root 'sha256sum < /etc/docker/daemon.json' < /dev/null)"
+    run_prep docker-journald --config "$VM_CFG" --yes --only docker; rc=$?
+    check_eq "the docker step with the journald driver exits 0" "$rc" 0
+    if [[ -n "$PREP_JSON" ]]; then
+        got="$(jq -r '.steps[] | select(.name == "docker") | "\(.result) \(.details)"' "$PREP_JSON" 2>/dev/null)"
+        [[ $got == "already_ok "*"log driver journald: rotation is left to it"* ]]
+        check "the docker step changes nothing and leaves rotation to journald" $? "${got:0:300}"
+    else
+        check "the run writes a JSON report" 1
+    fi
+    check_eq "daemon.json is unchanged" "$(as_root 'sha256sum < /etc/docker/daemon.json' < /dev/null)" "$sum"
+    as_root '! grep -qE "max-(size|file)" /etc/docker/daemon.json' < /dev/null
+    check "daemon.json has no max-size or max-file" $?
+    got="$(as_root 'systemctl is-active docker; docker info --format "{{.LoggingDriver}}"' < /dev/null 2>&1 | paste -sd' ')"
+    check_eq "Docker is still active after the step, and logs to journald" "$got" "active journald"
+    run_audit docker-journald
+    if [[ -n "$AUDIT_JSON" ]]; then
+        st="$(audit_status dock.log_rotation)"; msg="$(audit_message dock.log_rotation)"
+        [[ $st == PASS && $msg == "journald driver: the journal limits its own size"* ]]
+        check "dock.log_rotation passes: the journal limits its own size" $? "$st: ${msg:0:300}"
+    else
+        check "the audit writes a JSON report" 1
+    fi
+
+    # journald with max-size: Docker would not start with this file, so it is not restarted here and keeps
+    # the file above. The step must fail with the to-do and leave the file; the audit must FAIL.
+    as_root 'install -m 644 /dev/stdin /etc/docker/daemon.json' <<<'{"log-driver": "journald", "log-opts": {"max-size": "10m"}}'
+    check "a daemon.json of journald with max-size is in place (Docker not restarted)" $?
+    sum="$(as_root 'sha256sum < /etc/docker/daemon.json' < /dev/null)"
+    run_prep docker-refused --config "$VM_CFG" --yes --only docker; rc=$?
+    check_eq "the docker step with journald and max-size exits 1" "$rc" 1
+    if [[ -n "$PREP_JSON" ]]; then
+        got="$(jq -r '.steps[] | select(.name == "docker") | .result' "$PREP_JSON" 2>/dev/null)"
+        check_eq "the docker step reports FAILED" "$got" failed
+        got="$(jq -r --arg f "$fix" '[.todo[] | select(contains($f))] | length' "$PREP_JSON" 2>/dev/null)"
+        check_eq "the run's to-do gives the command that removes max-size and max-file (DOCKER_LOG_OPTS_FIX), once" "$got" 1
+    else
+        check "the run writes a JSON report" 1
+    fi
+    check_eq "daemon.json is left as it is" "$(as_root 'sha256sum < /etc/docker/daemon.json' < /dev/null)" "$sum"
+    check_eq "Docker is still active (the step did not restart it)" "$(as_root 'systemctl is-active docker' < /dev/null 2>&1)" active
+    run_audit docker-refused
+    if [[ -n "$AUDIT_JSON" ]]; then
+        st="$(audit_status dock.log_rotation)"; msg="$(audit_message dock.log_rotation)"
+        [[ $st == FAIL && $msg == *"for the journald log driver, which refuses them: Docker will not start"* ]]
+        check "dock.log_rotation fails: journald refuses max-size, Docker will not start" $? "$st: ${msg:0:300}"
+        got="$(jq -r '[.checks[] | select(.id == "dock.log_rotation") | .fix] | first // ""' "$AUDIT_JSON")"
+        [[ $got == "$fix" ]]; check "its fix is the to-do's command" $? "${got:0:300}"
+    else
+        check "the audit writes a JSON report" 1
+    fi
+    # The to-do's command, run as the operator would: max-size goes, Docker restarts with journald
+    SSH_LIMIT=300 as_root "$fix" < /dev/null 2>&1 | log_to > /dev/null
+    check "the to-do's command runs" "${PIPESTATUS[0]}"
+    got="$(as_root 'grep -cE "max-(size|file)" /etc/docker/daemon.json; systemctl is-active docker
+        docker info --format "{{.LoggingDriver}}"' < /dev/null 2>&1 | paste -sd' ')"
+    check_eq "after it, daemon.json has no max-size and Docker runs with journald" "$got" "0 active journald"
+
+    # Back to the prepared daemon.json; Docker restarts with it
+    got="$(SSH_LIMIT=300 as_root "cp -p $saved /etc/docker/daemon.json && rm -f $saved /etc/docker/daemon.json.bak &&
+        systemctl restart docker && sha256sum < /etc/docker/daemon.json && docker info --format '{{.LoggingDriver}}'" \
+        < /dev/null 2>> "$OUT/$SC_ID.log" | paste -sd' ')"
+    check_eq "the prepared daemon.json is back, and Docker restarts with it" "$got" "$sum0 $driver0"
+    # Docker's restarts keep the rules ufw-docker put in DOCKER-USER
+    as_root 'iptables -S DOCKER-USER | grep -q -- "-j ufw-user-forward"' < /dev/null
+    check "after Docker's restarts, DOCKER-USER still sends traffic through UFW (ufw-docker)" $?
+    if as_root 'ip6tables -S DOCKER-USER >/dev/null 2>&1' < /dev/null; then
+        as_root 'ip6tables -S DOCKER-USER | grep -q -- "-j ufw6-user-forward"' < /dev/null
+        check "after Docker's restarts, the IPv6 DOCKER-USER chain still sends traffic through UFW" $?
+    fi
     finish
 }
 
