@@ -221,12 +221,21 @@ route allow 443/udp#server-prep: docker http3
 route allow 2222/tcp#server-prep: docker extra'
 [[ $(wanted) == "$want" ]] ||
     fail "ufw_wanted_rules: an old SSH port the answers open gave:"$'\n'"$(wanted)"$'\n'"want:"$'\n'"$want"
+# the rule in the place of a temporary one is that old port's SSH opening (ufw_ssh_opening), whatever its comment
+[[ $(printf '%s\n' "${!UFW_WANT_SWAP[@]}" | sort) == $'allow 2222/tcp\nallow 443/tcp' ]] ||
+    fail "ufw_want: the rules in the place of a temporary one are marked: ${!UFW_WANT_SWAP[*]}"
+for c in 'yes|allow 443/tcp|server-prep: https' 'yes|allow 2222/tcp|server-prep: extra' 'yes|limit 822/tcp|server-prep: ssh' \
+    'no|allow 80/tcp|server-prep: http' 'no|route allow 2222/tcp|server-prep: docker extra' 'no|route allow 443/tcp|server-prep: docker https'; do
+    IFS='|' read -r w spec com <<<"$c"
+    got=no; ufw_ssh_opening "$spec" "$com" && got=yes
+    [[ $got == "$w" ]] || fail "ufw_ssh_opening '$spec' # '$com': got $got, want $w"
+done
 # in either order: a temporary rule never takes the place of a permanent one
-UFW_WANT=(); UFW_WANT_KEYS=()
+UFW_WANT=(); UFW_WANT_KEYS=(); UFW_WANT_SWAP=()
 ufw_want ufw allow 2222/tcp comment 'server-prep: extra'
 ufw_want ufw limit 2222/tcp comment 'server-prep: server-prep-temp'
-[[ $(wanted) == 'allow 2222/tcp#server-prep: extra' ]] ||
-    fail "ufw_want: a temporary rule after a permanent one with its key gave:"$'\n'"$(wanted)"
+[[ $(wanted) == 'allow 2222/tcp#server-prep: extra' && ${#UFW_WANT_SWAP[@]} -eq 0 ]] ||
+    fail "ufw_want: a temporary rule after a permanent one with its key gave (${#UFW_WANT_SWAP[@]} marked):"$'\n'"$(wanted)"
 # and between two permanent rules (SSH_PORT in EXTRA_PORTS), the first one stays
 ufw_want ufw limit 2222/tcp comment 'server-prep: ssh'
 [[ $(wanted) == 'allow 2222/tcp#server-prep: extra' ]] ||
@@ -251,7 +260,9 @@ cd "$SCRIPT_DIR" || fail "cannot enter $SCRIPT_DIR"
 [[ $(wanted) == *$'\nallow */tcp#server-prep: extra\nroute allow */tcp#server-prep: docker extra' ]] ||
     fail "ufw_wanted_rules: EXTRA_PORTS='*' gave:"$'\n'"$(wanted)"
 EXTRA_PORTS=''
-pass 'ufw_wanted_rules: the temporary rules of the old port unless the answers open it, the limit rule without sources, nothing for the tunnel, no compare for a name or /0, no globbing'
+ufw_wanted_rules
+[[ ${#UFW_WANT_SWAP[@]} -eq 0 ]] || fail "ufw_wanted_rules: a new set of answers kept the marks of the last one: ${!UFW_WANT_SWAP[*]}"
+pass 'ufw_wanted_rules: the temporary rules of the old port unless the answers open it (that rule is then its SSH opening), the limit rule without sources, nothing for the tunnel, no compare for a name or /0, no globbing'
 
 # --- ufw_stale_rules: the rules of earlier answers ---------------------------------------------------------
 # A server prepared by a version before the tag, then by this one, with rules of the operator
@@ -3104,3 +3115,38 @@ for c in 'deny 822/tcp|deny 822/tcp|' "deny from 192.168.1.0/24 to any port 822|
 done
 ADMIN_IPS=''; FAKE_UP=1
 pass "step_firewall: with UFW off, a rule of the operator's that refuses SSH for one IP version on purpose gets a to-do that names the SSH rule left and lets them turn UFW on, after which the run leaves UFW on"
+
+# An old SSH port that the answers open too (443 with EXPOSE_WEB, an EXTRA_PORTS entry), without SSH sources:
+# the https or extra rule takes the place of its temporary rule (ufw_want), so it is that port's SSH opening
+# until the move is done, as the temporary rule is (ufw_ssh_opening). EXPOSE_WEB or EXTRA_PORTS no longer
+# decides what a deny of the operator's on that port does: in the place of that rule (deny 443/tcp), it keeps
+# UFW off; after an old admin rule on that port that lets in an address of the network it refuses, it keeps
+# that rule. As with EXPOSE_WEB=no, where the temporary rule is the wanted one.
+SSH_PORT=822; ADMIN_IPS=''; PANEL_ACCESS=''; PANEL_IP=''; PENDING=1; DRY_RUN=0
+fake_v6 yes
+for web in yes no; do
+    EXPOSE_WEB=$web; CURRENT_SSH_PORTS='443 '; EXTRA_PORTS=''
+    FAKE4=('deny 443/tcp'); FAKE6=('deny 443/tcp'); fake_files; FAKE_UP=0
+    fw "moving SSH from 443, with UFW off, the operator's deny 443/tcp and EXPOSE_WEB=$web" 1
+    stays_off "moving SSH from 443, with UFW off, the operator's deny 443/tcp and EXPOSE_WEB=$web"
+    rules46 | grep -qxF '4 deny 443/tcp' && rules46 | grep -qxF '6 deny 443/tcp' ||
+        fail "step_firewall moving SSH from 443 with the operator's deny 443/tcp, EXPOSE_WEB=$web: the rules are:"$'\n'"$(rules46)"
+    FAKE4=("allow from 192.168.1.50 to any port 443 proto tcp comment 'server-prep: ssh admin'" 'deny from 192.168.1.0/24 to any port 443')
+    FAKE6=(); fake_files; FAKE_UP=1
+    fw "moving SSH from 443, an old admin rule on 443 before the operator's deny of its network, EXPOSE_WEB=$web" 1
+    rules46 | grep -qxF "4 allow from 192.168.1.50 to any port 443 proto tcp comment 'server-prep: ssh admin'" &&
+        [[ $STEP_NOTES == *'UFW rules of earlier answers kept'* ]] ||
+        fail "step_firewall moving SSH from 443, an old admin rule before a deny, EXPOSE_WEB=$web: notes '$STEP_NOTES', rules:"$'\n'"$(rules46)"
+done
+EXPOSE_WEB=no
+for ex in 2222 ''; do
+    EXTRA_PORTS=$ex; CURRENT_SSH_PORTS='2222 '
+    FAKE4=(); FAKE6=("allow from 2001:db8::50 to any port 2222 proto tcp comment 'server-prep: ssh admin'" 'deny from 2001:db8::/64 to any port 2222')
+    fake_files; FAKE_UP=1
+    fw "moving SSH from 2222, an old IPv6 admin rule on 2222 before the operator's deny of its network, EXTRA_PORTS='$ex'" 1
+    rules46 | grep -qxF "6 allow from 2001:db8::50 to any port 2222 proto tcp comment 'server-prep: ssh admin'" ||
+        fail "step_firewall moving SSH from 2222, EXTRA_PORTS='$ex': deleted the old IPv6 admin rule:"$'\n'"$(rules46)"
+done
+CURRENT_SSH_PORTS='822 '; EXTRA_PORTS=''; PENDING=0; FAKE_UP=1
+pass "step_firewall: the rule in the place of an old SSH port's temporary rule counts as SSH's: a deny of the operator's keeps UFW off or the old rule, whatever EXPOSE_WEB and EXTRA_PORTS say"
+

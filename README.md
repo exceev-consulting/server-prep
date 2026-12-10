@@ -216,7 +216,8 @@ auditd, rkhunter, AIDE, account and Docker checks plus a panel-readiness section
   comment that starts with `server-prep: ` (`sudo ufw status`), or from an older version, with one of its old comments
   on the exact rule it added. A rule you added yourself stays, unless you gave it such a comment. The temporary rules of
   the old SSH port stay until the SSH step finishes moving SSH to its new port, also when the login check of `--yes`
-  failed.
+  failed. Without SSH sources, when that old port is 443 (`EXPOSE_WEB=yes`) or one of `EXTRA_PORTS`, the `https` or
+  `extra` rule takes the place of its temporary rule, and a rule of yours there counts as for an SSH rule until then.
 - Found a security problem? Report it privately: see [SECURITY.md](SECURITY.md).
 
 ## Community

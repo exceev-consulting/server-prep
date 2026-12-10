@@ -81,8 +81,10 @@ Highlights of each release. The full list of merged pull requests is in each
   ban, never a warning. The to-dos of one run that insert rules come in one order, from the highest number down, each
   number as you see it once the ones before have run. With a block list of yours after an old rule, the warnings and
   to-dos name the first five and count the rest (each one in the log). A `deny` or `reject` rule of yours on a LAN
-  bridge with a `br-` name (`br-lan`) counts like one on `eth0`: only the bridges Docker names never do. server-prep
-  never moves or changes your rules ([#247](https://github.com/exceev-consulting/server-prep/issues/247)).
+  bridge with a `br-` name (`br-lan`) counts like one on `eth0`: only the bridges Docker names never do. Without SSH
+  sources, an old SSH port that is 443 (`EXPOSE_WEB=yes`) or one of `EXTRA_PORTS` gets the `https` or `extra` rule in
+  the place of its temporary rule: until SSH has moved, a rule of yours there counts as it does for that temporary rule.
+  server-prep never moves or changes your rules ([#247](https://github.com/exceev-consulting/server-prep/issues/247)).
 - `--validate` refuses `0.0.0.0/0` and `::/0` in `ADMIN_IPS` and `PANEL_IP`: they are every address, so SSH would be
   open to everyone and fail2ban and CrowdSec would ban no one. To open SSH to everyone (rate-limited), leave
   `ADMIN_IPS` empty.

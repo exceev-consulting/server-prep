@@ -2178,6 +2178,7 @@ UFW_WANT=()        # the rules the current answers ask for: "SPEC<tab>COMMENT", 
 UFW_WANT_KEYS=()   # their keys (ufw_rule_key), in the same order
 UFW_WANT_EXACT=1   # 0 when an address could not be written as ufw does (ufw_addr): then nothing is deleted
 UFW_WANT_BAD=""    # those addresses and why (ufw_addr_problem), "; " between them
+declare -gA UFW_WANT_SWAP=()   # ufw_want: the wanted rules (SPEC) that took the place of a temporary SSH rule
 UFW_RULES_RESTORE=0   # 1 once step_firewall found UFW on: rollback.sh copies its rule files back
 
 # ufw_temp_comment COMMENT: COMMENT is one of the temporary SSH rules', tagged or not (server-prep-temp)
@@ -2188,7 +2189,8 @@ ufw_temp_comment() { [[ ${1#"$UFW_TAG"} == server-prep-temp* ]]; }
 # and the comment would change at every run (ADMIN_IPS and PANEL_IP can name the same address). Except
 # that a permanent rule takes the place of a temporary one (server-prep-temp): phase B of the SSH step
 # deletes the temporary rules, and an old SSH port that the answers open too (443, an EXTRA_PORTS
-# entry) would close, since without SSH sources both rules are "PORT/tcp".
+# entry) would close, since without SSH sources both rules are "PORT/tcp". That rule is then the old
+# port's SSH opening: UFW_WANT_SWAP marks it, for ufw_ssh_opening.
 ufw_want() {
     local IFS=' ' n=$# spec key i
     spec="${*:2:n-3}"
@@ -2197,6 +2199,7 @@ ufw_want() {
         [[ ${UFW_WANT_KEYS[i]} == "$key" ]] || continue
         if ufw_temp_comment "${UFW_WANT[i]#*$'\t'}" && ! ufw_temp_comment "${!n}"; then
             UFW_WANT[i]="${spec}"$'\t'"${!n}"
+            UFW_WANT_SWAP["$spec"]=1
         fi
         return 0
     done
@@ -2243,7 +2246,7 @@ ufw_allow_ssh() {   # ufw_allow_ssh PORT COMMENT RUNNER
 ufw_wanted_rules() {
     local p e
     local -a extra=()
-    UFW_WANT=(); UFW_WANT_KEYS=(); UFW_WANT_EXACT=1; UFW_WANT_BAD=""
+    UFW_WANT=(); UFW_WANT_KEYS=(); UFW_WANT_EXACT=1; UFW_WANT_BAD=""; UFW_WANT_SWAP=()
     ufw_allow_ssh "$SSH_PORT" ssh ufw_want
     # keep the current SSH port(s) reachable until the new port is confirmed
     for p in $CURRENT_SSH_PORTS; do
@@ -2772,18 +2775,19 @@ ufw_keep_held() {
     return 1
 }
 
-# ufw_held_refuses WANT WANT_COMMENT SPEC STATE: WANT, a wanted SSH rule (ufw_ssh_comment), is not applied
+# ufw_held_refuses WANT WANT_COMMENT SPEC STATE: WANT, a wanted SSH rule (ufw_ssh_opening), is not applied
 # because SPEC, a rule the firewall step does not manage with its key (ufw_held_rules), holds it with
 # another action (STATE, ufw_held_state: other..., or unseen), and that rule is a deny or reject in at
 # least one IP version: once UFW is on, it refuses there the new SSH logins WANT would let in, as a rule
 # of ufw_shadowed does. "deny 822/tcp" where the answers ask for "limit 822/tcp", "deny from 192.168.1.50
 # to any port 822 proto tcp" where ADMIN_IPS=192.168.1.50, "deny 22/tcp" where a move of the SSH port from
-# 22 asks for the temporary rule of 22. An allow where the answers ask for limit, or a limit where they
+# 22 asks for the temporary rule of 22, "deny 443/tcp" where a move from 443 without SSH sources asks for
+# "allow 443/tcp" (https) in its place. An allow where the answers ask for limit, or a limit where they
 # ask for allow, lets them in: false. Per IP version from the rule files (ufw_want_halves); when they
 # cannot tell (not read, unseen, or no rule the step does not manage there), by SPEC's action.
 ufw_held_refuses() {
     local halves v a ours cm seen=0
-    ufw_ssh_comment "$2" || return 1
+    ufw_ssh_opening "$1" "$2" || return 1
     case $4 in other*|unseen) ;; *) return 1 ;; esac
     if [[ $4 != unseen ]] && halves="$(ufw_want_halves "$1")"; then
         while read -r v a ours cm; do
@@ -3045,6 +3049,13 @@ ufw_want_src() {
 # tagged or not
 ufw_ssh_comment() { [[ ${1#"$UFW_TAG"} == ssh* ]] || ufw_temp_comment "$1"; }
 
+# ufw_ssh_opening SPEC COMMENT: the wanted rule SPEC (UFW_WANT, with COMMENT) is an SSH opening the answers
+# ask for: an SSH rule (ufw_ssh_comment), or the rule that took the place of the temporary rule of an old SSH
+# port (UFW_WANT_SWAP: "allow 443/tcp", comment https, where SSH moves from 443 without SSH sources). That
+# one lets SSH in on the old port until the move is done, whatever its comment: a deny that refuses it there
+# refuses SSH, as for the temporary rule it replaced.
+ufw_ssh_opening() { ufw_ssh_comment "$2" || [[ -n ${UFW_WANT_SWAP["$1"]:-} ]]; }
+
 # ufw_wanted_key SPEC: a wanted rule (UFW_WANT_KEYS) has the key of SPEC
 ufw_wanted_key() {
     local key k
@@ -3203,16 +3214,17 @@ ufw_tuple_named() {
     ufw_tuple_command "$@"
 }
 
-# ufw_shadowed: the wanted SSH rules (UFW_WANT, comments ssh* and server-prep-temp*) that a deny or reject
-# rule the firewall step does not manage (ufw_fw_owned) refuses before them. ufw checks a packet against
-# the rules of its IP version in file order, applies the first one that matches, and appends a new rule
-# after every rule that is there. So the operator's "deny from 192.168.1.0/24 to any port 822", added
-# after server-prep's old SSH rule, refuses the admin 192.168.1.50 once that rule is deleted, though it
-# has another key than the new rule (ufw_held_rules sees the same key only). In each IP version the
-# wanted rule applies to (ufw_want_vers), the rules are read in order up to the rule with the wanted key
-# in that version's file (ufw_want_tkey; to the end when there is none yet: the add appends it). Only
-# incoming rules count ("in", not a route rule: SSH goes to the server itself), with protocol tcp or
-# any, and destination port any or a port, range or list that holds the SSH port.
+# ufw_shadowed: the wanted SSH rules (UFW_WANT, ufw_ssh_opening: comments ssh* and server-prep-temp*, and
+# the rule that took the place of a temporary one) that a deny or reject rule the firewall step does not
+# manage (ufw_fw_owned) refuses before them. ufw checks a packet against the rules of its IP version in
+# file order, applies the first one that matches, and appends a new rule after every rule that is there.
+# So the operator's "deny from 192.168.1.0/24 to any port 822", added after server-prep's old SSH rule,
+# refuses the admin 192.168.1.50 once that rule is deleted, though it has another key than the new rule
+# (ufw_held_rules sees the same key only). In each IP version the wanted rule applies to (ufw_want_vers),
+# the rules are read in order up to the rule with the wanted key in that version's file (ufw_want_tkey;
+# to the end when there is none yet: the add appends it). Only incoming rules count ("in", not a route
+# rule: SSH goes to the server itself), with protocol tcp or any, and destination port any or a port,
+# range or list that holds the SSH port.
 #   - An allow or limit rule that lets every wanted source in first (ufw_want_src: the tailnet's range
 #     for the tailnet rule), from any source port, to any destination, with no interface or one that
 #     holds the wanted rule's (ufw_iface_holds), ends the search: the packet is in before any later deny.
@@ -3249,7 +3261,7 @@ ufw_shadowed() {
     numbered="$(ufw_numbered)"
     for w in "${UFW_WANT[@]}"; do
         spec="${w%%$'\t'*}"; wc="${w#*$'\t'}"
-        ufw_ssh_comment "$wc" && ufw_spec_fields "$spec" && [[ $UFW_F_ROUTE == - ]] && ufw_want_vers "$UFW_F_SRC" || continue
+        ufw_ssh_opening "$spec" "$wc" && ufw_spec_fields "$spec" && [[ $UFW_F_ROUTE == - ]] && ufw_want_vers "$UFW_F_SRC" || continue
         wport="$UFW_F_PORT"; wproto="$UFW_F_PROTO"; win="$UFW_F_IN"; fsrc="$UFW_F_SRC"
         vers=("${UFW_WV[@]}")
         for v in "${vers[@]}"; do
@@ -3542,10 +3554,10 @@ ufw_dec_holds() {
 # everyone, refuses 192.168.1.50 once the old rule is gone. The same for an old EXTRA_PORTS rule whose port
 # or range holds the SSH port ("allow 822/tcp", comment extra), with an admin network one part of which the
 # deny refuses. In each IP version, for each incoming allow or limit rule of earlier answers (S) and each
-# wanted SSH rule (W) whose port S's port, range or list holds (ufw_port_holds), with W's protocol or any,
-# the sources both let in (ufw_net_meet of what each lets in, ufw_want_src: the tailnet's range for a
-# tailnet rule; on the interface of either) are followed through the rules in order, the rules of earlier
-# answers left out, up to W's own rule (ufw_want_tkey):
+# wanted SSH rule (W, ufw_ssh_opening) whose port S's port, range or list holds (ufw_port_holds), with W's
+# protocol or any, the sources both let in (ufw_net_meet of what each lets in, ufw_want_src: the tailnet's
+# range for a tailnet rule; on the interface of either) are followed through the rules in order, the rules
+# of earlier answers left out, up to W's own rule (ufw_want_tkey):
 #   - an allow or limit rule that lets them all in ends the search (they get in with S or without it),
 #     one that lets a part in counts for that part (from any source port, to any destination, on an
 #     interface that holds theirs: ufw_iface_holds);
@@ -3624,7 +3636,7 @@ ufw_exceptions() {
         [[ -n ${old["${scmd}"$'\t'"${sc}"]:-} ]] || continue
         for w in "${UFW_WANT[@]}"; do
             spec="${w%%$'\t'*}"; wc="${w#*$'\t'}"
-            ufw_ssh_comment "$wc" && ufw_spec_fields "$spec" && [[ $UFW_F_ROUTE == - ]] || continue
+            ufw_ssh_opening "$spec" "$wc" && ufw_spec_fields "$spec" && [[ $UFW_F_ROUTE == - ]] || continue
             wport="$UFW_F_PORT"; wproto="$UFW_F_PROTO"; win="$UFW_F_IN"; fsrc="$UFW_F_SRC"
             ufw_port_holds "$sdport" "$wport" && [[ $sproto == "$wproto" || $sproto == any ]] || continue
             ufw_want_vers "$fsrc" && [[ " ${UFW_WV[*]} " == *" $sver "* ]] || continue
