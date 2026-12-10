@@ -3785,12 +3785,12 @@ ufw_keep_words() {
 # would otherwise give thousands of each. A re-run names the next ones.
 ufw_warn_exceptions() {
     local line s sc w v n a p keep rule c g whose del i nw=0 rest=0 all=""
-    local -a order=() lines=()
+    local -a order=() rows=()
     local -A addrs=() keeps=() dels=() head=() shown=()
-    mapfile -t lines <<<"$1"
-    for (( i = ${#lines[@]} - 1; i >= 0; i-- )); do
-        [[ -n ${lines[i]} ]] || continue
-        IFS=$'\t' read -r s sc w v n a p keep rule c <<<"${lines[i]}"
+    mapfile -t rows <<<"$1"
+    for (( i = ${#rows[@]} - 1; i >= 0; i-- )); do
+        [[ -n ${rows[i]} ]] || continue
+        IFS=$'\t' read -r s sc w v n a p keep rule c <<<"${rows[i]}"
         g="$v $n"
         if [[ -z ${head[$g]:-} ]]; then
             order+=("$g"); head[$g]="${p}"$'\t'"$(ufw_whose "$c")"$'\t'"${rule}${c:+ # $c}"
@@ -3802,7 +3802,7 @@ ufw_warn_exceptions() {
         [[ "; ${dels[$g]:-}; " == *"; ${del}; "* ]] || dels[$g]+="${dels[$g]:+; }${del}"
         [[ "; ${all}; " == *"; ${del}; "* ]] || all+="${all:+; }${del}"
     done
-    for line in "${lines[@]}"; do
+    for line in "${rows[@]}"; do
         [[ -n $line ]] || continue
         IFS=$'\t' read -r s sc w v n a p keep rule c <<<"$line"
         if [[ -z ${shown["$v $n"]:-} ]]; then
@@ -3848,9 +3848,9 @@ ufw_iface_loss_text() {
 # count them. Nothing fails: the operator may refuse them on purpose, and most tailnets send no such address.
 ufw_warn_iface_losses() {
     local line s sc w v n a p keep rule c whose i=0 rest=0 ifc=""
-    local -a lines=()
-    mapfile -t lines < <(grep -v '^$' <<<"$1" | sort -t $'\t' -k5,5nr)
-    for line in "${lines[@]}"; do
+    local -a rows=()
+    mapfile -t rows < <(grep -v '^$' <<<"$1" | sort -t $'\t' -k5,5nr)
+    for line in "${rows[@]}"; do
         [[ -n $line ]] || continue
         IFS=$'\t' read -r s sc w v n a p keep rule c <<<"$line"
         ufw_spec_fields "$s"; whose="$(ufw_whose "$c")"; ifc="$UFW_F_IN"
