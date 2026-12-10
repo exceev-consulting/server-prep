@@ -909,7 +909,7 @@ if have docker && systemctl is-active --quiet docker 2>/dev/null; then
             [[ $DB_MISSING == *IPv6* ]] && DB_V6NETS=$(docker_ipv6_networks | paste -sd ' ' -)
             DB_FIX="sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only firewall --yes (installs the ufw-docker rules)"
             if [[ $DB_MISSING == *IPv6* ]] && grep -qsE '^[[:space:]]*IPV6[[:space:]]*=[[:space:]]*"?no' /etc/default/ufw; then
-                DB_FIX="UFW has IPV6=no, so it never loads ufw-docker's IPv6 rules: set IPV6=yes in /etc/default/ufw, then sudo ufw disable && sudo ufw --force enable"
+                DB_FIX="UFW has IPV6=no, so it never loads ufw-docker's IPv6 rules: set IPV6=yes in /etc/default/ufw, run sudo ufw disable && sudo ufw --force enable, then sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only firewall --yes (checks the IPv6 rules and puts back the CrowdSec bouncer's DOCKER-USER rule, which the disable removes)"
             fi
             if [[ -z $DB_MISSING ]]; then
                 if [[ $DB_V6 -eq 1 ]]; then

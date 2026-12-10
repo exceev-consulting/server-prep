@@ -1865,7 +1865,7 @@ ufw_docker_rules() {   # make published container ports obey UFW (DOCKER-USER ch
     fi
     if [[ $missing == *IPv6* ]]; then
         if [[ $v6no -eq 1 ]]; then
-            todo "Docker ports still bypass UFW over IPv6: UFW has IPV6=no, so it never loads ufw-docker's IPv6 rules. Set IPV6=yes in /etc/default/ufw, then run 'sudo ufw disable && sudo ufw --force enable'"
+            todo "Docker ports still bypass UFW over IPv6: UFW has IPV6=no, so it never loads ufw-docker's IPv6 rules. Set IPV6=yes in /etc/default/ufw, run 'sudo ufw disable && sudo ufw --force enable', then run this step again: sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only firewall --yes (it checks the IPv6 rules and puts back the CrowdSec bouncer's DOCKER-USER rule, which the disable removes)"
         else
             todo "Docker ports still bypass UFW over IPv6: run 'sudo ufw reload', then 'sudo ip6tables -S DOCKER-USER' must show ufw6-user-forward"
         fi
