@@ -3969,14 +3969,15 @@ ufw_keep_words() {
 # each deny or reject rule they name, one to-do (its number named once) with the commands that keep
 # those sources in (a rule of the operator's above it, or in its place: ufw_keep_words) or refuse them
 # (delete the rules of earlier answers by hand). server-prep keeps the rules of earlier answers on the SSH
-# ports meanwhile, and deletes the others (ufw_prune_rules, ufw_cleanup_split). An insert moves the rules
-# from its number on down by one, and ufw numbers the IPv6 rules after the IPv4 ones: an IPv4 insert run
-# first would put an IPv6 one out of IPv6's range ("Invalid position"). So the to-dos are queued (ufw_queue_insert_todo, from the highest number of a rule of earlier
-# answers down: ufw_exceptions lists them from the lowest up), and ufw_flush_insert_todos gives them with
-# those of ufw_warn_shadowed in one order. Only the first UFW_LIST_MAX deny or reject rules of that order get
-# their warnings and a to-do; the lines of the rest go to the log, with one warning and one to-do that count
-# them and give the deletes that refuse them all: a block list of thousands of denies after an old SSH rule
-# would otherwise give thousands of each. A re-run names the next ones.
+# ports meanwhile, and deletes the others (ufw_prune_rules, ufw_cleanup_split). An insert moves the rules from
+# its number on down by one, and ufw numbers the IPv6 rules after the IPv4 ones: an IPv4 insert run first
+# would put an IPv6 one out of IPv6's range ("Invalid position"). So the to-dos are queued
+# (ufw_queue_insert_todo, from the highest number of a rule of earlier answers down: ufw_exceptions lists them
+# from the lowest up), and ufw_flush_insert_todos gives them with those of ufw_warn_shadowed in one order.
+# Only the first UFW_LIST_MAX deny or reject rules of that order get their warnings and a to-do; the lines of
+# the rest go to the log, with one warning and one to-do that count them and give the deletes that refuse them
+# all: a block list of thousands of denies after an old SSH rule would otherwise give thousands of each. A
+# re-run names the next ones.
 ufw_warn_exceptions() {
     local line s sc w v n a p keep rule c g whose del i nw=0 rest=0 all=""
     local -a order=() rows=()
