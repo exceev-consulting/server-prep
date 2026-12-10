@@ -33,6 +33,7 @@ VM_CFG=/home/ops/ci.cfg         # tests/e2e/ci.cfg plus the keys of this run
 # Where the Openship API keeps SSH keys (OPENSHIP_KEY_DIRS in server-prep.sh, issue #54)
 OPENSHIP_KEY_DIRS="/etc/openship/ssh-keys /var/lib/openship/ssh-keys /var/lib/openship/host-ssh"
 OPENSHIP_PATHS=0                # 1 once openship-paths has re-run aide and auditd with PANEL=openship
+UPDATE_SINCE=""                 # the VM's clock (epoch) when the last real run with the update step began (mark_update_step)
 PRECONFIG_HOST=""               # set once preconfig renamed the VM: the reboot checks the name stays (issue #81)
 # What Dokploy 0.31's server Security dialog writes when its SSH and Fail2ban tabs are saved on a
 # prepared server (issue #204, from Dokploy's server-security.ts), with an example address for the
@@ -325,6 +326,66 @@ wait_services() {   # what the audit needs settled: services up, AIDE's first da
         true' < /dev/null
 }
 
+mark_update_step() {   # right before a real run whose update step runs: catch_up_security compares with this time
+    UPDATE_SINCE="$(as_root 'date +%s' < /dev/null 2>/dev/null)"
+    [[ $UPDATE_SINCE =~ ^[0-9]+$ ]] || UPDATE_SINCE=""
+}
+
+security_updates() {   # what the audit's upd.security counts: the Inst lines of apt-get -s dist-upgrade whose new
+    # version comes from a security suite, read from the package lists as they are (no apt-get update)
+    as_root 'LC_ALL=C apt-get -s -o Debug::NoLocking=1 dist-upgrade 2>/dev/null' < /dev/null 2>/dev/null |
+        grep '^Inst ' | grep -i security
+}
+
+security_index_time() {   # when the archive published the security index the package lists hold (epoch): apt
+    # gives each InRelease file the server's Last-Modified time, not the time it fetched it
+    as_root 'find /var/lib/apt/lists -maxdepth 1 -type f \( -name "*security*_InRelease" -o -name "*security*_Release" \) \
+        -printf "%T@\n"' < /dev/null 2>/dev/null | cut -d. -f1 | grep -E '^[0-9]+$' | sort -n | tail -1
+}
+
+inst_moves() {   # inst_moves: "name old -> new, ..." from Inst lines on stdin ("name new" for a package not installed)
+    awk '{v = $3; sub(/^\[/, "", v); sub(/\]$/, "", v)
+          if ($3 ~ /^\[/) { n = $4; sub(/^\(/, "", n); s = $2 " " v " -> " n } else { sub(/^\(/, "", v); s = $2 " " v }
+          printf "%s%s", (NR > 1 ? ", " : ""), s} END {print ""}'
+}
+
+# Issue #246: a security update the archive publishes while the tests run (Ubuntu's python3-jwt
+# between prep-run's full-upgrade and audit-prepared) shows in the audit once a later apt-get update
+# (the docker, ips and telegraf steps, apt-daily) reads it, and upd.security FAILs. The audit is right,
+# but server-prep never saw that update. Before an audit that must have 0 FAIL, this reads the pending
+# security updates as the audit does. When the security index in the package lists was published
+# after the last update step began, they may be new: it upgrades those packages only, with the same
+# lists, and names them in a note. Otherwise the update step saw them: the check fails and the audit
+# keeps its FAIL. The scenario log keeps both lists either way.
+catch_up_security() {
+    local pending index since="$UPDATE_SINCE" rc after
+    wait_apt_idle   # an apt-daily run may be refreshing the lists or installing the same updates
+    pending="$(security_updates)"
+    if [[ -z $pending ]]; then
+        printf 'security updates pending before the audit: none\n' >> "$OUT/$SC_ID.log"
+        check "every security update pending before the audit came out after the update step began" 0
+        return 0
+    fi
+    index="$(security_index_time)"
+    printf 'security updates pending before the audit (package lists as the runs left them):\n%s\n' "$pending" >> "$OUT/$SC_ID.log"
+    printf 'the security index in the lists was published at %s, the last update step began at %s (epoch)\n' \
+        "${index:-unknown}" "${since:-unknown}" >> "$OUT/$SC_ID.log"
+    if [[ -z $since || -z $index ]] || ((index <= since)); then
+        check "every security update pending before the audit came out after the update step began" 1 \
+            "the update step saw $(inst_moves <<<"$pending")"
+        return 1
+    fi
+    check "every security update pending before the audit came out after the update step began" 0
+    SSH_LIMIT=1200 as_root "DEBIAN_FRONTEND=noninteractive apt-get -y -q -o DPkg::Lock::Timeout=600 \
+        -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
+        install --only-upgrade $(awk '{print $2}' <<<"$pending" | paste -sd' ')" < /dev/null 2>&1 | log_to > /dev/null
+    rc=${PIPESTATUS[0]}
+    after="$(security_updates)"
+    printf 'security updates pending after the test upgraded them: %s\n' "${after:-none}" >> "$OUT/$SC_ID.log"
+    check_eq "the test's upgrade of the security updates published since then exits 0" "$rc" 0
+    note "security update(s) published after the update step began, upgraded by the test before the audit: $(inst_moves <<<"$pending")"
+}
+
 check_tarpit() {   # where the endlessh package exists, the tarpit must really listen on 22
     if ! as_root 'systemctl cat endlessh.service >/dev/null 2>&1'; then
         printf 'endlessh is not installed on this release\n' >> "$OUT/$SC_ID.log"
@@ -476,6 +537,7 @@ sc_prep_run() {
     begin prep-run
     local rc failed v
     plant_port_line   # also here: --only ssh-access skips prep-dry-run
+    mark_update_step
     run_prep first --config "$VM_CFG" --yes; rc=$?
     check_eq "server-prep.sh exits 0" "$rc" 0
     [[ -n "$PREP_REPORT" ]]; check "the report is written" $?
@@ -584,6 +646,7 @@ sc_audit_prepared() {
     begin audit-prepared
     local rc
     wait_services
+    catch_up_security
     run_audit prepared; rc=$?
     check_audit_clean "$rc"
     local msg
@@ -598,6 +661,7 @@ sc_prep_rerun() {
     begin prep-rerun
     local rc moved chain moves upgraded allowed="" detail got want
     pkg_versions > "$WORK/pkgs-before-second"
+    mark_update_step
     run_prep second --config "$VM_CFG" --yes; rc=$?
     check_eq "server-prep.sh exits 0" "$rc" 0
     if [[ -n "$PREP_REPORT" ]]; then
@@ -966,6 +1030,7 @@ sc_audit_rebooted() {
     begin audit-rebooted
     local rc msg
     wait_services
+    catch_up_security
     run_audit rebooted; rc=$?
     check_audit_clean "$rc"
     check_regressions

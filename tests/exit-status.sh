@@ -745,6 +745,8 @@ bash "$SCRIPT_DIR/tests/rkhunter-daily.sh" || exit 1
 bash "$SCRIPT_DIR/tests/labels.sh" || exit 1
 # ... and the e2e scenario prep-rerun on fake second runs: package upgrades alone pass (issue #207).
 bash "$SCRIPT_DIR/tests/e2e-prep-rerun.sh" || exit 1
+# ... and the e2e audits' catch-up of security updates published while the tests run (issue #246).
+bash "$SCRIPT_DIR/tests/e2e-security-updates.sh" || exit 1
 # ... and how the e2e harness picks its cloud image: Debian's dated build folders (issue #212).
 bash "$SCRIPT_DIR/tests/e2e-images.sh" || exit 1
 # ... and the number of audit checks that scripts/gen-data.sh writes into README.md and the wiki (issue #225).
