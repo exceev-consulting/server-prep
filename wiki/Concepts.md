@@ -64,9 +64,10 @@ server-prep installs [ufw-docker](https://github.com/chaifeng/ufw-docker), a sma
 
 ```bash
 sudo iptables -S DOCKER-USER
+sudo ip6tables -S DOCKER-USER
 ```
 
-You should see a line with `-j ufw-user-forward`. If it is missing, the audit shows a FAIL on "Docker vs firewall": re-run the firewall step (see [FAQ](FAQ)).
+You should see a line with `-j ufw-user-forward`, and `-j ufw6-user-forward` in the IPv6 chain. The IPv6 rules matter when a Docker network has IPv6, as the networks Coolify 4.7.7 and later create. If a line is missing, the audit shows a FAIL (or a WARN when no network has IPv6 yet) on "Docker vs firewall": re-run the firewall step (see [FAQ](FAQ)).
 
 ## fail2ban and CrowdSec
 

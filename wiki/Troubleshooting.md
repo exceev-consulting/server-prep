@@ -140,9 +140,12 @@ After the firewall step, check that Docker's ports go through UFW:
 
 ```bash
 sudo iptables -S DOCKER-USER | head -3
+sudo ip6tables -S DOCKER-USER | head -3
 ```
 
-The output must show `-j ufw-user-forward`.
+The first output must show `-j ufw-user-forward`, and the second `-j ufw6-user-forward` (the IPv6 rules). If the second
+command says the chain does not exist, Docker forwards no port over IPv6 and there is nothing to check. If it shows the
+chain without that line, check that `/etc/default/ufw` has `IPV6=yes`.
 
 ## Kernel settings and services
 

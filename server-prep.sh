@@ -1788,6 +1788,21 @@ crowdsec_in_docker_user() {   # false when the CrowdSec bouncer should filter DO
     iptables -S DOCKER-USER 2>/dev/null | grep -qi crowdsec
 }
 
+# ufw_docker_missing: prints the families (IPv4, IPv6) whose live DOCKER-USER chain does not jump to
+# ufw-docker's rules, nothing when they all do. ufw-docker's IPv6 block (after6.rules) uses other
+# names: ufw6-user-forward. IPv6 counts only when ip6tables has a DOCKER-USER chain: Docker creates
+# it when it manages ip6tables (the default since Docker 27), and forwards ports published on a
+# network with IPv6 through it. UFW loads after6.rules only with IPV6=yes in /etc/default/ufw.
+ufw_docker_missing() {
+    local miss="" rules6
+    iptables -S DOCKER-USER 2>/dev/null | grep -q -- '-j ufw-user-forward' || miss="IPv4"
+    if have ip6tables && rules6=$(ip6tables -S DOCKER-USER 2>/dev/null) \
+        && ! grep -q -- '-j ufw6-user-forward' <<<"$rules6"; then
+        miss+="${miss:+ and }IPv6"
+    fi
+    printf '%s' "$miss"
+}
+
 ufw_reload() {   # reload UFW from its files, including after.rules and the ufw-docker rules
     run ufw reload || return 1
     # The reload empties DOCKER-USER and refills it from after.rules, which drops the CrowdSec
@@ -1824,20 +1839,32 @@ ufw_docker_rules() {   # make published container ports obey UFW (DOCKER-USER ch
     backup_file /etc/ufw/after.rules; backup_file /etc/ufw/after6.rules
     if ! "$bin" install >>"$LOG_FILE" 2>&1; then warn "ufw-docker install failed (see $LOG_FILE)"; return 1; fi
     after=$(cat /etc/ufw/after.rules /etc/ufw/after6.rules 2>/dev/null | sha256sum)
-    if [[ $before == "$after" ]] && iptables -S DOCKER-USER 2>/dev/null | grep -q -- '-j ufw-user-forward'; then
+    if [[ $before == "$after" && -z $(ufw_docker_missing) ]]; then
         return 0                                        # rules written and loaded
     fi
     # Not 'systemctl restart ufw': when 'ufw enable' turned UFW on (Debian installs it off), the
     # unit was never started, so a restart only starts it and ufw-init skips a running firewall.
     ufw_reload
-    if iptables -S DOCKER-USER 2>/dev/null | grep -q -- '-j ufw-user-forward'; then
+    local missing
+    missing=$(ufw_docker_missing)
+    if [[ -z $missing ]]; then
         changed
         note "DOCKER-USER rules installed by ufw-docker: published container ports now obey UFW"
-    else
-        warn "ufw-docker rules written but not loaded"
-        todo "Docker ports still bypass UFW: run 'sudo ufw reload', then 'sudo iptables -S DOCKER-USER' must show ufw-user-forward"
-        return 1
+        return 0
     fi
+    warn "ufw-docker rules written but not loaded for $missing"
+    if [[ $missing == *IPv4* ]]; then
+        todo "Docker ports still bypass UFW: run 'sudo ufw reload', then 'sudo iptables -S DOCKER-USER' must show ufw-user-forward"
+    fi
+    if [[ $missing == *IPv6* ]]; then
+        # Changing IPV6 needs 'ufw disable' and 'ufw enable', so leave that to the operator.
+        if grep -qsE '^[[:space:]]*IPV6[[:space:]]*=[[:space:]]*"?no' /etc/default/ufw; then
+            todo "Docker ports still bypass UFW over IPv6: UFW has IPV6=no, so it never loads ufw-docker's IPv6 rules. Set IPV6=yes in /etc/default/ufw, then run 'sudo ufw disable && sudo ufw --force enable'"
+        else
+            todo "Docker ports still bypass UFW over IPv6: run 'sudo ufw reload', then 'sudo ip6tables -S DOCKER-USER' must show ufw6-user-forward"
+        fi
+    fi
+    return 1
 }
 
 # 'ufw allow/limit/route/default' exit 0 even when the rule or policy already exists, so compare the rule files instead.
@@ -2373,7 +2400,7 @@ ufw_unapplied() {
 
 step_firewall() {
     pkg_install ufw || return 1
-    local before="" was_on=0 spec c hspec hc w e pruned=0
+    local before="" was_on=0 spec c hspec hc w e pruned=0 missing=""
     local -a words=() extra=()
     local -A held=() unapplied=()
     before="$(ufw_state)"
@@ -2434,10 +2461,11 @@ step_firewall() {
     if [[ $HAS_DOCKER -eq 1 ]]; then
         if ! ufw_docker_rules; then
             # a failed download or update can leave the rules of an earlier run in place
-            if iptables -S DOCKER-USER 2>/dev/null | grep -q -- '-j ufw-user-forward'; then
+            missing=$(ufw_docker_missing)
+            if [[ -z $missing ]]; then
                 note "ufw-docker could not be updated (see the log): the rules of an earlier run are still loaded"
             else
-                note "ufw-docker rules not loaded: Docker ports still bypass UFW (see the log)"
+                note "ufw-docker rules not loaded for $missing: Docker ports still bypass UFW (see the log)"
             fi
             return 1
         fi

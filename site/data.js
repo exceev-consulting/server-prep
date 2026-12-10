@@ -42,7 +42,7 @@ window.SERVER_PREP_DATA = {
       "name": "firewall",
       "title": "Firewall (UFW + Docker)",
       "gate": null,
-      "details": "UFW deny-incoming; SSH only from admin IPs / tailnet / tunnel; optional 80/443; **[ufw-docker](https://github.com/chaifeng/ufw-docker) (pinned, checksum-verified) so published container ports obey UFW** (Docker networking untouched); a re-run deletes the rules server-prep added for earlier answers (comment `server-prep: ...`), never yours"
+      "details": "UFW deny-incoming; SSH only from admin IPs / tailnet / tunnel; optional 80/443; **[ufw-docker](https://github.com/chaifeng/ufw-docker) (pinned, checksum-verified) so published container ports obey UFW, over IPv4 and IPv6** (Docker networking untouched); a re-run deletes the rules server-prep added for earlier answers (comment `server-prep: ...`), never yours"
     },
     {
       "name": "ssh",
@@ -934,8 +934,8 @@ window.SERVER_PREP_DATA = {
             "title": "Docker vs firewall",
             "statuses": [
               "PASS",
-              "FAIL",
-              "WARN"
+              "WARN",
+              "FAIL"
             ]
           },
           {

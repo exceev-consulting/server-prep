@@ -862,16 +862,28 @@ else
     result fw.status FAIL "Firewall" "No active firewall detected" "sudo apt install ufw && sudo ufw enable"
 fi
 
-# docker_user_filtered: reads `iptables -S DOCKER-USER` on stdin. Succeeds only when the chain
-# jumps to -j ufw-user-forward (the rule ufw_docker_rules in server-prep.sh checks) AND to
-# -j ufw-docker-logging-deny. ufw-docker loads both in one block: with only one of them, the
-# ports that UFW does not allow still reach the containers. CrowdSec bouncer rules or manual DROP
-# bans alone do not count. Quoted strings (rule comments) are removed first so they cannot fake a jump.
+# docker_user_filtered [6]: reads `iptables -S DOCKER-USER` on stdin, or `ip6tables -S DOCKER-USER`
+# with 6. Succeeds only when the chain jumps to -j ufw-user-forward (the rule ufw_docker_rules in
+# server-prep.sh checks) AND to -j ufw-docker-logging-deny. ufw-docker loads both in one block: with
+# only one of them, the ports that UFW does not allow still reach the containers. Its IPv6 block (in
+# after6.rules) names them ufw6-user-forward and ufw6-docker-logging-deny. CrowdSec bouncer rules or
+# manual DROP bans alone do not count. Quoted strings (rule comments) are removed first so they
+# cannot fake a jump.
 docker_user_filtered() {
-    local rules
+    local rules p=ufw
+    [[ ${1:-4} == 6 ]] && p=ufw6
     rules=$(sed -E 's/"([^"\\]|\\.)*"//g')
-    grep -qE -- '^-A DOCKER-USER( .*)? -j ufw-user-forward( |$)' <<<"$rules" &&
-        grep -qE -- '^-A DOCKER-USER( .*)? -j ufw-docker-logging-deny( |$)' <<<"$rules"
+    grep -qE -- '^-A DOCKER-USER( .*)? -j '"$p"'-user-forward( |$)' <<<"$rules" &&
+        grep -qE -- '^-A DOCKER-USER( .*)? -j '"$p"'-docker-logging-deny( |$)' <<<"$rules"
+}
+
+# docker_ipv6_networks: the names of the Docker networks with IPv6 on, one per line. Docker forwards
+# a port published on such a network to the container over IPv6 through its ip6tables rules.
+docker_ipv6_networks() {
+    local nets
+    mapfile -t nets < <(docker network ls -q 2>/dev/null)
+    [[ ${#nets[@]} -gt 0 ]] || return 0
+    docker network inspect -f '{{if .EnableIPv6}}{{.Name}}{{end}}' "${nets[@]}" 2>/dev/null | grep -v '^$'
 }
 
 # step: firewall
@@ -883,15 +895,39 @@ if have docker && systemctl is-active --quiet docker 2>/dev/null; then
     if [[ $IS_ROOT -eq 1 ]]; then
         if [[ -f /etc/docker/daemon.json ]] && grep -qE '"iptables"[[:space:]]*:[[:space:]]*false' /etc/docker/daemon.json; then
             result fw.docker_bypass PASS "Docker vs firewall" "Docker iptables management disabled (iptables=false)"
-        elif iptables -S DOCKER-USER 2>/dev/null | docker_user_filtered; then
-            result fw.docker_bypass PASS "Docker vs firewall" "DOCKER-USER sends published container ports through UFW (ufw-docker rules)"
         else
-            DOCKER_PROTECTED=0
-            if [[ $UFW_ACTIVE -eq 1 ]]; then
-                result fw.docker_bypass FAIL "Docker vs firewall" "Published container ports bypass UFW (ufw-docker rules missing or incomplete in DOCKER-USER; CrowdSec or DROP rules alone do not count)" \
-                    "sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only firewall --yes (installs the ufw-docker rules)"
+            # IPv4, and IPv6 when ip6tables has a DOCKER-USER chain: Docker creates it when it manages
+            # ip6tables (the default since Docker 27, unless daemon.json sets "ip6tables": false), and
+            # UFW fills it from after6.rules only with IPV6=yes in /etc/default/ufw.
+            DB_MISSING=""; DB_V6=0; DB_V6NETS=""
+            iptables -S DOCKER-USER 2>/dev/null | docker_user_filtered || DB_MISSING="IPv4"
+            if ! grep -qsE '"ip6tables"[[:space:]]*:[[:space:]]*false' /etc/docker/daemon.json \
+                && DB_RULES6=$(ip6tables -S DOCKER-USER 2>/dev/null); then
+                DB_V6=1
+                docker_user_filtered 6 <<<"$DB_RULES6" || DB_MISSING+="${DB_MISSING:+ and }IPv6"
+            fi
+            [[ $DB_MISSING == *IPv6* ]] && DB_V6NETS=$(docker_ipv6_networks | paste -sd ' ' -)
+            DB_FIX="sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only firewall --yes (installs the ufw-docker rules)"
+            if [[ $DB_MISSING == *IPv6* ]] && grep -qsE '^[[:space:]]*IPV6[[:space:]]*=[[:space:]]*"?no' /etc/default/ufw; then
+                DB_FIX="UFW has IPV6=no, so it never loads ufw-docker's IPv6 rules: set IPV6=yes in /etc/default/ufw, then sudo ufw disable && sudo ufw --force enable"
+            fi
+            if [[ -z $DB_MISSING ]]; then
+                if [[ $DB_V6 -eq 1 ]]; then
+                    result fw.docker_bypass PASS "Docker vs firewall" "DOCKER-USER sends published container ports through UFW over IPv4 and IPv6 (ufw-docker rules)"
+                else
+                    result fw.docker_bypass PASS "Docker vs firewall" "DOCKER-USER sends published container ports through UFW (ufw-docker rules; IPv4 only, Docker manages no IPv6 rules here)"
+                fi
+            elif [[ $DB_MISSING == IPv6 && -z $DB_V6NETS ]]; then
+                # no network has IPv6 yet, so no port is forwarded over IPv6, but a panel can create one
+                result fw.docker_bypass WARN "Docker vs firewall" "ufw-docker rules missing or incomplete in the IPv6 DOCKER-USER chain (ip6tables): no Docker network has IPv6 yet, but ports published on one (Coolify 4.7.7+ creates them) would bypass UFW over IPv6" "$DB_FIX"
             else
-                result fw.docker_bypass WARN "Docker vs firewall" "ufw-docker rules missing or incomplete in DOCKER-USER (and no active firewall)"
+                DOCKER_PROTECTED=0
+                if [[ $UFW_ACTIVE -eq 1 ]]; then
+                    result fw.docker_bypass FAIL "Docker vs firewall" "Published container ports bypass UFW over $DB_MISSING (ufw-docker rules missing or incomplete in DOCKER-USER; CrowdSec or DROP rules alone do not count)${DB_V6NETS:+. Docker networks with IPv6: $DB_V6NETS}" \
+                        "$DB_FIX"
+                else
+                    result fw.docker_bypass WARN "Docker vs firewall" "ufw-docker rules missing or incomplete in DOCKER-USER for $DB_MISSING (and no active firewall)"
+                fi
             fi
         fi
     else

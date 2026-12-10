@@ -277,6 +277,12 @@ check_regressions() {   # the "hard-won gotchas" of AGENTS.md that a reboot or a
     check "/etc/ufw/sysctl.conf does not turn log_martians off" $?
     as_root 'iptables -S DOCKER-USER 2>/dev/null | grep -q ufw-user-forward'
     check "the DOCKER-USER chain sends traffic through UFW (ufw-docker)" $?
+    # Issue #255: Docker forwards ports published on a network with IPv6 through ip6tables, and
+    # ufw-docker's IPv6 block (after6.rules) names its jumps ufw6-*. UFW loads it only with IPV6=yes.
+    if as_root 'ip6tables -S DOCKER-USER >/dev/null 2>&1'; then
+        as_root 'ip6tables -S DOCKER-USER | grep -q -- "-j ufw6-user-forward"'
+        check "the IPv6 DOCKER-USER chain sends traffic through UFW (ufw-docker)" $?
+    fi
     # Issue #70: the installed crowdsec and docker-ce come from their vendor's repository and are pinned at 900,
     # whatever their version string says (a distro crowdsec 1.4.6-10.1 has no ubuntu, deb or esm in it). apt shows a
     # package pin on the installed version's line (" *** 1.8.2 900"), not on the repository line below it.
@@ -554,6 +560,10 @@ sc_docker_firewall() {
     check_eq "control: with 'ufw route allow' the port answers from outside" "$got" "$token"
     as_root 'ufw route delete allow proto tcp from any to any port 80' 2>&1 | log_to > /dev/null
     as_root 'docker rm -f e2e-web; docker image ls --format "{{.Repository}}:{{.Tag}}" | grep busybox | xargs -r docker image rm' 2>&1 | log_to > /dev/null
+    # Issue #255: Coolify 4.7.7+ creates its Docker networks with IPv6. This one stays, so the audits
+    # that follow check "Docker vs firewall" over IPv6 with such a network there.
+    got="$(as_root 'docker network create --ipv6 e2e-v6 >/dev/null && docker network inspect -f "{{.EnableIPv6}}" e2e-v6' 2>&1)"
+    check_eq "a Docker network with IPv6 is created, as Coolify 4.7.7 does" "$got" true
     finish
 }
 
@@ -563,6 +573,10 @@ sc_audit_prepared() {
     wait_services
     run_audit prepared; rc=$?
     check_audit_clean "$rc"
+    local msg
+    msg="$(audit_message fw.docker_bypass)"
+    [[ $msg == *"over IPv4 and IPv6"* ]]
+    check "Docker vs firewall covers IPv4 and IPv6" $? "$msg"
     check_regressions
     finish
 }
