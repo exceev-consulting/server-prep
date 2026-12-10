@@ -273,8 +273,8 @@ window.SERVER_PREP_DATA = {
       "name": "EXTRA_PORTS",
       "example": null,
       "default": null,
-      "comment": "e.g. \"8000/tcp 5432/tcp\"",
-      "help": null,
+      "comment": "e.g. \"51820/udp\" (WireGuard)",
+      "help": "EXTRA_PORTS opens each port to everyone, Docker containers included: never a panel dashboard or a database. Reach those through Tailscale, an SSH tunnel or a domain.",
       "saved": true,
       "secret": false
     },
@@ -733,7 +733,7 @@ window.SERVER_PREP_DATA = {
     }
   ],
   "audit": {
-    "checks": 66,
+    "checks": 67,
     "sections": [
       {
         "key": "system",
@@ -945,6 +945,14 @@ window.SERVER_PREP_DATA = {
               "PASS",
               "WARN",
               "FAIL"
+            ]
+          },
+          {
+            "id": "net.sensitive_ports",
+            "title": "Panel and database ports",
+            "statuses": [
+              "PASS",
+              "WARN"
             ]
           }
         ]

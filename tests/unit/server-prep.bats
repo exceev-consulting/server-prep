@@ -4,7 +4,8 @@
 # shellcheck disable=SC2034
 #
 # Unit tests of the server-prep.sh helpers: the source guard, --list-steps, yes_, step_selected,
-# valid_pubkey, write_file, set_kv, compute_root_sources, add_key, apt_update and the config loading. No root:
+# valid_pubkey, extra_ports_sensitive, write_file, set_kv, compute_root_sources, add_key, apt_update and the
+# config loading. No root:
 # every file they write is under $BATS_TEST_TMPDIR, and nothing on the host changes (helpers.bash).
 #
 # Run: ./scripts/check.sh --only tests   (with the pinned bats-core), or bats tests/unit
@@ -81,6 +82,14 @@ reset_bookkeeping() {
     for v in n no false 0 "" maybe yess; do
         refute yes_ "$v"
     done
+}
+
+@test "extra_ports_sensitive finds dashboard and database ports, ranges included, never over udp" {
+    [[ $(extra_ports_sensitive '8000/tcp') == "8000/tcp 8000 Coolify's dashboard" ]]
+    [[ $(extra_ports_sensitive '5432') == "5432 5432 PostgreSQL" ]]
+    [[ $(extra_ports_sensitive '6000:6010/tcp' | awk '{print $2}' | paste -sd' ') == "6001 6002" ]]
+    [[ -z $(extra_ports_sensitive '51820/udp 8000/udp 8080 9443/tcp') ]]
+    [[ -z $(extra_ports_sensitive '') ]]
 }
 
 @test "step_selected follows ONLY and SKIP, and SKIP wins" {

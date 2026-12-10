@@ -1227,6 +1227,26 @@ ufw_port_access() {
     echo "$best"
 }
 
+# The usual ports of panel dashboards and databases (issue #262). Whoever reaches a fresh panel's
+# sign-up page first becomes its admin, with root on the server, and bots scan these ports all day.
+# The same list and function in server-prep.sh (EXTRA_PORTS warnings): tests/sensitive-ports.sh checks it.
+SENSITIVE_PORTS="3000 3306 5432 6001 6002 6379 8000 8086 9200 27017"
+sensitive_port_name() {   # sensitive_port_name PORT: what usually listens on a port of SENSITIVE_PORTS
+    case "$1" in
+        3000) echo "Dokploy's dashboard, or Grafana" ;;
+        3306) echo "MySQL or MariaDB" ;;
+        5432) echo "PostgreSQL" ;;
+        6001) echo "Coolify's realtime server" ;;
+        6002) echo "Coolify's terminal server" ;;
+        6379) echo "Redis" ;;
+        8000) echo "Coolify's dashboard" ;;
+        8086) echo "InfluxDB" ;;
+        9200) echo "Elasticsearch or OpenSearch" ;;
+        27017) echo "MongoDB" ;;
+        *) return 1 ;;
+    esac
+}
+
 classify_addr() {
     local a="$1"
     a="${a#[}"; a="${a%]}"; a="${a%%%*}"
@@ -1304,6 +1324,24 @@ if have ss; then
         result net.exposure WARN "Exposed TCP ports" "$n exposed - $detail" "Close unneeded ports or restrict them in UFW"
     else
         result net.exposure FAIL "Exposed TCP ports" "$n exposed - $detail" "Close unneeded ports or restrict them in UFW"
+    fi
+
+    # A panel dashboard or a database that the internet reaches, with the ranks of net.exposure (issue #262):
+    # an EXTRA_PORTS entry opens it past ufw-docker too. A WARN, so the minutes before the dashboard gets
+    # its domain still give 0 FAIL.
+    SENSITIVE=()
+    for port in "${XPORTS[@]}"; do
+        [[ ${XRANK[$port]} -eq 3 ]] && name="$(sensitive_port_name "$port")" || continue
+        label="${XLABEL[$port]}"
+        SENSITIVE+=("$port ($name${label:+, $label})")
+    done
+    # step: firewall
+    if [[ ${#SENSITIVE[@]} -eq 0 ]]; then
+        result net.sensitive_ports PASS "Panel and database ports" "None of ${SENSITIVE_PORTS// /, } is internet-exposed$(need_root_note)"
+    else
+        detail="$(printf '%s; ' "${SENSITIVE[@]}")"
+        result net.sensitive_ports WARN "Panel and database ports" "Internet-exposed: ${detail%; }$(need_root_note)" \
+            "Reach a dashboard through a domain on 443, Tailscale or an SSH tunnel, and a database from the containers or Tailscale. Remove these ports from EXTRA_PORTS and re-run the firewall step, or delete their UFW rules (sudo ufw status numbered)"
     fi
 fi
 
