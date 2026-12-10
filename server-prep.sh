@@ -927,6 +927,37 @@ pkg_install() {   # install missing packages only
 }
 pkg_available() { apt-cache show "$1" >/dev/null 2>&1; }
 
+# apt_update: `apt-get update` through run, tried again when apt says an index changed while it was downloaded:
+# "Mirror sync in progress?" (its size does not match the Release file) or "Hash Sum mismatch". A mirror being
+# synced, or a CDN whose caches disagree for a while, gives that error for some minutes, and a try a little later
+# often gets an index that matches (repos.influxdata.com and security.ubuntu.com, issue #241). APT_UPDATE_WAITS
+# holds the seconds to wait before each new try. Any other error fails at once. apt runs in the C locale, so its
+# message reads the same on a server set to another language; the message is read back from the log, where run
+# writes apt's output. Returns the status of the last try. It adds no step note, only a warning after the last
+# try: the caller says what failed. The docker and cloudflared steps go on with the lists already on the server,
+# so a note to re-run them would stay in the details of a step that passed.
+APT_UPDATE_WAITS=(30 60)
+apt_update() {
+    local from rc try=1 wait
+    for wait in "${APT_UPDATE_WAITS[@]}" last; do
+        from="$(wc -c 2>/dev/null <"$LOG_FILE" || echo 0)"
+        LC_ALL=C run apt-get -o DPkg::Lock::Timeout=600 update -q; rc=$?
+        if [[ $rc -eq 0 ]]; then
+            [[ $try -gt 1 ]] && info "apt-get update passed on try ${try}"
+            return 0
+        fi
+        tail -c "+$((from + 1))" "$LOG_FILE" 2>/dev/null | grep -qE 'Mirror sync in progress|Hash Sum mismatch' \
+            || return "$rc"
+        if [[ $wait == last ]]; then
+            warn "apt-get update: an index still changed while it was downloaded after ${try} tries (mirror sync in progress?): if this step fails, re-run it later"
+            return "$rc"
+        fi
+        warn "apt-get update: an index changed while it was downloaded (mirror sync in progress?), trying again in ${wait} s"
+        sleep "$wait"
+        try=$((try + 1))
+    done
+}
+
 # key_fingerprint GNUPGHOME FILE: the fingerprint of the key in FILE (armored or binary), or nothing when FILE
 # holds no key, more than one primary key (pub or sec), or any secret key material (sec, ssb): apt would load a
 # bundled secret key as one more signing key, so such a file never passes the fingerprint check.
@@ -1548,7 +1579,7 @@ run_audit() {   # run_audit before|after
 # ============================================================================
 
 step_update() {
-    run apt-get -o DPkg::Lock::Timeout=600 update -q || { note "apt-get update failed"; return 1; }
+    apt_update || { note "apt-get update failed"; return 1; }
     local n
     n=$(apt-get -s dist-upgrade 2>/dev/null | grep -c '^Inst ' || true)
     if [[ $n -gt 0 ]]; then
@@ -1695,7 +1726,7 @@ step_docker() {
     if ! have docker; then
         info "installing Docker CE from download.docker.com"
         docker_repo "$distro" || return 1
-        run apt-get -o DPkg::Lock::Timeout=600 update -q
+        apt_update || warn "apt-get update failed, installing from the lists already on the server"
         run apt-get install "${APT_OPTS[@]}" docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin \
             || { note "Docker install failed (is ${OS_CODENAME} supported by download.docker.com?)"; return 1; }
         run systemctl enable --now docker
@@ -2556,70 +2587,114 @@ sshd_port_dropins() {
 # sshd_dropin_overrides DIR [OWN]: the lines sshd reads before server-prep's DIR/00-server-prep.conf
 # and keeps instead of its values, one "FILE<TAB>Keyword<TAB>value" line each, in sshd's read order.
 # sshd keeps the first value it reads for a keyword. It reads the main sshd_config next to DIR line by
-# line, and the files of an Include line where that line stands: each pattern in turn (one without a
-# leading / is in the main file's folder), its files in byte (C) order. So a line wins when sshd
-# reads it before the Include that reaches 00-server-prep.conf (DIR/*.conf, or that file by name): in
-# the main file, in a drop-in whose name sorts first (Dokploy's 00-dokploy.conf), or in a file that
-# an earlier Include names, even one whose name sorts after it (issue #238). Port and AllowUsers add
-# up instead, so each of their values that OWN lacks counts. Only the keywords server-prep sets that
-# decide who logs in and where (ChallengeResponseAuthentication is KbdInteractiveAuthentication's old
-# name), and only global lines: what follows a Match other than "Match all" is conditional, up to the
-# next Match or the end of its file. An included file starts as its Include line stands, so the files
-# of an Include in a conditional block are not read; one that reaches 00-server-prep.conf there still
-# ends the walk, as before (sshd refuses the Port line of 00-server-prep.conf in a Match block). A
-# file read twice counts once, whatever path names it. An Include inside an included file is not
-# followed (no stock layout has one). A main file with no Include that reaches 00-server-prep.conf
-# makes sshd read none of the settings in that file: the only line is then "MAIN<TAB>Include<TAB>".
-# Without a readable main file, the stock "Include DIR/*.conf" is assumed.
+# line, and the files of an Include line where that line stands, in the main file or in a file that an
+# Include reads (issue #250): each pattern in turn (one without a leading / is in the main file's
+# folder, whichever file holds it), its files in byte (C) order. So a line wins when sshd reads it
+# before the Include that reaches 00-server-prep.conf (DIR/*.conf, or that file by name): in the main
+# file, in a drop-in whose name sorts first (Dokploy's 00-dokploy.conf), or in a file that an earlier
+# Include names, even one whose name sorts after it (issue #238). Port and AllowUsers add up instead,
+# so each of their values that OWN lacks counts. Only the keywords server-prep sets that decide who
+# logs in and where (ChallengeResponseAuthentication is KbdInteractiveAuthentication's old name), and
+# only global lines: what follows a Match other than "Match all" is conditional, up to the next Match
+# or the end of its file. The lines after "Match all" count as global lines, as sshd reads them at
+# start. That is close, not exact: at each connection sshd applies them again over the global values,
+# so the first one for a keyword beats a global line read before it, and one read after
+# 00-server-prep.conf beats that file too, which this walk does not see. An included file starts as
+# its Include line stands, so the files of an Include in a conditional block are not read; one that
+# reaches 00-server-prep.conf there still ends the walk, as before (sshd refuses the Port line of
+# 00-server-prep.conf in a Match block). A file read twice counts once, whatever path names it, so an
+# Include loop stops there, and no file is read more than 16 Include levels below the main file. sshd
+# refuses both a loop and a 17th level ("Too many recursive configuration includes"), so these only
+# keep the walk short. A main file with no Include that reaches 00-server-prep.conf makes sshd read
+# none of the settings in that file: the only line is then "MAIN<TAB>Include<TAB>". Without a readable
+# main file, the stock "Include DIR/*.conf" is assumed.
 # OWN is the text server-prep writes (DIR/00-server-prep.conf by default). That file may not exist
-# yet: a pattern that would match it reaches it all the same. Without OWN nothing is printed. Reads
-# files only.
+# yet, or DIR may be a folder that only root can list: a pattern that would match it reaches it all
+# the same (issue #250). Any other file in a folder that cannot be listed is missed, since glob gives
+# none of them (the audit says so for DIR only). Without OWN nothing is printed. Reads files only.
 # The same code is in server-prep.sh and server-audit.sh: tests/sshd-dropin-override.sh checks both.
 sshd_dropin_overrides() {
-    local dir="$1" own="${2:-$1/00-server-prep.conf}" base="${1%/*}" main="" l p f d i hits incs=() IFS=
+    local dir="$1" own="${2:-$1/00-server-prep.conf}" base="${1%/*}" main="" item d c p f g rec todo=() new=() rd=() IFS=
     [[ -r $own ]] || return 0
     [[ -f $base/sshd_config && -r $base/sshd_config ]] && main="$base/sshd_config"
-    # The files each Include line of the main file reads, as "LINE FILE" pairs, up to 00-server-prep.conf
-    # (an empty FILE). IFS is empty, so a pattern only goes through glob, as in sshd.
-    while IFS=$'\t' read -r l p; do
-        [[ -n $p && $p != '~'* ]] || continue   # sshd does not expand ~: such a pattern matches nothing
-        [[ $p == /* ]] || p="$base/$p"
-        hits="$({ for f in $p; do printf '%s\n' "$f"; done
-            [[ -e $dir/00-server-prep.conf ]] || for d in ${p%/*}; do
-                # shellcheck disable=SC2053   # the name part of the pattern is a pattern on purpose
-                [[ ($d -ef $dir || $d == "$dir") && 00-server-prep.conf == ${p##*/} ]] && printf '%s\n' "$d/00-server-prep.conf"
-            done; } | LC_ALL=C sort -u)"
-        while IFS= read -r f; do
-            if [[ ${f##*/} == 00-server-prep.conf && (${f%/*} -ef $dir || ${f%/*} == "$dir") ]]; then
-                incs+=("$l" ""); break 2
-            fi
-            [[ -f $f && -r $f ]] || continue
-            # a file already listed under another path (// or /./ in it, a link) keeps that path: it counts once
-            for ((i = 1; i < ${#incs[@]}; i += 2)); do [[ $f -ef ${incs[i]} ]] && f="${incs[i]}" && break; done
-            incs+=("$l" "$f")
-        done <<<"$hits"
-    done < <(if [[ -z $main ]]; then printf '0\t%s/*.conf\n' "$dir"; else awk '
-        # The patterns of each Include line, split as sshd does (argv_split): on blanks outside
-        # quotes, a \ keeps a quote, a \ or a blank, and a word that starts with # starts a comment.
-        {
-            line = $0; sub(/\r$/, "", line); sub(/^[[:space:]]+/, "", line)
-            kw = line; sub(/[[:space:]=].*$/, "", kw)
-            if (tolower(kw) != "include") next
-            s = substr(line, length(kw) + 1); sub(/^[[:space:]]*=?[[:space:]]*/, "", s)
-            a = ""; q = ""; w = 0
-            for (i = 1; i <= length(s); i++) {
-                c = substr(s, i, 1); e = substr(s, i + 1, 1)
-                if (c == "\\" && e != "" && index(q == "" ? "\"\047\\ " : "\"\047\\", e)) { a = a e; i++; w = 1 }
-                else if (q == "" && (c == " " || c == "\t")) { if (w) print FNR "\t" a; a = ""; w = 0 }
-                else if (q == "" && !w && c == "#") break
-                else if (q == "" && (c == "\"" || c == "\047")) { q = c; w = 1 }
-                else if (c == q) q = ""
-                else { a = a c; w = 1 }
-            }
-            if (w) print FNR "\t" a
-        }' "$main"; fi)
-    awk '
-        # scan(FILE, LINE): a line sshd reads before 00-server-prep.conf, or one of OWN for FILE ""
+    # The walk: a stack of what sshd reads next, the last item first. IFS is empty, so a pattern only
+    # goes through glob, as in sshd. An item is one of:
+    #   F<TAB>DEPTH<TAB>FILE              a file to read, DEPTH Include levels below the main file
+    #   I<TAB>DEPTH<TAB>COND<TAB>PATTERN  a pattern of an Include line in a file at DEPTH; COND is 1
+    #                                     when that line is in a conditional Match block
+    #   L<TAB>FILE<TAB>LINE               a global line, passed on to the awk below as FILE<TAB>LINE
+    #   R                                 00-server-prep.conf: passed on as an empty FILE, the walk ends
+    if [[ -n $main ]]; then todo=("F"$'\t'0$'\t'"$main"); else todo=("I"$'\t'0$'\t'0$'\t'"$dir/*.conf"); fi
+    while ((${#todo[@]})); do
+        item="${todo[-1]}"
+        unset 'todo[-1]'
+        case $item in
+            L$'\t'*) printf '%s\n' "${item#L$'\t'}" ;;
+            R) printf '\t\n'; break ;;
+            F$'\t'*)
+                item="${item#F$'\t'}"; d="${item%%$'\t'*}"; f="${item#*$'\t'}"
+                [[ -f $f && -r $f ]] || continue
+                # a file read already, under this path or another one (// or /./ in it, a link), counts once
+                for g in "${rd[@]}"; do [[ $f -ef $g ]] && continue 2; done
+                rd+=("$f")
+                while IFS= read -r rec; do
+                    if [[ $rec == I$'\t'* ]]; then todo+=("I"$'\t'"$d"$'\t'"${rec#I$'\t'}"); else todo+=("L"$'\t'"$f"$'\t'"${rec#L$'\t'}"); fi
+                done < <(awk '
+                    # The lines of one file, the last one first, as the stack takes them: each pattern
+                    # of an Include line as "I<TAB>COND<TAB>PATTERN", split as sshd does (argv_split):
+                    # on blanks outside quotes, a \ keeps a quote, a \ or a blank, and a word that
+                    # starts with # starts a comment. Any other global line as "L<TAB>LINE". A Match
+                    # line sets COND to 1 up to the next Match, unless it is "Match all", whose lines
+                    # count as global ones (close, not exact: see above). Match lines, blank lines,
+                    # comments and conditional lines other than Include are left out.
+                    BEGIN { cond = 0 }
+                    {
+                        line = $0; sub(/\r$/, "", line); sub(/^[[:space:]]+/, "", line)
+                        if (line == "" || line ~ /^#/) next
+                        kw = line; sub(/[[:space:]=].*$/, "", kw); k = tolower(kw)
+                        s = substr(line, length(kw) + 1); sub(/^[[:space:]]*=?[[:space:]]*/, "", s)
+                        if (k == "match") { sub(/[[:space:]]+#.*$/, "", s); sub(/[[:space:]]+$/, "", s); cond = (tolower(s) != "all"); next }
+                        if (k != "include") { if (!cond) out[++n] = "L\t" line; next }
+                        a = ""; q = ""; w = 0
+                        for (i = 1; i <= length(s); i++) {
+                            c = substr(s, i, 1); e = substr(s, i + 1, 1)
+                            if (c == "\\" && e != "" && index(q == "" ? "\"\047\\ " : "\"\047\\", e)) { a = a e; i++; w = 1 }
+                            else if (q == "" && (c == " " || c == "\t")) { if (w) out[++n] = "I\t" cond "\t" a; a = ""; w = 0 }
+                            else if (q == "" && !w && c == "#") break
+                            else if (q == "" && (c == "\"" || c == "\047")) { q = c; w = 1 }
+                            else if (c == q) q = ""
+                            else { a = a c; w = 1 }
+                        }
+                        if (w) out[++n] = "I\t" cond "\t" a
+                    }
+                    END { while (n) print out[n--] }' < "$f") ;;
+            I$'\t'*)
+                item="${item#I$'\t'}"; d="${item%%$'\t'*}"; item="${item#*$'\t'}"; c="${item%%$'\t'*}"; p="${item#*$'\t'}"
+                [[ -n $p && $p != '~'* ]] || continue   # sshd does not expand ~: such a pattern matches nothing
+                [[ $p == /* ]] || p="$base/$p"
+                # Its files, the last one first. A pattern whose folder is DIR and whose name part
+                # matches 00-server-prep.conf reaches it, even when glob does not list it: the file
+                # is not written yet, or only root can list DIR. Up to that file, which ends the walk,
+                # each file is read, unless the line is conditional or its file is 16 levels down
+                # already: sshd reads no 17th level.
+                new=()
+                while IFS= read -r f; do
+                    if [[ ${f##*/} == 00-server-prep.conf && (${f%/*} -ef $dir || ${f%/*} == "$dir") ]]; then
+                        new=(R)
+                    elif ((!c && d < 16)); then
+                        new+=("F"$'\t'$((d + 1))$'\t'"$f")
+                    fi
+                done < <({ for f in $p; do printf '%s\n' "$f"; done
+                    for g in ${p%/*}; do
+                        # shellcheck disable=SC2053   # the name part of the pattern is a pattern on purpose
+                        [[ ($g -ef $dir || $g == "$dir") && 00-server-prep.conf == ${p##*/} ]] && printf '%s\n' "$g/00-server-prep.conf"
+                    done; } | LC_ALL=C sort -ru)
+                todo+=("${new[@]}") ;;
+        esac
+    done | awk '
+        # scan(FILE, LINE): a line sshd reads before 00-server-prep.conf, or one of OWN for FILE "".
+        # Match lines reach it from OWN only (the walk passes global lines only), so inmatch is reset
+        # after OWN.
         function scan(file, line,    kw, k, val, v, c, t, i) {
             sub(/\r$/, "", line); sub(/^[[:space:]]+/, "", line)
             if (line == "" || line ~ /^#/) return
@@ -2642,37 +2717,19 @@ sshd_dropin_overrides() {
                 for (i = 1; i <= c; i++) if (!(t[i] in ownuser)) { out[++nout] = file "\t" kw "\t" val; break }
             } else if (!(k in seen)) { seen[k] = 1; if ((k in own) && own[k] != v) out[++nout] = file "\t" kw "\t" val }
         }
-        # readinc(LINE, COND): the files the Include at LINE of the main file reads, each from the top.
-        # COND: that line is in a conditional Match block, so are its files: none is read (or marked read)
-        function readinc(l, cond,    i, f, line) {
-            for (i = 1; i <= nfiles[l]; i++) {
-                if ((f = files[l, i]) == "") { reached = 1; return }
-                if (cond || (f in done)) continue
-                done[f] = 1; inmatch = 0
-                while ((getline line < f) > 0) scan(f, line)
-                close(f)
-            }
-        }
+        # OWN first, then the global lines of the walk on stdin, up to the empty FILE of 00-server-prep.conf
         BEGIN {
             n = split("permitrootlogin passwordauthentication kbdinteractiveauthentication authenticationmethods allowusers maxauthtries port", m, " ")
             for (i = 1; i <= n; i++) managed[m[i]] = 1
-            for (i = 3; i < ARGC; i += 2) files[ARGV[i], ++nfiles[ARGV[i]]] = ARGV[i + 1]
             while ((getline line < ARGV[1]) > 0) scan("", line)
-            main = ARGV[2]; inmatch = 0
-            if (main == "") readinc(0, 0)
-            else {
-                done[main] = 1
-                while (!reached && (getline line < main) > 0) {
-                    ln++
-                    if (ln in nfiles) { mm = inmatch; readinc(ln, inmatch); inmatch = mm }
-                    else scan(main, line)
-                }
-            }
-            # Without 00-server-prep.conf in the order, sshd reads none of its settings: only that is said
+            main = ARGV[2]; inmatch = 0; ARGV[1] = ARGV[2] = ""
+        }
+        { t = index($0, "\t"); if (t == 1) { reached = 1; exit }; scan(substr($0, 1, t - 1), substr($0, t + 1)) }
+        # Without 00-server-prep.conf in the order, sshd reads none of its settings: only that is said
+        END {
             if (reached) for (i = 1; i <= nout; i++) print out[i]
             else if (main != "") print main "\tInclude\t"
-            exit
-        }' "$own" "$main" "${incs[@]}"
+        }' "$own" "$main"
 }
 # sshd_override_text: the lines of sshd_dropin_overrides on stdin as one sentence, nothing for no input.
 # A phrase per file, joined with "; ", then what sshd does with the values. A file is named by its name
@@ -3406,7 +3463,7 @@ EOF
         # build (1.4.x, whatever its version string says), gets the official release.
         if ! pkg_from crowdsec packagecloud.io/crowdsec/crowdsec/; then
             [[ -n "$cs_ver" ]] && info "replacing crowdsec ${cs_ver} (not from packagecloud.io) with the official release"
-            run apt-get -o DPkg::Lock::Timeout=600 update -q \
+            apt_update \
                 || { note "apt-get update failed - ${cs_left} (re-run with --only ips)"; return 1; }
             # apt-get update can succeed while a repository did not download: then apt would pick the old
             # distro/ESM crowdsec, which is what this step must never install
@@ -3791,6 +3848,23 @@ EOF
     return 0
 }
 
+# The cron daemons that run /etc/cron.daily (anacron from its own timer). rkhunter's package starts its
+# daily scan only from /etc/cron.daily/rkhunter and has no systemd timer, and the Debian 12 and 13 cloud
+# images have no cron (issue #256): without one of these, step_rkhunter adds server-prep-rkhunter.timer,
+# which runs that same script. server-audit.sh (mon.rkhunter) has the same list.
+# Limit: a daemon counts when its binary is there (apt remove deletes it), not when its unit is enabled: a
+# disabled or masked cron gets no timer, and systemd-cron (no /usr/sbin/cron, runs /etc/cron.daily from its
+# own timers) would get a second daily scan. Neither case is on the supported cloud images.
+CRON_DAEMONS=(/usr/sbin/cron /usr/sbin/anacron)
+
+cron_daemon() {   # cron_daemon: true when a cron daemon of CRON_DAEMONS is installed
+    local daemon
+    for daemon in "${CRON_DAEMONS[@]}"; do
+        [[ -x $daemon ]] && return 0
+    done
+    return 1
+}
+
 step_rkhunter() {
     yes_ "$INSTALL_RKHUNTER" || return $SKIP_RC
     pkg_install rkhunter || return 1
@@ -3807,7 +3881,38 @@ ALLOW_SSH_ROOT_USER=prohibit-password
 PKGMGR=DPKG
 EOF
     run rkhunter --propupd --nocolors
-    note "rkhunter baseline created, daily scan via cron (/var/log/rkhunter.log)"
+    if cron_daemon; then
+        note "rkhunter baseline created, daily scan via cron (/var/log/rkhunter.log)"
+        return 0
+    fi
+    # No cron: a timer runs the package's daily script, which reads /etc/default/rkhunter as under cron.
+    # Its service is skipped once cron or anacron is installed, so the scan never runs twice a day.
+    local conditions="" daemon timer=server-prep-rkhunter.timer
+    for daemon in "${CRON_DAEMONS[@]}"; do
+        conditions+="ConditionPathExists=!${daemon}"$'\n'
+    done
+    write_file /etc/systemd/system/server-prep-rkhunter.service 644 <<EOF
+[Unit]
+Description=server-prep daily rkhunter scan (rkhunter's cron job, on a server without cron)
+# cron and anacron run /etc/cron.daily/rkhunter themselves
+${conditions}[Service]
+Type=oneshot
+ExecStart=/etc/cron.daily/rkhunter
+EOF
+    write_file "/etc/systemd/system/${timer}" 644 <<'EOF'
+[Unit]
+Description=server-prep daily rkhunter scan
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+[Install]
+WantedBy=timers.target
+EOF
+    run systemctl daemon-reload
+    { systemctl is-enabled --quiet "$timer" && systemctl is-active --quiet "$timer"; } 2>/dev/null || changed
+    run systemctl enable --now "$timer" || { note "${timer} did not start: no daily rkhunter scan"; return 1; }
+    note "rkhunter baseline created, daily scan via ${timer}: this server has no cron (/var/log/rkhunter.log)"
     return 0
 }
 
@@ -3946,7 +4051,7 @@ Pin: origin repos.influxdata.com
 Pin-Priority: 900
 EOF
     if ! pkg_installed telegraf; then
-        run apt-get -o DPkg::Lock::Timeout=600 update -q || { note "apt-get update failed"; return 1; }
+        apt_update || { note "apt-get update failed"; return 1; }
         pkg_install telegraf || return 1
         # the package starts it with a sample config pointing to localhost:8086 - keep it off until configured
         run systemctl disable --now telegraf
@@ -4086,7 +4191,7 @@ step_cloudflared() {
     else
         if ! have cloudflared; then
             cloudflared_repo || { note "cloudflared not installed: ${PANEL_LABEL} cannot use the tunnel yet"; return 1; }
-            run apt-get -o DPkg::Lock::Timeout=600 update -q
+            apt_update || warn "apt-get update failed, installing from the lists already on the server"
             pkg_install cloudflared || return 1
         fi
         run_secret "$CLOUDFLARED_TOKEN" cloudflared service install "$CLOUDFLARED_TOKEN" || { note "cloudflared service install failed"; return 1; }

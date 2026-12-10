@@ -5,6 +5,11 @@ Highlights of each release. The full list of merged pull requests is in each
 
 ## [Unreleased]
 
+- Fix: on Debian 12 and 13 cloud servers, rkhunter never scanned: its package starts the daily scan from cron only,
+  and those images have no cron. On a server without cron, the rkhunter step now adds `server-prep-rkhunter.timer`,
+  which runs the same daily scan (skipped once cron is installed). The audit (`mon.rkhunter`) now passes only when a
+  daily scan really runs, and warns when nothing starts it or when `CRON_DAILY_RUN` is off. On a server prepared
+  earlier, run `sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only rkhunter --yes`.
 - Fix: the firewall step and the audit's "Docker vs firewall" check (`fw.docker_bypass`) looked only at IPv4. Coolify
   4.7.7 and later give their Docker networks IPv6, and ports published on such a network reach the containers over IPv6
   unless ufw-docker's IPv6 rules are loaded, which UFW skips when `/etc/default/ufw` has `IPV6=no`. Both now also check
@@ -35,6 +40,13 @@ Highlights of each release. The full list of merged pull requests is in each
 - `--validate` refuses `0.0.0.0/0` and `::/0` in `ADMIN_IPS` and `PANEL_IP`: they are every address, so SSH would be
   open to everyone and fail2ban and CrowdSec would ban no one. To open SSH to everyone (rate-limited), leave
   `ADMIN_IPS` empty.
+- Fix: the `update`, `docker`, `ips`, `telegraf` and `cloudflared` steps failed with `apt-get update failed` when a
+  repository's index changed while apt downloaded it (`File has unexpected size (...). Mirror sync in progress?` or
+  `Hash Sum mismatch`), as InfluxData's repository and Ubuntu's security mirror do for a while after they publish
+  ([#241](https://github.com/exceev-consulting/server-prep/issues/241)). `apt-get update` is now tried again 30 s, then
+  60 s later, only for those two errors, and the run shows a warning before each new try. When the third try fails
+  too, the run warns to re-run the step later and the step fails as before (the `docker` and `cloudflared` steps go
+  on with the package lists already on the server, as before).
 - Security: `server-prep.sh --yes` answered yes to every question, even the safety ones whose default is no, and
   closed the old SSH port without any login test ([#65](https://github.com/exceev-consulting/server-prep/issues/65)).
   It went on with the SSH step when the admin had no SSH key (only the console could log in afterwards), restarted
@@ -102,6 +114,15 @@ Highlights of each release. The full list of merged pull requests is in each
   message now says that `sshd_config` has no `Include` line for it. A line after `Match all`, which sshd reads as global
   again, now counts too, and an `Include` inside a `Match` block is read as conditional. The stock `sshd_config` of
   Debian and Ubuntu has a single `Include` of `sshd_config.d/*.conf`, so only hand-made layouts were affected.
+- Fix: the SSH step and the audit check `ssh.dropin_override` missed a setting read through an `Include` inside a
+  drop-in, such as `Include /etc/ssh/extra/*.conf` in `00-a.conf` with `PermitRootLogin yes` in the file it reads
+  ([#250](https://github.com/exceev-consulting/server-prep/issues/250)). sshd reads that file there, before
+  `00-server-prep.conf`, and keeps its value. They now follow an `Include` in every file sshd reads, where it stands,
+  and name the file that sets the value (`ssh.root_login` names it too). An audit run without root also warned that
+  `sshd_config` "has no Include line for 00-server-prep.conf", and said to add a line that was already there, when it
+  could not list `/etc/ssh/sshd_config.d` (a folder of mode `0711`). It cannot see the drop-ins then, so
+  `ssh.dropin_override` is now INFO and says so: run the audit as root for the real result. A folder it could not
+  even open (mode `0700`) gave INFO "server-prep's SSH step has not run here"; it now gives the same INFO.
 - Fix: with `PANEL_ACCESS=tailscale`, the `ips` step whitelisted only the tailnet's IPv4 range (`100.64.0.0/10`) in
   fail2ban and CrowdSec, while SSH also trusts its IPv6 range (`fd7a:115c:a1e0::/48`). A tailnet device that connected
   over IPv6 (MagicDNS can give that address first) could be banned after a few failed logins. Both ranges are now

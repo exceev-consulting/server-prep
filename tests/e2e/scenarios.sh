@@ -254,7 +254,7 @@ check_audit_clean() {   # 0 FAIL, and the checks a prepared server must pass
     for id in ssh.root_login ssh.password_auth ssh.port ssh.max_auth ssh.allow_users ssh.dropin_override fw.status \
         fw.docker_bypass net.exposure ips.fail2ban ips.crowdsec ips.crowdsec_bouncer ips.f2b_sshd_jail ips.f2b_ignoreip \
         upd.unattended upd.third_party upd.repo_keys acc.sudo_log acc.password_policy acc.password_dict kern.sysctl mon.auditd \
-        dock.log_rotation res.swap panel.root_key; do
+        mon.rkhunter dock.log_rotation res.swap panel.root_key; do
         st="$(audit_status "$id")"
         check_eq "$id passes" "$st" PASS
     done
@@ -499,6 +499,16 @@ sc_prep_run() {
     as_root 'f=/etc/aide/aide.conf.d/99_server-prep; r=/etc/audit/rules.d/50-server-prep.rules
         test -f "$f" && test -f "$r" && ! grep -qiE "openship|openresty|letsencrypt" "$f" "$r"' < /dev/null
     check "a Coolify run adds no Openship lines to AIDE or auditd" $?
+    # issue #256: rkhunter's package scans only from cron, and Debian's cloud images have no cron
+    v="$(as_root 'if test -x /usr/sbin/cron || test -x /usr/sbin/anacron; then echo cron
+        else systemctl is-enabled server-prep-rkhunter.timer; fi' < /dev/null 2>&1)"
+    [[ $v == cron || $v == enabled ]]
+    check "rkhunter's daily scan is scheduled (cron, or server-prep-rkhunter.timer without cron)" $? "${v:0:200}"
+    if [[ $v == enabled ]]; then
+        v="$(SSH_LIMIT=900 as_root 'n=$(grep -cs "Start date" /var/log/rkhunter.log); systemctl start server-prep-rkhunter.service
+            m=$(grep -cs "Start date" /var/log/rkhunter.log); echo $((${m:-0} - ${n:-0}))' < /dev/null 2>&1)"
+        check_eq "server-prep-rkhunter.service runs one rkhunter scan (/var/log/rkhunter.log)" "$v" 1
+    fi
     [[ $CHANNEL == root ]] && PREP_DONE=1
     [[ $PREP_DONE -eq 1 ]]; check "the panel key logs in as root on port 822" $?
     finish
@@ -659,7 +669,7 @@ f2b_whitelist() {   # the sshd jail's ignoreip as fail2ban has it, one entry per
 # step put the whitelist back. Dokploy's files go at the end, so later scenarios see the prepared server.
 sc_dokploy_overrides() {
     begin dokploy-overrides
-    local rc st msg got ip bad
+    local rc st msg got ip bad mode
     # sshd -T and the audit read the files, so SSH needs no reload. Dokploy restarts fail2ban.
     as_root 'install -m 644 /dev/stdin /etc/ssh/sshd_config.d/00-dokploy.conf' <<<"$DOKPLOY_SSHD"
     check "Dokploy's 00-dokploy.conf is in place" $?
@@ -717,6 +727,36 @@ sc_dokploy_overrides() {
     for ip in 100.64.0.0/10 fd7a:115c:a1e0::/48 198.51.100.2; do grep -qxF -- "$ip" <<<"$got" || bad+=" missing $ip"; done
     grep -qxF 203.0.113.5 <<<"$got" && bad+=" still 203.0.113.5"
     [[ -z $bad ]]; check "without dokploy.local, the whitelist is server-prep's again" $? "$bad"
+
+    # Issue #250: an Include inside a drop-in, and a sshd_config.d that only root can list. SSH is not
+    # reloaded (only sshd -t, sshd -T and the audit read these files), and they go before the end.
+    mode="$(as_root 'stat -c %a /etc/ssh/sshd_config.d' < /dev/null)"
+    [[ $mode =~ ^[0-7]{3,4}$ ]] || mode=755   # the mode of Debian and Ubuntu
+    as_root 'install -d -m 755 /etc/ssh/e2e-nested.d &&
+        echo "Include /etc/ssh/e2e-nested.d/*.conf" | install -m 644 /dev/stdin /etc/ssh/sshd_config.d/00-e2e-nested.conf &&
+        echo "MaxAuthTries 6" | install -m 644 /dev/stdin /etc/ssh/e2e-nested.d/max.conf && sshd -t' < /dev/null 2>&1 | log_to > /dev/null
+    check "a drop-in that includes /etc/ssh/e2e-nested.d/*.conf is in place, and sshd -t passes" "${PIPESTATUS[0]}"
+    run_audit nested
+    if [[ -n "$AUDIT_JSON" ]]; then
+        st="$(audit_status ssh.dropin_override)"; msg="$(audit_message ssh.dropin_override)"
+        [[ $st == WARN && $msg == *"/etc/ssh/e2e-nested.d/max.conf is read first and sets MaxAuthTries 6"* ]]
+        check "ssh.dropin_override names the file that the drop-in includes: /etc/ssh/e2e-nested.d/max.conf" $? "$st: ${msg:0:300}"
+    else
+        check "the audit writes a JSON report" 1
+    fi
+    # Without root, a sshd_config.d of mode 0711 cannot be listed: INFO, not a false "no Include line".
+    # The mode goes back on its own line, whatever happens before it.
+    as_root "chmod 0711 /etc/ssh/sshd_config.d && install -m 755 $VM_REPO/server-audit.sh /var/tmp/e2e/server-audit-user.sh &&
+        rm -f /tmp/e2e-audit-user.json && (cd / && runuser -u nobody -- bash /var/tmp/e2e/server-audit-user.sh \
+            --no-color --no-network --json /tmp/e2e-audit-user.json > /dev/null 2>&1)
+        chmod $mode /etc/ssh/sshd_config.d; cat /tmp/e2e-audit-user.json" < /dev/null > "$OUT/audit-user.json" 2>> "$OUT/$SC_ID.log"
+    st="$(jq -r '[.checks[] | select(.id == "ssh.dropin_override") | .status] | first // "absent"' "$OUT/audit-user.json" 2>/dev/null)"
+    msg="$(jq -r '[.checks[] | select(.id == "ssh.dropin_override") | .message] | first // "absent"' "$OUT/audit-user.json" 2>/dev/null)"
+    [[ $st == INFO && $msg == "Cannot list the files in /etc/ssh/sshd_config.d"* ]]
+    check "an audit without root, sshd_config.d at mode 0711: ssh.dropin_override says it cannot list the drop-ins (INFO)" $? "$st: ${msg:0:300}"
+    got="$(as_root 'rm -rf /etc/ssh/e2e-nested.d /etc/ssh/sshd_config.d/00-e2e-nested.conf /var/tmp/e2e/server-audit-user.sh /tmp/e2e-audit-user.json &&
+        stat -c %a /etc/ssh/sshd_config.d' < /dev/null)"
+    check_eq "the nested Include files are deleted, and sshd_config.d has its mode back" "$got" "$mode"
     finish
 }
 
@@ -828,7 +868,7 @@ sc_firewall_rerun() {
 
 sc_openship_paths() {
     begin openship-paths
-    local rc cfg=/var/tmp/e2e/openship.cfg rules got p bad
+    local rc cfg=/var/tmp/e2e/openship.cfg rules got p bad n
     # The paths of the left-out list are what Openship and certbot rewrite on a deploy or a renewal.
     local checked="/etc/openship/ssh-keys/id_ed25519 /var/lib/openship/ssh-keys/host_ed25519
         /var/lib/openship/host-ssh/id_ed25519 /etc/letsencrypt /etc/letsencrypt/renewal-hooks/deploy/reload.sh
@@ -865,13 +905,26 @@ sc_openship_paths() {
     grep -q 'key=admin_root_cmd' <<<"$rules"
     check "auditd still loads the rules written before the watches" $?
 
-    as_root 'aide --config /etc/aide/aide.conf --config-check' < /dev/null 2>&1 | log_to > /dev/null
+    # Every aide call first runs aide-common's scripts in /etc/aide/aide.conf.d. In 0.19.2 (Ubuntu 26.04),
+    # 31_aide_apt waits up to 100 s while /var/lib/apt/lists/partial is not empty, and a failed apt-get
+    # update leaves the files apt refused there (a mirror out of sync, issue #241). So each call gets
+    # 300 s, and the path checks run side by side: in a row, the 120 s limit stopped them after one.
+    # stderr is dropped on both ends, so an error never lands under the "not empty" heading below
+    got="$(as_root 'ls -A /var/lib/apt/lists/partial 2>/dev/null' < /dev/null 2>/dev/null)"
+    [[ -n $got ]] && printf 'apt lists/partial is not empty, so each aide call waits up to 100 s (31_aide_apt):\n%s\n' \
+        "$got" >> "$OUT/$SC_ID.log"
+    SSH_LIMIT=300 as_root 'aide --config /etc/aide/aide.conf --config-check' < /dev/null 2>&1 | log_to > /dev/null
     check "AIDE accepts the Openship excludes (aide --config-check)" "${PIPESTATUS[0]}"
     # aide --path-check (AIDE 0.17 and later) exits 0 when AIDE checks a path, 1 when a rule leaves it out
     # shellcheck disable=SC2086 # the lists are split on purpose
-    got="$(as_root "for p in $(printf '%s ' $checked $left_out); do
-        aide --config /etc/aide/aide.conf --path-check f:\$p > /dev/null 2>&1; echo \"\$p \$?\"; done" < /dev/null)"
+    got="$(SSH_LIMIT=300 as_root "for p in $(printf '%s ' $checked $left_out); do
+        { aide --config /etc/aide/aide.conf --path-check f:\$p > /dev/null 2>&1; echo \"\$p \$?\"; } & done
+        wait" < /dev/null)"
     printf 'aide --path-check:\n%s\n' "$got" >> "$OUT/$SC_ID.log"
+    # shellcheck disable=SC2086 # the lists are split on purpose
+    set -- $checked $left_out
+    n=$(grep -cE '^/[^ ]+ [0-9]+$' <<<"$got")
+    [[ $n -eq $# ]]; check "aide --path-check answers for each of the $# paths" $? "$n answers"
     bad=""
     for p in $checked; do grep -qxF "$p 0" <<<"$got" || bad+=" $p"; done
     [[ -z $bad ]]; check "AIDE still checks Openship's SSH keys, /etc/letsencrypt, certbot's hooks and its renewal settings" $? "left out:$bad"
@@ -880,7 +933,7 @@ sc_openship_paths() {
     [[ -z $bad ]]; check "AIDE leaves out Openship's deploy files and certbot's certificates" $? "still checked:$bad"
     # certbot creates and deletes /etc/letsencrypt/.certbot.lock on every run: the folder itself must get
     # the VarDir rule (no mtime or ctime), not the catch-all `/ 0 Full`, or every daily check lists it.
-    got="$(as_root 'aide --config /etc/aide/aide.conf --path-check d:/etc/letsencrypt' < /dev/null 2>&1)"; rc=$?
+    got="$(SSH_LIMIT=300 as_root 'aide --config /etc/aide/aide.conf --path-check d:/etc/letsencrypt' < /dev/null 2>&1)"; rc=$?
     printf 'aide --path-check d:/etc/letsencrypt (exit %s):\n%s\n' "$rc" "$got" >> "$OUT/$SC_ID.log"
     [[ $rc -eq 0 && $got == *'/etc/letsencrypt$'* ]]
     check "AIDE checks the /etc/letsencrypt folder with its own rule, without the timestamps certbot's lock file changes" $? "${got:0:300}"
