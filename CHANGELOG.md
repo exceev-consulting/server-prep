@@ -5,6 +5,11 @@ Highlights of each release. The full list of merged pull requests is in each
 
 ## [Unreleased]
 
+- Fix: on Debian 12 and 13 cloud servers, rkhunter never scanned: its package starts the daily scan from cron only,
+  and those images have no cron. On a server without cron, the rkhunter step now adds `server-prep-rkhunter.timer`,
+  which runs the same daily scan (skipped once cron is installed). The audit (`mon.rkhunter`) now passes only when a
+  daily scan really runs, and warns when nothing starts it or when `CRON_DAILY_RUN` is off. On a server prepared
+  earlier, run `sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only rkhunter --yes`.
 - Fix: a firewall re-run only added rules, so tightening the answers left the old ones open: an address removed from
   `ADMIN_IPS` could still log in over SSH, SSH stayed open to everyone after a first run without sources, 80/443 stayed
   open after `EXPOSE_WEB` went from yes to no, and removed `EXTRA_PORTS` stayed open. The firewall step now adds the

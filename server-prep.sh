@@ -3813,6 +3813,23 @@ EOF
     return 0
 }
 
+# The cron daemons that run /etc/cron.daily (anacron from its own timer). rkhunter's package starts its
+# daily scan only from /etc/cron.daily/rkhunter and has no systemd timer, and the Debian 12 and 13 cloud
+# images have no cron (issue #256): without one of these, step_rkhunter adds server-prep-rkhunter.timer,
+# which runs that same script. server-audit.sh (mon.rkhunter) has the same list.
+# Limit: a daemon counts when its binary is there (apt remove deletes it), not when its unit is enabled: a
+# disabled or masked cron gets no timer, and systemd-cron (no /usr/sbin/cron, runs /etc/cron.daily from its
+# own timers) would get a second daily scan. Neither case is on the supported cloud images.
+CRON_DAEMONS=(/usr/sbin/cron /usr/sbin/anacron)
+
+cron_daemon() {   # cron_daemon: true when a cron daemon of CRON_DAEMONS is installed
+    local daemon
+    for daemon in "${CRON_DAEMONS[@]}"; do
+        [[ -x $daemon ]] && return 0
+    done
+    return 1
+}
+
 step_rkhunter() {
     yes_ "$INSTALL_RKHUNTER" || return $SKIP_RC
     pkg_install rkhunter || return 1
@@ -3829,7 +3846,38 @@ ALLOW_SSH_ROOT_USER=prohibit-password
 PKGMGR=DPKG
 EOF
     run rkhunter --propupd --nocolors
-    note "rkhunter baseline created, daily scan via cron (/var/log/rkhunter.log)"
+    if cron_daemon; then
+        note "rkhunter baseline created, daily scan via cron (/var/log/rkhunter.log)"
+        return 0
+    fi
+    # No cron: a timer runs the package's daily script, which reads /etc/default/rkhunter as under cron.
+    # Its service is skipped once cron or anacron is installed, so the scan never runs twice a day.
+    local conditions="" daemon timer=server-prep-rkhunter.timer
+    for daemon in "${CRON_DAEMONS[@]}"; do
+        conditions+="ConditionPathExists=!${daemon}"$'\n'
+    done
+    write_file /etc/systemd/system/server-prep-rkhunter.service 644 <<EOF
+[Unit]
+Description=server-prep daily rkhunter scan (rkhunter's cron job, on a server without cron)
+# cron and anacron run /etc/cron.daily/rkhunter themselves
+${conditions}[Service]
+Type=oneshot
+ExecStart=/etc/cron.daily/rkhunter
+EOF
+    write_file "/etc/systemd/system/${timer}" 644 <<'EOF'
+[Unit]
+Description=server-prep daily rkhunter scan
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+[Install]
+WantedBy=timers.target
+EOF
+    run systemctl daemon-reload
+    { systemctl is-enabled --quiet "$timer" && systemctl is-active --quiet "$timer"; } 2>/dev/null || changed
+    run systemctl enable --now "$timer" || { note "${timer} did not start: no daily rkhunter scan"; return 1; }
+    note "rkhunter baseline created, daily scan via ${timer}: this server has no cron (/var/log/rkhunter.log)"
     return 0
 }
 
