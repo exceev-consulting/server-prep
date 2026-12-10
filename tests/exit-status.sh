@@ -350,6 +350,8 @@ run() { RAN+=("$*"); UFW_STATE="$UFW_STATE_AFTER"; }   # the ufw commands leave 
 ufw_state() { printf '%s\n' "$UFW_STATE"; }
 ufw_docker_rules() { return "$UFW_DOCKER_RC"; }    # the real one runs ufw-docker, iptables and systemctl
 iptables() { printf '%s\n' "${DOCKER_USER_RULES:-}"; }   # the live DOCKER-USER chain
+# the live IPv6 DOCKER-USER chain; empty = no such chain (Docker without ip6tables, or no IPv6 at all)
+ip6tables() { [[ -n ${DOCKER_USER_RULES6:-} ]] || return 1; printf '%s\n' "$DOCKER_USER_RULES6"; }
 CROWDSEC_RC=0
 crowdsec_in_docker_user() { return "$CROWDSEC_RC"; }   # the real one reads systemctl and the bouncer config
 real_backup_file="$(declare -f backup_file)"
@@ -401,7 +403,13 @@ UFW_POLICY=""
 expect_firewall 'fails when the ufw-docker rules are not loaded' 1 old 1 fail 0 'Docker ports still bypass UFW'
 DOCKER_USER_RULES='-A DOCKER-USER -j ufw-user-forward'
 expect_firewall 'fails but says when the rules of an earlier run are still loaded' 1 old 1 fail 0 'rules of an earlier run are still loaded'
+# Issue #255: with an IPv6 DOCKER-USER chain, the earlier rules count only if they cover IPv6 too.
+DOCKER_USER_RULES6='-A DOCKER-USER -j ufw6-user-forward'
+expect_firewall 'fails but says when the IPv4 and IPv6 rules of an earlier run are still loaded' 1 old 1 fail 0 'rules of an earlier run are still loaded'
+DOCKER_USER_RULES6='-A DOCKER-USER -j RETURN'
+expect_firewall 'fails and names IPv6 when only the IPv6 rules are not loaded' 1 old 1 fail 0 'ufw-docker rules not loaded for IPv6: Docker ports still bypass UFW'
 DOCKER_USER_RULES=""
+DOCKER_USER_RULES6=""
 expect_firewall 'without Docker does not call ufw-docker' 0 old 1 ok 0
 if [[ ${#MANUAL_TODO[@]} -eq 0 ]]; then
     printf 'not ok: firewall without Docker gave no to-do\n'
@@ -417,6 +425,30 @@ expect_ran 'dry run' no 'systemctl restart crowdsec-firewall-bouncer'
 DRY_RUN=0
 CROWDSEC_RC=0
 eval "$real_backup_file"
+
+# ufw_docker_missing (issue #255): the families whose DOCKER-USER chain lacks ufw-docker's jump.
+# ufw-docker names it ufw6-user-forward in the IPv6 chain, and IPv6 counts only when that chain exists.
+expect_missing() {   # expect_missing LABEL IPV4_RULES IPV6_RULES ("" = no chain) WANT
+    local got
+    DOCKER_USER_RULES="$2"; DOCKER_USER_RULES6="$3"
+    got="$(ufw_docker_missing)"
+    if [[ "$got" != "$4" ]]; then
+        printf 'not ok: ufw_docker_missing %s gave "%s", want "%s"\n' "$1" "$got" "$4"
+        exit 1
+    fi
+    printf 'ok: ufw_docker_missing %s gives "%s"\n' "$1" "$got"
+}
+UFW4='-A DOCKER-USER -j ufw-user-forward' UFW6='-A DOCKER-USER -j ufw6-user-forward' EMPTY='-A DOCKER-USER -j RETURN'
+expect_missing 'IPv4 rules, no IPv6 chain' "$UFW4" '' ''
+expect_missing 'IPv4 and IPv6 rules' "$UFW4" "$UFW6" ''
+expect_missing 'IPv4 rules, empty IPv6 chain (UFW with IPV6=no)' "$UFW4" "$EMPTY" 'IPv6'
+expect_missing 'IPv4 rules, IPv4 jump name in the IPv6 chain' "$UFW4" "$UFW4" 'IPv6'
+expect_missing 'IPv6 rules only' "$EMPTY" "$UFW6" 'IPv4'
+expect_missing 'no rules in either chain' "$EMPTY" "$EMPTY" 'IPv4 and IPv6'
+expect_missing 'jumps to -custom chains only' '-A DOCKER-USER -j ufw-user-forward-custom' \
+    '-A DOCKER-USER -j ufw6-user-forward-custom' 'IPv4 and IPv6'
+DOCKER_USER_RULES=""; DOCKER_USER_RULES6=""
+unset UFW4 UFW6 EMPTY
 
 # The SSH safety check tells the user which address to test from a second terminal
 # (issue #73). With Tailscale-only access the firewall blocks the local IP, so only the

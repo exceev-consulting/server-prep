@@ -10,6 +10,12 @@ Highlights of each release. The full list of merged pull requests is in each
   which runs the same daily scan (skipped once cron is installed). The audit (`mon.rkhunter`) now passes only when a
   daily scan really runs, and warns when nothing starts it or when `CRON_DAILY_RUN` is off. On a server prepared
   earlier, run `sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only rkhunter --yes`.
+- Fix: the firewall step and the audit's "Docker vs firewall" check (`fw.docker_bypass`) looked only at IPv4. Coolify
+  4.7.7 and later give their Docker networks IPv6, and ports published on such a network reach the containers over IPv6
+  unless ufw-docker's IPv6 rules are loaded, which UFW skips when `/etc/default/ufw` has `IPV6=no`. Both now also check
+  the IPv6 `DOCKER-USER` chain (`ip6tables`) when it exists: the step fails with a to-do when the IPv6 rules are not
+  loaded, and the audit shows FAIL when a Docker network has IPv6, or WARN when none has one yet. A server that passed
+  before can now get this FAIL, and the audit then exits with 1.
 - Fix: a firewall re-run only added rules, so tightening the answers left the old ones open: an address removed from
   `ADMIN_IPS` could still log in over SSH, SSH stayed open to everyone after a first run without sources, 80/443 stayed
   open after `EXPOSE_WEB` went from yes to no, and removed `EXTRA_PORTS` stayed open. The firewall step now adds the
