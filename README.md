@@ -193,14 +193,14 @@ auditd, rkhunter, AIDE, account and Docker checks plus a panel-readiness section
   address removed from `ADMIN_IPS`, SSH from anywhere once you give sources, 80/443 after `EXPOSE_WEB=no`, a removed
   extra port. The plan lists them before you confirm, and `--dry-run` shows them. It adds the new rules first, and
   deletes nothing while a new rule is missing. A rule of yours for the same source and port with another action, for
-  IPv4 or IPv6, gets a warning; when it is on an SSH port (the new one, or the old one until SSH has moved; not an
-  `EXTRA_PORTS` range that holds it), the old rules on the SSH ports also stay until the answer applies, and the others
-  go. A new rule missing for one IP version alone (ufw skips an IPv6 `limit` rule the kernel cannot apply) holds the
-  deletes back only when an old rule on its port covers that IP version. The plan and `--dry-run` cannot tell this
-  beforehand: they list those deletes, and say they may stay when UFW's files show that `limit` rule for IPv4 alone.
-  When a rule of yours for the same source and port covers only one IP version (`from 0.0.0.0/0` or `from ::/0`), it
-  adds the new rule for the other one, whatever your rule's action, and leaves yours as it is. ufw applies the first
-  rule that matches and adds new rules at the end.
+  IPv4 or IPv6, gets a warning; when it is in the place of an SSH rule the answers ask for (or, without SSH sources, of
+  the `https` or `extra` rule of an old SSH port, below), the old rules on the SSH ports (the new one, and the old one
+  until SSH has moved) also stay until the answer applies, and the others go. A new rule missing for one IP version
+  alone (ufw skips an IPv6 `limit` rule the kernel cannot apply) holds the deletes back only when an old rule on its
+  port covers that IP version. The plan and `--dry-run` cannot tell this beforehand: they list those deletes, and say
+  they may stay when UFW's files show that `limit` rule for IPv4 alone. When a rule of yours for the same source and
+  port covers only one IP version (`from 0.0.0.0/0` or `from ::/0`), it adds the new rule for the other one, whatever
+  your rule's action, and leaves yours as it is. ufw applies the first rule that matches and adds new rules at the end.
   So a `deny` or `reject` rule of yours that covers a new SSH source on the SSH port and comes first, such as
   `deny from 192.168.1.0/24 to any port 822` before the new rule for `192.168.1.50`, refuses that source, unless an
   `allow` or `limit` rule lets it in before; so do several such rules that cover it together. The run then keeps the old

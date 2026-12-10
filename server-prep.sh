@@ -2310,7 +2310,7 @@ ufw_ssh_ports() { printf '%s %s %s' "$SSH_PORT" "$CURRENT_SSH_PORTS" "$(ssh_list
 # old port's SSH opening. A route rule never is: route rules filter the traffic the host forwards (to
 # containers, through ufw-docker), while SSH to the host goes through the incoming rules. A rule this
 # cannot read, such as an app profile (its ports are not in the rule), counts: the cleanup then keeps it
-# rather than close SSH. The wanted rules that are not applied go by ufw_ssh_want.
+# rather than close SSH. The wanted rules that are not applied go by ufw_ssh_opening.
 ufw_ssh_rule() {
     local spec="$1" item p dports="" proto=any
     local short='^[a-z]+( log| log-all)? ([0-9][0-9:,]*)(/([a-z0-9]+))?$' full=' (from|to|on) '
@@ -2340,33 +2340,9 @@ ufw_ssh_rule() {
     return 1
 }
 
-# ufw_ssh_want SPEC COMMENT PORTS: a wanted rule (SPEC and COMMENT, from UFW_WANT) that is not applied leaves
-# out an SSH opening the answers ask for on one of PORTS: an SSH rule (ufw_ssh_comment), or a rule whose key
-# is one of PORTS alone, for tcp or every protocol ("443/tcp", "2222"). That is the only shape that takes the
-# place of the temporary rule of an old SSH port (ufw_want swaps on an equal key: the https or extra rule of
-# an old SSH port 443 or EXTRA_PORTS entry, without SSH sources), and then it is that port's SSH opening,
-# whatever its comment. A range or list that holds an SSH port (EXTRA_PORTS=2000:2300/tcp) never takes that
-# place: with the operator's "deny 2000:2300/tcp" in its place, the SSH rules of the answers still say
-# whether SSH is open, and one that such a deny refuses first is not applied either (ufw_shadowed). Holding
-# the cleanup back for the range made every run fail while the admin's own SSH rule came before the deny.
-# The rules of earlier answers still count by any port they hold (ufw_ssh_rule).
-ufw_ssh_want() {
-    local key port p
-    local -a sshp=()
-    ufw_ssh_comment "$2" && return 0
-    key="$(ufw_rule_key "$1")"
-    [[ $key =~ ^([0-9]{1,5})(/tcp)?$ ]] || return 1
-    port="${BASH_REMATCH[1]}"
-    read -ra sshp <<<"$3"
-    for p in "${sshp[@]}"; do
-        [[ $p =~ ^[0-9]{1,5}$ ]] && (( 10#$p == 10#$port )) && return 0
-    done
-    return 1
-}
-
 UFW_SSH_PORTS=""   # ufw_ssh_ports, read by ufw_cleanup_split when the cleanup holds back rules on the SSH ports
 UFW_BLOCKED=""     # the wanted rules that are not applied (ufw_unapplied), ", " between them
-UFW_SSH_HELD=""    # those that leave out an SSH opening of the answers (ufw_ssh_want), ", " between them
+UFW_SSH_HELD=""    # those that leave out an SSH opening of the answers (ufw_ssh_opening), ", " between them
 UFW_DEL=""         # the rules of earlier answers the firewall step deletes, "SPEC<tab>COMMENT" lines
 UFW_KEEP=""        # the ones it keeps on the SSH ports while UFW_SSH_HELD or exceptions hold them back
 
@@ -2376,16 +2352,20 @@ UFW_KEEP=""        # the ones it keeps on the SSH ports while UFW_SSH_HELD or ex
 #   - a wanted rule that is not applied (ufw_unapplied: a rule the firewall step does not manage holds it
 #     with another action, for both IP versions or one, or in rule files that do not show it; or a deny or
 #     reject rule of the operator's refuses a wanted SSH rule first, ufw_shadowed) and leaves out an SSH
-#     opening the answers ask for on ufw_ssh_ports (ufw_ssh_want: an SSH rule, or the rule that takes the
-#     place of an old SSH port's temporary rule): with the operator's "deny from ADDR to any port 822" where
-#     ADMIN_IPS asks to allow ADDR, the old SSH rule may be the only SSH opening left;
+#     opening the answers ask for (ufw_ssh_opening: an SSH rule, or the rule that took the place of an old
+#     SSH port's temporary rule): with the operator's "deny from ADDR to any port 822" where ADMIN_IPS asks
+#     to allow ADDR, the old SSH rule may be the only SSH opening left;
 #   - a rule of earlier answers that is the exception of a deny or reject rule of the operator's (EXC): its
 #     delete would refuse SSH sources the answers let in.
-# Then the rules of earlier answers that may let SSH in stay (ufw_ssh_rule: by port, never by comment, a
-# range or list that holds an SSH port too), those of EXC among them, and the others go. Without either,
-# all of them go, also while a wanted rule on another port is not applied (the operator's "deny 80/tcp"
-# with EXPOSE_WEB=yes), or a wanted range that holds an SSH port (ufw_ssh_want says why): deleting them
-# never closes an SSH opening the answers ask for. Globals, so the callers need no subshell.
+# Then the rules of earlier answers that may let SSH in on ufw_ssh_ports stay (ufw_ssh_rule: by port, never
+# by comment, a range or list that holds an SSH port too), those of EXC among them, and the others go.
+# Without either, all of them go, also while a wanted rule that is no SSH opening is not applied: on another
+# port (the operator's "deny 80/tcp" with EXPOSE_WEB=yes), or on an SSH port beside the answers' own SSH
+# rules (EXTRA_PORTS=822, or a range that holds 822, where ADMIN_IPS gives SSH sources). Those SSH rules say
+# whether SSH is open, and one that a deny refuses first is not applied either (ufw_shadowed); holding the
+# cleanup back for the extra port kept the SSH rule of a removed address, and failed every run, while the
+# admin's own SSH rule came before the deny. Deleting them never closes an SSH opening the answers ask for.
+# Globals, so the callers need no subshell.
 ufw_cleanup_split() {
     local blocked s spec c w hold=0 nl=$'\n'
     local -A exc=() wc=()
@@ -2401,7 +2381,7 @@ ufw_cleanup_split() {
         # ufw_unapplied names rules of UFW_WANT: one that is not there would count, to be safe
         while IFS= read -r s; do
             [[ -n $s ]] || continue
-            if [[ -z ${wc["$s"]+x} ]] || ufw_ssh_want "$s" "${wc["$s"]}" "$UFW_SSH_PORTS"; then
+            if [[ -z ${wc["$s"]+x} ]] || ufw_ssh_opening "$s" "${wc["$s"]}"; then
                 UFW_SSH_HELD+="${UFW_SSH_HELD:+, }$s"
             fi
         done <<<"${blocked//, /$nl}"
@@ -2577,7 +2557,7 @@ ufw_missing_rules() {
 # deletes its IPv6 copy too, and nothing else. Returns 1, and deletes nothing, when it cannot tell which
 # rules to keep: an address it cannot write as ufw does, or a wanted rule missing after the adds. Returns 1,
 # keeps the rules of earlier answers on the SSH ports and deletes the others (ufw_cleanup_split), while a
-# wanted SSH rule, or the rule in the place of an old SSH port's temporary one (ufw_ssh_want), is not
+# wanted SSH rule, or the rule in the place of an old SSH port's temporary one (ufw_ssh_opening), is not
 # applied (ufw_unapplied: a rule the step does not manage holds it with another action or the rule files do
 # not show it, also in a dry run, from "ufw show added"; or a deny or reject rule of the operator's refuses
 # a wanted SSH rule first, ufw_shadowed), or while a rule of earlier answers is the exception of such a rule
@@ -4095,15 +4075,14 @@ ufw_ssh_open() {
 # (ufw_held_state other or unseen, as ufw_keep_held returns 1): another action in either IP version, or
 # rule files that do not show it; then the wanted SSH rules such a rule refuses first (ufw_shadowed, from
 # the same rule files), each once. Those answers are not applied. When one leaves out an SSH opening the
-# answers ask for (ufw_ssh_want), the rules of earlier answers on the SSH ports must stay
-# (ufw_cleanup_split): with the operator's "deny
-# from ADDR to any port 822" where ADMIN_IPS asks to allow ADDR, or a "deny from NETWORK to any port 822"
-# that holds ADDR and comes before the new rule, the old server-prep SSH rule may be the only SSH opening
-# left. A rule with the wanted action for one IP version does not count: step_firewall adds the wanted rule
-# for the other one (add), and ufw_missing_rules checks it after the adds. Reads the rule files
-# (ufw_tuples_now); when they cannot be read, by the actions in "ufw show added" alone. A rule of earlier
-# answers that is a deny's exception (ufw_exceptions) needs the list of those rules: ufw_cleanup_split
-# takes it from its callers.
+# answers ask for (ufw_ssh_opening), the rules of earlier answers on the SSH ports must stay
+# (ufw_cleanup_split): with the operator's "deny from ADDR to any port 822" where ADMIN_IPS asks to allow
+# ADDR, or a "deny from NETWORK to any port 822" that holds ADDR and comes before the new rule, the old
+# server-prep SSH rule may be the only SSH opening left. A rule with the wanted action for one IP version does
+# not count: step_firewall adds the wanted rule for the other one (add), and ufw_missing_rules checks it after
+# the adds. Reads the rule files (ufw_tuples_now); when they cannot be read, by the actions in "ufw show
+# added" alone. A rule of earlier answers that is a deny's exception (ufw_exceptions) needs the list of those
+# rules: ufw_cleanup_split takes it from its callers.
 ufw_unapplied() {
     local spec c hspec hc out="" held
     held="$(ufw_held_rules)"

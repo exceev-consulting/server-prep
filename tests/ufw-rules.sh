@@ -555,29 +555,37 @@ for spec in 'allow 80/tcp' 'allow 822/udp' 'allow 2223:2300/tcp' 'allow 80,443/t
     ssh_rule no "$spec"
 done
 pass 'ufw_ssh_rule: by port (ranges and lists too) and protocol, never a route rule; ufw_ssh_ports: the SSH ports of the run'
-# ufw_ssh_want, for a wanted rule that is not applied: an SSH rule (its comment), or a rule whose key is one SSH
-# port alone, the only shape that takes the place of an old SSH port's temporary rule (ufw_want). Never a
-# range or list that holds an SSH port, another protocol or a route rule.
-ssh_want() {   # ssh_want yes|no SPEC COMMENT: SPEC may be an SSH opening of the answers on 822, 443 or 2222
+# ufw_ssh_opening, for a wanted rule that is not applied: an SSH rule (its comment), or the rule that took the
+# place of an old SSH port's temporary rule (ufw_want: "allow 443/tcp" and "allow 2222/tcp" while SSH moves from
+# 443 and 2222 without SSH sources). With SSH sources, the temporary rules have a source, so nothing takes their
+# place, and an extra port on an SSH port is no SSH opening: the SSH rules of the answers say whether SSH is open
+# there. Never a range or list that holds an SSH port, another protocol or a route rule.
+ssh_opening() {   # ssh_opening yes|no SPEC COMMENT: with the wanted rules of the answers as they are now
     local got=no
-    ufw_ssh_want "$2" "$3" '822 443 2222 ' && got=yes
-    [[ $got == "$1" ]] || fail "ufw_ssh_want '$2' # $3 on the SSH ports 822, 443 and 2222: got $got, want $1"
+    ufw_ssh_opening "$2" "$3" && got=yes
+    [[ $got == "$1" ]] || fail "ufw_ssh_opening '$2' # $3 (ADMIN_IPS='$ADMIN_IPS', SSH from '$CURRENT_SSH_PORTS'): got $got, want $1"
 }
-ssh_want yes 'limit 822/tcp' 'server-prep: ssh'
-ssh_want yes 'allow from 192.168.1.50 to any port 822 proto tcp' 'server-prep: ssh admin'
-ssh_want yes 'allow in on tailscale0 to any port 822 proto tcp' 'server-prep: ssh tailscale'
-ssh_want yes 'allow from 192.168.1.50 to any port 2222 proto tcp' 'server-prep: server-prep-temp admin'
-ssh_want yes 'allow 443/tcp' 'server-prep: https'
-ssh_want yes 'allow 2222/tcp' 'server-prep: extra'
-ssh_want yes 'allow 2222' 'server-prep: extra'
-ssh_want no 'allow 2000:2300/tcp' 'server-prep: extra'
-ssh_want no 'allow 80,443,2222/tcp' 'server-prep: extra'
-ssh_want no 'allow 2222/udp' 'server-prep: extra'
-ssh_want no 'allow 443/udp' 'server-prep: http3'
-ssh_want no 'route allow 2222/tcp' 'server-prep: docker extra'
-ssh_want no 'allow 80/tcp' 'server-prep: http'
-ssh_want no 'allow 8080/tcp' 'server-prep: extra'
-pass 'ufw_ssh_want: an SSH rule, or a rule on one SSH port alone; never a range or list that holds one'
+SSH_PORT=822; CURRENT_SSH_PORTS='443 2222 '; ADMIN_IPS=''; PANEL_ACCESS=''; PANEL_IP=''; EXPOSE_WEB=yes
+EXTRA_PORTS='2222 2000:2300/tcp'
+ufw_wanted_rules
+ssh_opening yes 'limit 822/tcp' 'server-prep: ssh'
+ssh_opening yes 'allow 443/tcp' 'server-prep: https'
+ssh_opening yes 'allow 2222/tcp' 'server-prep: extra'
+ssh_opening no 'allow 2000:2300/tcp' 'server-prep: extra'
+ssh_opening no 'allow 443/udp' 'server-prep: http3'
+ssh_opening no 'route allow 2222/tcp' 'server-prep: docker extra'
+ssh_opening no 'allow 80/tcp' 'server-prep: http'
+ADMIN_IPS=192.168.1.50
+ufw_wanted_rules
+ssh_opening yes 'allow from 192.168.1.50 to any port 822 proto tcp' 'server-prep: ssh admin'
+ssh_opening yes 'allow from 192.168.1.50 to any port 2222 proto tcp' 'server-prep: server-prep-temp admin'
+ssh_opening no 'allow 443/tcp' 'server-prep: https'
+ssh_opening no 'allow 2222/tcp' 'server-prep: extra'
+CURRENT_SSH_PORTS='822 '; EXTRA_PORTS=822
+ufw_wanted_rules
+ssh_opening no 'allow 822/tcp' 'server-prep: extra'
+ADMIN_IPS=''; EXPOSE_WEB=no; EXTRA_PORTS=''
+pass "ufw_ssh_opening: an SSH rule, or the rule in the place of an old SSH port's temporary one (no SSH sources); never an extra port beside the SSH rules, a range, another protocol or a route rule"
 
 # The operator's deny 80/tcp where the answers open 80 (EXPOSE_WEB=yes), and an admin address removed from
 # ADMIN_IPS: deleting the rules of earlier answers cannot close SSH, so the SSH rule of that address goes,
@@ -3436,7 +3444,7 @@ pass "step_firewall: a deny's exception keeps the rules of earlier answers on th
 
 # A wanted EXTRA_PORTS range that holds the SSH port (2000:2300/tcp holds 2222), with the operator's deny of that
 # range in its place, after the admin's SSH rule and the SSH rule of an address removed from ADMIN_IPS. A range
-# never takes the place of an SSH rule (ufw_ssh_want), and the admin's rule comes before the deny, so nothing
+# never takes the place of an SSH rule (ufw_ssh_opening), and the admin's rule comes before the deny, so nothing
 # holds SSH back: the removed address's rule goes, in the plan, the dry run and the run, which warns about the
 # range and exits 0, and so does the re-run. Counting the range held that rule back and failed every run.
 SSH_PORT=2222; CURRENT_SSH_PORTS='2222 '; LISTEN=''; ADMIN_IPS=192.168.1.50; EXPOSE_WEB=no; EXTRA_PORTS=2000:2300/tcp; PENDING=0
@@ -3473,6 +3481,35 @@ rules46 | grep -qxF "4 $A10" && ! rules46 | grep -qF '80/tcp' ||
     fail "step_firewall with the operator's deny of an extra range before the temporary rule: notes '$STEP_NOTES'"$'\n'"$(cat "$tmp/out")"
 SSH_PORT=822; CURRENT_SSH_PORTS='822 '; LISTEN=''; EXTRA_PORTS=''; PENDING=0
 pass "step_firewall: the operator's deny of an extra range that holds the SSH port holds the cleanup back only when it refuses an SSH rule of the answers first"
+
+# The same with an extra port that is the SSH port itself (EXTRA_PORTS=822, or 22 while SSH moves from 22),
+# with SSH sources: the extra rule "allow 822/tcp" takes no temporary rule's place, so it is no SSH opening,
+# and the operator's deny 822/tcp in its place holds nothing back while the admin's SSH rule comes before it.
+# The SSH rule of a removed address goes, as with the range, in the plan and the run. Without SSH sources,
+# "allow 22/tcp" takes the place of the temporary rule of 22, and the same deny keeps the rules on the SSH ports.
+A50="allow from 192.168.1.50 to any port 822 proto tcp comment 'server-prep: ssh admin'"
+A10="allow from 203.0.113.10 to any port 822 proto tcp comment 'server-prep: ssh admin'"
+T22="allow from 192.168.1.50 to any port 22 proto tcp comment 'server-prep: server-prep-temp admin'"
+SSH_PORT=822; CURRENT_SSH_PORTS='822 '; LISTEN=''; ADMIN_IPS=192.168.1.50; EXPOSE_WEB=no; EXTRA_PORTS=822; PENDING=0
+FAKE4=("$A50" "$A10" 'deny 822/tcp'); FAKE6=('deny 822/tcp'); fake_files
+out="$(ufw_plan_cleanup 2>&1)"
+[[ $out == *"                        ${A10%% comment *}  # server-prep: ssh admin"* && $out != *'earlier answers stay'* && $out != *'keeps'* ]] ||
+    fail "ufw_plan_cleanup with the operator's deny 822/tcp where EXTRA_PORTS=822, after the admin's rule: the plan is:"$'\n'"$out"
+fw "with the operator's deny 822/tcp where EXTRA_PORTS=822, after the admin's rule" 0
+! rules46 | grep -qF 203.0.113.10 && rules46 | grep -qxF "4 $A50" ||
+    fail "step_firewall with the operator's deny 822/tcp where EXTRA_PORTS=822: the rules are:"$'\n'"$(rules46)"
+CURRENT_SSH_PORTS='22 '; LISTEN='22 '; EXTRA_PORTS=22; PENDING=1
+FAKE4=("$T22" "$A50" "$A10" 'deny 22/tcp'); FAKE6=('deny 22/tcp'); fake_files
+fw "moving SSH from 22, with the operator's deny 22/tcp where EXTRA_PORTS=22, after the temporary admin rule of 22" 0
+! rules46 | grep -qF 203.0.113.10 && rules46 | grep -qxF "4 $T22" && rules46 | grep -qxF "4 $A50" ||
+    fail "step_firewall moving SSH from 22 with the operator's deny 22/tcp where EXTRA_PORTS=22: the rules are:"$'\n'"$(rules46)"
+ADMIN_IPS=''
+FAKE4=("$A10" 'deny 22/tcp'); FAKE6=('deny 22/tcp'); fake_files
+fw "moving SSH from 22 without SSH sources, with the operator's deny 22/tcp where EXTRA_PORTS=22" 1
+rules46 | grep -qxF "4 $A10" ||
+    fail "step_firewall moving SSH from 22 without SSH sources, with the operator's deny 22/tcp: the rules are:"$'\n'"$(rules46)"
+SSH_PORT=822; CURRENT_SSH_PORTS='822 '; LISTEN=''; EXTRA_PORTS=''; PENDING=0
+pass "step_firewall: an extra port on the SSH port, beside SSH rules with sources, holds the cleanup back no more than a range does"
 
 # Only the rules the run deletes count for what it warns about: those it keeps on the SSH ports stay open. The
 # operator's allow 822/tcp for IPv6 where the answers ask for limit (no SSH sources) keeps the old tailnet rule
