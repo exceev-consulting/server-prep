@@ -563,7 +563,9 @@ sc_docker_firewall() {
     # Issue #255: Coolify 4.7.7+ creates its Docker networks with IPv6. This one stays, so the audits
     # that follow check "Docker vs firewall" over IPv6 with such a network there. Created only when
     # missing, so the scenario can run again on a kept VM (--keep, then --only docker-firewall).
-    got="$(as_root 'docker network inspect -f "{{.EnableIPv6}}" e2e-v6 2>/dev/null || { docker network create --ipv6 e2e-v6 >/dev/null && docker network inspect -f "{{.EnableIPv6}}" e2e-v6; }' 2>&1)"
+    # The existence test prints nothing: `docker network inspect -f` on a missing network still
+    # writes an empty line to stdout, which would come before the "true" read below.
+    got="$(as_root '{ docker network inspect e2e-v6 >/dev/null 2>&1 || docker network create --ipv6 e2e-v6 >/dev/null; } && docker network inspect -f "{{.EnableIPv6}}" e2e-v6' 2>&1)"
     check_eq "a Docker network with IPv6 is created, as Coolify 4.7.7 does" "$got" true
     finish
 }
