@@ -1839,14 +1839,21 @@ ufw_docker_rules() {   # make published container ports obey UFW (DOCKER-USER ch
     backup_file /etc/ufw/after.rules; backup_file /etc/ufw/after6.rules
     if ! "$bin" install >>"$LOG_FILE" 2>&1; then warn "ufw-docker install failed (see $LOG_FILE)"; return 1; fi
     after=$(cat /etc/ufw/after.rules /etc/ufw/after6.rules 2>/dev/null | sha256sum)
-    if [[ $before == "$after" && -z $(ufw_docker_missing) ]]; then
+    local missing v6no=0
+    missing=$(ufw_docker_missing)
+    if [[ $before == "$after" && -z $missing ]]; then
         return 0                                        # rules written and loaded
     fi
-    # Not 'systemctl restart ufw': when 'ufw enable' turned UFW on (Debian installs it off), the
-    # unit was never started, so a restart only starts it and ufw-init skips a running firewall.
-    ufw_reload
-    local missing
-    missing=$(ufw_docker_missing)
+    # Changing IPV6 needs 'ufw disable' and 'ufw enable', so it is left to the operator. With IPV6=no,
+    # a reload never loads after6.rules: skip it when the files did not change and only IPv6 is
+    # missing, so each re-run does not reload UFW (and restart the CrowdSec bouncer) for nothing.
+    grep -qsE '^[[:space:]]*IPV6[[:space:]]*=[[:space:]]*"?no' /etc/default/ufw && v6no=1
+    if [[ $before != "$after" || $missing != IPv6 || $v6no -eq 0 ]]; then
+        # Not 'systemctl restart ufw': when 'ufw enable' turned UFW on (Debian installs it off), the
+        # unit was never started, so a restart only starts it and ufw-init skips a running firewall.
+        ufw_reload
+        missing=$(ufw_docker_missing)
+    fi
     if [[ -z $missing ]]; then
         changed
         note "DOCKER-USER rules installed by ufw-docker: published container ports now obey UFW"
@@ -1857,8 +1864,7 @@ ufw_docker_rules() {   # make published container ports obey UFW (DOCKER-USER ch
         todo "Docker ports still bypass UFW: run 'sudo ufw reload', then 'sudo iptables -S DOCKER-USER' must show ufw-user-forward"
     fi
     if [[ $missing == *IPv6* ]]; then
-        # Changing IPV6 needs 'ufw disable' and 'ufw enable', so leave that to the operator.
-        if grep -qsE '^[[:space:]]*IPV6[[:space:]]*=[[:space:]]*"?no' /etc/default/ufw; then
+        if [[ $v6no -eq 1 ]]; then
             todo "Docker ports still bypass UFW over IPv6: UFW has IPV6=no, so it never loads ufw-docker's IPv6 rules. Set IPV6=yes in /etc/default/ufw, then run 'sudo ufw disable && sudo ufw --force enable'"
         else
             todo "Docker ports still bypass UFW over IPv6: run 'sudo ufw reload', then 'sudo ip6tables -S DOCKER-USER' must show ufw6-user-forward"
