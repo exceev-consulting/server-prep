@@ -314,6 +314,15 @@ check "$tmp/panel-ports.conf"
    "$out" == *"WARN $tmp/panel-ports.conf:$n EXTRA_PORTS has 5432, which opens port 5432 (usually PostgreSQL)"* ]] ||
     fail "EXTRA_PORTS with 8000/tcp and 5432 gives exit $status, want 0 and a warning for each on line $n"
 printf 'ok: a dashboard or database port in EXTRA_PORTS gives a warning on its line, not an error\n'
+# With an SSH_PORT and an ADMIN_USER that are errors, the warning's tunnel shows placeholders, not the values
+cp "$tmp/panel-ports.conf" "$tmp/panel-ports-bad.conf"
+printf 'SSH_PORT="99999"\nADMIN_USER="a@b"\n' >> "$tmp/panel-ports-bad.conf"
+check "$tmp/panel-ports-bad.conf"
+[[ $status -eq 1 && $(count ERROR) -eq 2 &&
+   "$out" == *"ssh -p <ssh-port> -L 8000:127.0.0.1:8000 <admin>@<server>"* &&
+   "$out" != *"ssh -p 99999"* && "$out" != *"a@b@<server>"* ]] ||
+    fail "EXTRA_PORTS with 8000/tcp, SSH_PORT=99999 and ADMIN_USER=a@b gives exit $status, want 1 and placeholders in the tunnel"
+printf 'ok: the tunnel of that warning never shows an SSH_PORT or ADMIN_USER that is not valid\n'
 
 # A value the file does not set has - for its line, and one line explains the -
 grep -v '^ADMIN_PUBKEY=' "$tmp/good.conf" > "$tmp/nokey.conf"

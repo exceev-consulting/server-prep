@@ -325,10 +325,14 @@ extra_ports_sensitive() {
 }
 
 # extra_port_warning ENTRY PORT NAME: the warning for one line of extra_ports_sensitive, with the safe way
-# to reach the port. Only a warning: the firewall step still opens what EXTRA_PORTS asks for.
+# to reach the port. Only a warning: the firewall step still opens what EXTRA_PORTS asks for. An SSH_PORT or
+# ADMIN_USER that is not valid (--validate gives its own error) shows as a placeholder, never raw.
 extra_port_warning() {
+    local port="<ssh-port>" user="<admin>"
+    [[ "${SSH_PORT:-822}" =~ ^[1-9][0-9]{0,4}$ ]] && (( 10#${SSH_PORT:-822} <= 65535 )) && port="${SSH_PORT:-822}"
+    [[ "${ADMIN_USER:-admin}" =~ ^[A-Za-z_][A-Za-z0-9_.-]{0,31}$ ]] && user="${ADMIN_USER:-admin}"
     printf 'EXTRA_PORTS has %s, which opens port %s (usually %s) to everyone, Docker containers included. Never open a panel dashboard or a database to everyone: remove it, and reach the port through Tailscale, an SSH tunnel (ssh -p %s -L %s:127.0.0.1:%s %s@<server>, then localhost:%s) or a domain on 443' \
-        "$1" "$2" "$3" "${SSH_PORT:-822}" "$2" "$2" "${ADMIN_USER:-admin}" "$2"
+        "$1" "$2" "$3" "$port" "$2" "$2" "$user" "$2"
 }
 # warn_sensitive_extra: warn once for each port of SENSITIVE_PORTS that EXTRA_PORTS opens, and list them in
 # SENSITIVE_EXTRA ("8000 (Coolify's dashboard), 5432 (PostgreSQL)"). Returns 1 when there is none.
