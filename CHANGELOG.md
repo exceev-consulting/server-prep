@@ -58,6 +58,12 @@ Highlights of each release. The full list of merged pull requests is in each
   60 s later, only for those two errors, and the run shows a warning before each new try. When the third try fails
   too, the run warns to re-run the step later and the step fails as before (the `docker` and `cloudflared` steps go
   on with the package lists already on the server, as before).
+- Fix: the `update` step failed with `full-upgrade failed` when a mirror answered `404  Not Found` for a package its
+  index listed (`E: Unable to fetch some archives`), as Ubuntu's security mirror did for a package replaced after the
+  index was read ([#240](https://github.com/exceev-consulting/server-prep/issues/240)). The upgrade and most package
+  installs of the steps now wait 30 s, read the package lists again and try once more, only when a download failed.
+  When the second try fails too, the run warns to re-run the step later and the step fails as before. It never uses
+  `--fix-missing`, which would leave that package (often a security update) out and still pass.
 - Security: `server-prep.sh --yes` answered yes to every question, even the safety ones whose default is no, and
   closed the old SSH port without any login test ([#65](https://github.com/exceev-consulting/server-prep/issues/65)).
   It went on with the SSH step when the admin had no SSH key (only the console could log in afterwards), restarted
