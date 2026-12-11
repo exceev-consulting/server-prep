@@ -875,7 +875,8 @@ sc_firewall_rerun() {
 sc_docker_log_driver() {
     begin docker-log-driver
     local rc st msg got sum sum0 driver0 fix chain saved=/var/tmp/e2e/daemon.json.prepared
-    # the to-do's command, as server-prep.sh writes it
+    # the to-do's command, as server-prep.sh writes it. The eval runs that line on the test host, in a
+    # subshell: it must stay a plain double-quoted assignment, with every \$( escaped.
     fix="$(eval "$(grep -m1 '^DOCKER_LOG_OPTS_FIX=' "$REPO_DIR/server-prep.sh")"; printf '%s' "${DOCKER_LOG_OPTS_FIX:-}")"
     [[ -n $fix ]]; check "the to-do's command (DOCKER_LOG_OPTS_FIX) is read from server-prep.sh" $?
     got="$(as_root "mkdir -p /var/tmp/e2e && cp -p /etc/docker/daemon.json $saved && sha256sum < $saved &&
