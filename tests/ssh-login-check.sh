@@ -360,7 +360,7 @@ write_rules "$UFW_DIR/user.rules" "$T_TEMP" "$T_DENY" "$T_NEW"
 UFW_ADDED="$(printf '%s\n' "$A_TEMP" 'ufw deny from 192.168.1.0/24' "$A_NEW")"
 reset_check; UFW_OUT="$(ufw_rules "$(printf '%s\n' "$S_TEMP" "$S_DENY" "$S_NEW")")"; SSH_OLD_PORTS='22 '
 expect_check 'during a move, with a deny of the admin network before the new SSH rule' fail \
-    "UFW lets port 822 in, but a UFW rule the firewall step does not manage refuses SSH rules the answers ask for there: 'allow from 192.168.1.50 to any port 822 proto tcp' for IPv4 (deny from 192.168.1.0/24) (the firewall step names it and gives the commands that apply the SSH rule: sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only firewall --dry-run)"
+    "UFW lets port 822 in, but a UFW rule the firewall step does not manage refuses SSH rules the answers ask for there: 'allow from 192.168.1.50 to any port 822 proto tcp' for IPv4 (deny from 192.168.1.0/24) (the firewall step names it and gives the commands that apply the SSH rule: sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only firewall --dry-run. When that rule is there on purpose, such as no SSH over IPv6, finish the move with an interactive run of the SSH step instead: it asks you to test a login from a second terminal)"
 reset_check; UFW_OUT="$(ufw_rules "$(printf '%s\n' "$S_TEMP" "$S_DENY" "$S_NEW")")"; SSH_OLD_PORTS='822 '
 expect_check 'without a move, with a deny of the admin network before the SSH rule' ok 'UFW lets port 822 in'
 # the old port's rules are not the new port's SSH rules (ssh* comments only): the operator's deny of the
@@ -383,7 +383,7 @@ reset_check; SSH_OLD_PORTS='22 '
 UFW_OUT="$(ufw_rules "$(printf '%s\n' "$S_TEMP" '822/tcp                    DENY IN     192.168.1.50' \
     '822/tcp                    ALLOW IN    203.0.113.10               # server-prep: ssh admin')")"
 expect_check 'during a move, with a deny of one admin address in the place of its SSH rule' fail \
-    "UFW lets port 822 in, but a UFW rule the firewall step does not manage refuses SSH rules the answers ask for there: 'allow from 192.168.1.50 to any port 822 proto tcp' (deny from 192.168.1.50 to any port 822 proto tcp) (the firewall step names it and gives the commands that apply the SSH rule: sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only firewall --dry-run)"
+    "UFW lets port 822 in, but a UFW rule the firewall step does not manage refuses SSH rules the answers ask for there: 'allow from 192.168.1.50 to any port 822 proto tcp' (deny from 192.168.1.50 to any port 822 proto tcp) (the firewall step names it and gives the commands that apply the SSH rule: sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only firewall --dry-run. When that rule is there on purpose, such as no SSH over IPv6, finish the move with an interactive run of the SSH step instead: it asks you to test a login from a second terminal)"
 # a rule of the operator's with the key of the new SSH rule, for one IP version: named in the words that add
 # it for that version alone, as the firewall step's warning names it
 ADMIN_IPS=''

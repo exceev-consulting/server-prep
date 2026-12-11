@@ -4715,7 +4715,7 @@ ssh_login_check() {
         elif ! ufw_allows_port "$SSH_PORT" <<<"$ufw_out"; then
             failed+=("UFW is active and no ALLOW or LIMIT rule lets port ${SSH_PORT} in, or a DENY or REJECT rule for it comes first (the firewall step adds the ALLOW or LIMIT rule)")
         elif [[ -n $(ports_except "$SSH_PORT" <<<"$SSH_OLD_PORTS") ]] && refused="$(ufw_ssh_refused)" && [[ -n $refused ]]; then
-            failed+=("UFW lets port ${SSH_PORT} in, but a UFW rule the firewall step does not manage refuses SSH rules the answers ask for there: ${refused} (the firewall step names it and gives the commands that apply the SSH rule: sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only firewall --dry-run)")
+            failed+=("UFW lets port ${SSH_PORT} in, but a UFW rule the firewall step does not manage refuses SSH rules the answers ask for there: ${refused} (the firewall step names it and gives the commands that apply the SSH rule: sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only firewall --dry-run. When that rule is there on purpose, such as no SSH over IPv6, finish the move with an interactive run of the SSH step instead: it asks you to test a login from a second terminal)")
         else
             passed+=("UFW lets port ${SSH_PORT} in")
         fi
