@@ -944,7 +944,7 @@ log_says() { tail -c "+$(($1 + 1))" "$LOG_FILE" 2>/dev/null | grep -qE "$2"; }
 # every language, as in apt_update. Returns the status of the last try. It adds no step note, only a warning
 # when the second try fails the same way: the caller says what failed.
 APT_GET_WAIT=30
-APT_FETCH_FAILED='^E: (Unable to fetch some archives|Failed to fetch .*404 +Not Found)'
+APT_FETCH_FAILED='^(E|Error): (Unable to fetch some archives|Failed to fetch .*404 +Not Found)'
 apt_get() {
     local cmd="$1" from rc
     shift

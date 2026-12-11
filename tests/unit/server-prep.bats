@@ -517,6 +517,15 @@ APT_OPTS_LINE='-y -q -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confd
     [[ -z $STEP_NOTES ]]
 }
 
+@test "apt_get: apt's Error: prefix (apt 3's apt) counts like E:" {
+    fake_apt
+    APT_SAYS=("${FETCH_404//$'\n'E: /$'\n'Error: }" "$UPDATED" "$UPGRADED") APT_RCS=(100 0 0)
+    as_script apt_get full-upgrade >"$BATS_TEST_TMPDIR/out"
+    [[ ${APT_SAYS[0]} == *$'\n''Error: Unable to fetch some archives'* && ${APT_SAYS[0]} != *$'\n''E: '* ]]
+    [[ $APT_CALLS -eq 3 && ${SLEPT[*]} == 30 ]]
+    grep -qF 'apt-get full-upgrade passed on try 2' "$BATS_TEST_TMPDIR/out"
+}
+
 @test "apt_get: another error fails at once, with no update, no wait and no note" {
     local rc=0
     fake_apt
