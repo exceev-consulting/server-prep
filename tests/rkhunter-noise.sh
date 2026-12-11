@@ -118,6 +118,9 @@ rm -r "$tmp/root/etc/rkhunter.d"
 # the last PermitRootLogin line counts, whatever its case, with = or spaces
 printf 'PERMITROOTLOGIN=yes # comment\n' >> "$tmp/root/etc/ssh/sshd_config"
 expect_noise 'a later PERMITROOTLOGIN=yes' 'PermitRootLogin is yes in /etc/ssh/sshd_config, ALLOW_SSH_ROOT_USER is prohibit-password'
+# a quoted value: sshd takes it, rkhunter keeps the quotes, so no ALLOW_SSH_ROOT_USER can match it
+printf 'PermitRootLogin "no"\n' >> "$tmp/root/etc/ssh/sshd_config"
+expect_noise 'a later quoted PermitRootLogin "no"' 'PermitRootLogin is "no" in /etc/ssh/sshd_config, ALLOW_SSH_ROOT_USER is prohibit-password'
 # no sshd_config (no openssh-server): rkhunter has nothing to compare
 rm -f "$tmp/root/etc/ssh/sshd_config"
 expect_noise 'no sshd_config' ''
@@ -157,6 +160,7 @@ expect_root_user '"  permitrootlogin=Without-Password # x" (case, =, comment)' \
     "$STOCK"$'\n  permitrootlogin=Without-Password # x' without-password
 expect_root_user 'PermitRootLogin yes' "$STOCK"$'\nPermitRootLogin yes' unset
 expect_root_user 'a value sshd does not take' "$STOCK"$'\nPermitRootLogin $(id)' unset
+expect_root_user 'a quoted "no" (rkhunter keeps the quotes)' "$STOCK"$'\nPermitRootLogin "no"' unset
 [[ $(rkhunter_ssh_root_user "$tmp/missing") == unset ]] || fail "step: no sshd_config does not give unset"
 printf 'ok: step: rkhunter_ssh_root_user reads the last PermitRootLogin line of sshd_config\n'
 

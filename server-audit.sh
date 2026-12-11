@@ -1831,7 +1831,9 @@ rkhunter_daily() {
 #   rkhunter.d/*.conf, "no" when empty). Without a line, it warns unless the value is "unset". The rkhunter
 #   step writes the value of that last line (prohibit-password with server-prep's root access block), "unset"
 #   when there is none or when it is "yes" (rkhunter_ssh_root_user). Nothing strips a trailing comment from
-#   ALLOW_SSH_ROOT_USER: rkhunter's get_option does not either, so "no # x" is "no#x" for both.
+#   ALLOW_SSH_ROOT_USER: rkhunter's get_option does not either, so "no # x" is "no#x" for both. A quoted
+#   PermitRootLogin value keeps its quotes, while get_option removes them from ALLOW_SSH_ROOT_USER: they
+#   never match, and the fix hint says to remove the quotes in sshd_config.
 # - systemd's hidden files in /etc that no ALLOWHIDDENFILE names (rkhunter takes wildcards there).
 # Test: tests/rkhunter-noise.sh.
 rkhunter_noise() {
@@ -1879,6 +1881,11 @@ if have rkhunter; then
     rk_noise=$(rkhunter_noise "" | paste -sd ';' - | sed 's/;/; /g')
     if [[ -z $rk_noise ]]; then
         result mon.rkhunter_config PASS "rkhunter settings" "No warning on every scan from PermitRootLogin or systemd's hidden files"
+    elif [[ $rk_noise == *'PermitRootLogin is "'* || $rk_noise == *"PermitRootLogin is '"* ]]; then
+        # sshd takes a quoted value, but rkhunter compares it with its quotes, and it strips them from
+        # ALLOW_SSH_ROOT_USER: no value there can match, so re-running the step alone cannot clear this.
+        result mon.rkhunter_config WARN "rkhunter settings" "Every scan warns: ${rk_noise}" \
+            "Remove the quotes around the value of the last PermitRootLogin line in /etc/ssh/sshd_config (rkhunter reads them as part of the value; if it is yes and you did not set it yourself, comment the line out instead), then: sudo sshd -t && sudo systemctl reload ssh && ${rk_fix}"
     elif [[ $rk_noise == *'PermitRootLogin is yes in '* ]]; then
         # The step never writes "yes" there (rkhunter_ssh_root_user): re-running it alone cannot clear this.
         result mon.rkhunter_config WARN "rkhunter settings" "Every scan warns: ${rk_noise}" \
