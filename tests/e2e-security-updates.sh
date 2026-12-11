@@ -38,7 +38,8 @@ mkdir -p "$WORK" "$OUT"
 
 # The VM, faked. apt-get -s prints $tmp/sim, the security InRelease files have the times of
 # $tmp/index (find -printf %T@), date prints $tmp/now, and apt is idle. The upgrade saves its
-# command in $tmp/upgrade-cmd and exits $tmp/upgrade-rc: 0 empties $tmp/sim, as apt would.
+# command in $tmp/upgrade-cmd and exits $tmp/upgrade-rc: 0 empties $tmp/sim, as apt would, or
+# leaves the lines of $tmp/sim-left when that file exists (a held package, for example).
 as_root() {
     local rc
     case $1 in
@@ -48,7 +49,9 @@ as_root() {
         *'--only-upgrade'*)
             printf '%s\n' "$1" > "$tmp/upgrade-cmd"
             read -r rc < "$tmp/upgrade-rc"
-            [[ $rc -eq 0 ]] && : > "$tmp/sim"
+            if [[ $rc -eq 0 ]]; then
+                if [[ -f $tmp/sim-left ]]; then cp "$tmp/sim-left" "$tmp/sim"; else : > "$tmp/sim"; fi
+            fi
             return "$rc" ;;
     esac
     return 0
@@ -60,14 +63,16 @@ SSL='Inst libssl3t64 [3.5.1-1] (3.5.1-1+deb13u1 Debian-Security:13/stable-securi
 KERNEL='Inst linux-image-6.8.0-90-generic (6.8.0-90.91 Ubuntu:24.04/noble-security [amd64])'
 COMPOSE='Inst docker-compose-plugin [5.7.0-1~ubuntu.24.04~noble] (5.7.1-1~ubuntu.24.04~noble Docker:noble [amd64])'
 
-# audit CASE SIM INDEX [SINCE] [UPGRADE_RC]: catch_up_security in audit-prepared on the Inst lines SIM
-# and the security index times INDEX (one per line, empty for none), after a update step that began
-# at SINCE (empty: unknown). Sets STATUS, REASON and CMD (the upgrade's command, empty if none).
+# audit CASE SIM INDEX [SINCE] [UPGRADE_RC] [LEFT]: catch_up_security in audit-prepared on the Inst
+# lines SIM and the security index times INDEX (one per line, empty for none), after a update step
+# that began at SINCE (empty: unknown). An upgrade that exits 0 leaves the Inst lines LEFT pending.
+# Sets STATUS, REASON and CMD (the upgrade's command, empty if none).
 audit() {
     printf '%s' "$2" > "$tmp/sim"
     printf '%s' "$3" > "$tmp/index"
     printf '%s\n' "${5:-0}" > "$tmp/upgrade-rc"
-    rm -f "$tmp/upgrade-cmd"
+    rm -f "$tmp/upgrade-cmd" "$tmp/sim-left"
+    [[ -z ${6:-} ]] || printf '%s' "$6" > "$tmp/sim-left"
     UPDATE_SINCE="${4-$SINCE}"
     : > "$WORK/scenarios.jsonl"
     { begin audit-prepared; catch_up_security; finish; } > "$tmp/$1.harness" 2>&1
@@ -142,3 +147,13 @@ expect_eq "an upgrade that fails fails the scenario" "$STATUS|$REASON" \
 grep -qxF "security updates pending after the test upgraded them: $JWT" "$OUT/audit-prepared.log" ||
     fail "the scenario log does not show the update still pending: $(cat "$OUT/audit-prepared.log")"
 pass "the scenario log shows the security update still pending after a failed upgrade"
+grep -q '^note: ' "$tmp/upgrade-fails.harness" &&
+    fail "a failed upgrade still gives a note that the test upgraded the update: $(cat "$tmp/upgrade-fails.harness")"
+pass "a failed upgrade gives no note"
+
+audit upgrade-leaves-one "$JWT"$'\n'"$SSL"$'\n' "$((SINCE + 600))"$'\n' "$SINCE" 0 "$SSL"$'\n'
+expect_eq "an upgrade that exits 0 but leaves a security update pending fails the scenario and names it" "$STATUS|$REASON" \
+    "failed|no security update is pending after the test's upgrade: libssl3t64 3.5.1-1 -> 3.5.1-1+deb13u1"
+grep -q '^note: ' "$tmp/upgrade-leaves-one.harness" &&
+    fail "an upgrade that leaves an update pending still gives a note: $(cat "$tmp/upgrade-leaves-one.harness")"
+pass "an upgrade that leaves an update pending gives no note"

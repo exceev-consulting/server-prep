@@ -383,6 +383,11 @@ catch_up_security() {
     after="$(security_updates)"
     printf 'security updates pending after the test upgraded them: %s\n' "${after:-none}" >> "$OUT/$SC_ID.log"
     check_eq "the test's upgrade of the security updates published since then exits 0" "$rc" 0
+    # An upgrade can exit 0 and still leave one pending: a held package, or one that is not
+    # installed, which --only-upgrade skips. Fail here with its name rather than later on "0 FAIL".
+    [[ -z $after ]]
+    check "no security update is pending after the test's upgrade" $? "$(inst_moves <<<"$after")"
+    [[ $rc -eq 0 && -z $after ]] || return 1
     note "security update(s) published after the update step began, upgraded by the test before the audit: $(inst_moves <<<"$pending")"
 }
 
