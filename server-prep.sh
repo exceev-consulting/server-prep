@@ -3894,6 +3894,8 @@ step_rkhunter() {
     set_kv "$f" CRON_DAILY_RUN '"true"' '='
     set_kv "$f" CRON_DB_UPDATE '"false"' '='
     set_kv "$f" APT_AUTOGEN '"true"' '='
+    # Read from the file as it is now: in a --dry-run of a first run, the ssh step has not written the panel's
+    # block yet, so the preview can show "unset" where the real run writes prohibit-password.
     root_user="$(rkhunter_ssh_root_user /etc/ssh/sshd_config)"
     # ALLOWHIDDENFILE: systemd's stamp file (systemd-update-done.service) and the copy of resolv.conf that
     # systemd-resolved keeps, on the Debian and Ubuntu images. rkhunter takes a path that does not exist.
