@@ -13,8 +13,10 @@
 # do together), and the to-do whose commands put the SSH rule above it; an old rule of server-prep's that
 # is the exception of such a rule (kept, with the to-do that keeps its sources in or refuses them); the
 # warning once the delete of an old tailnet rule leaves what came in with it to such a rule; and UFW left
-# off while such a rule, or one in the place of a wanted SSH rule, would refuse SSH. No root needed,
-# nothing on the host is touched.
+# off while such a rule, or one in the place of a wanted SSH rule, would refuse SSH. Throughout, an answer
+# that is not applied, or such an exception, holds back only the rules of earlier answers on the SSH ports,
+# decided by port (issue #249), with a last section on the rule files. No root needed, nothing on the host
+# is touched.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -340,6 +342,10 @@ ufw_state() { printf '%s\n' "${FAKE_RULES[@]}" | sha256sum; }
 PENDING=1
 real_move_pending="$(declare -f ssh_move_pending)"   # for the state a failed login check of --yes leaves
 ssh_move_pending() { [[ $PENDING -eq 1 ]]; }
+# ufw_ssh_ports (the SSH ports, whose rules of earlier answers the cleanup keeps while an answer that may let
+# SSH in is not applied) reads the ports SSH listens on too: the ones in LISTEN, none unless a test sets it
+LISTEN=''
+ssh_listen_ports() { printf '%s' "$LISTEN"; }
 fake_words() {   # fake_words WORDS...: FAKE_SPEC and FAKE_COMMENT from ufw's arguments
     FAKE_SPEC=""; FAKE_COMMENT=""
     while [[ $# -gt 0 ]]; do
@@ -528,13 +534,135 @@ grep -qF "the answers ask for 'allow 80/tcp', but a UFW rule without the server-
 EXPOSE_WEB=no
 pass "step_firewall: a rule in the place of a wanted one stays; one that contradicts the answers gets a warning and a to-do"
 
+# Issue #249: a wanted rule that is not applied holds back only the deletes that may close SSH, decided
+# by port. ufw_ssh_ports: SSH_PORT, the ports sshd is set to and those SSH listens on. ufw_ssh_rule: tcp
+# or every protocol, on every port, an SSH port, or a range or list that holds one; never a route rule
+# (they filter the traffic the host forwards, not SSH to the host); a rule it cannot read (an app
+# profile) counts.
+SSH_PORT=822; CURRENT_SSH_PORTS='22 822 '; LISTEN='822 2222 '
+[[ $(ufw_ssh_ports) == '822 22 2222 ' ]] || fail "ufw_ssh_ports: got '$(ufw_ssh_ports)', want '822 22 2222 '"
+ssh_rule() {   # ssh_rule yes|no SPEC: SPEC may let SSH in on 822 or 2222
+    local got=no
+    ufw_ssh_rule "$2" '822 2222 ' && got=yes
+    [[ $got == "$1" ]] || fail "ufw_ssh_rule '$2' on the SSH ports 822 and 2222: got $got, want $1"
+}
+for spec in 'limit 822/tcp' 'allow log 822/tcp' 'allow 822' 'allow 2000:2300/tcp' 'allow 80,443,2222/tcp' \
+    'allow from 192.168.1.50 to any port 822 proto tcp' 'allow from 2001:db8::50 to any port 2222 proto tcp' \
+    'allow in on tailscale0 to any port 822 proto tcp' 'allow to 192.168.1.50 port 800:900' 'allow from 192.168.1.0/24' \
+    'allow from 203.0.113.10 port 4000 proto tcp' 'allow in on eth0' 'allow OpenSSH'; do
+    ssh_rule yes "$spec"
+done
+for spec in 'allow 80/tcp' 'allow 822/udp' 'allow 2223:2300/tcp' 'allow 80,443/tcp' 'route allow 822/tcp' \
+    'route allow 2000:2300/tcp' 'allow from 192.168.1.50 to any port 8220 proto tcp' \
+    'allow from 192.168.1.50 port 822 to any port 9100 proto tcp' 'allow from 192.168.1.50 to any port 822 proto udp'; do
+    ssh_rule no "$spec"
+done
+pass 'ufw_ssh_rule: by port (ranges and lists too) and protocol, never a route rule; ufw_ssh_ports: the SSH ports of the run'
+# ufw_ssh_opening, for a wanted rule that is not applied: an SSH rule (its comment), or the rule that took the
+# place of an old SSH port's temporary rule (ufw_want: "allow 443/tcp" and "allow 2222/tcp" while SSH moves from
+# 443 and 2222 without SSH sources). With SSH sources, the temporary rules have a source, so nothing takes their
+# place, and an extra port on an SSH port is no SSH opening: the SSH rules of the answers say whether SSH is open
+# there. Never a range or list that holds an SSH port, another protocol or a route rule.
+ssh_opening() {   # ssh_opening yes|no SPEC COMMENT: with the wanted rules of the answers as they are now
+    local got=no
+    ufw_ssh_opening "$2" "$3" && got=yes
+    [[ $got == "$1" ]] || fail "ufw_ssh_opening '$2' # $3 (ADMIN_IPS='$ADMIN_IPS', SSH from '$CURRENT_SSH_PORTS'): got $got, want $1"
+}
+SSH_PORT=822; CURRENT_SSH_PORTS='443 2222 '; ADMIN_IPS=''; PANEL_ACCESS=''; PANEL_IP=''; EXPOSE_WEB=yes
+EXTRA_PORTS='2222 2000:2300/tcp'
+ufw_wanted_rules
+ssh_opening yes 'limit 822/tcp' 'server-prep: ssh'
+ssh_opening yes 'allow 443/tcp' 'server-prep: https'
+ssh_opening yes 'allow 2222/tcp' 'server-prep: extra'
+ssh_opening no 'allow 2000:2300/tcp' 'server-prep: extra'
+ssh_opening no 'allow 443/udp' 'server-prep: http3'
+ssh_opening no 'route allow 2222/tcp' 'server-prep: docker extra'
+ssh_opening no 'allow 80/tcp' 'server-prep: http'
+ADMIN_IPS=192.168.1.50
+ufw_wanted_rules
+ssh_opening yes 'allow from 192.168.1.50 to any port 822 proto tcp' 'server-prep: ssh admin'
+ssh_opening yes 'allow from 192.168.1.50 to any port 2222 proto tcp' 'server-prep: server-prep-temp admin'
+ssh_opening no 'allow 443/tcp' 'server-prep: https'
+ssh_opening no 'allow 2222/tcp' 'server-prep: extra'
+CURRENT_SSH_PORTS='822 '; EXTRA_PORTS=822
+ufw_wanted_rules
+ssh_opening no 'allow 822/tcp' 'server-prep: extra'
+ADMIN_IPS=''; EXPOSE_WEB=no; EXTRA_PORTS=''
+pass "ufw_ssh_opening: an SSH rule, or the rule in the place of an old SSH port's temporary one (no SSH sources); never an extra port beside the SSH rules, a range, another protocol or a route rule"
+
+# The operator's deny 80/tcp where the answers open 80 (EXPOSE_WEB=yes), and an admin address removed from
+# ADMIN_IPS: deleting the rules of earlier answers cannot close SSH, so the SSH rule of that address goes,
+# in the plan, the dry run and the run. The warning and to-do about 80 stay, and the step result follows
+# the deletes.
+FAKE_RULES=("allow from 192.168.1.50 to any port 822 proto tcp comment 'server-prep: ssh admin'"
+    "allow from 203.0.113.10 to any port 822 proto tcp comment 'server-prep: ssh admin'" 'deny 80/tcp')
+SSH_PORT=822; CURRENT_SSH_PORTS='822 '; LISTEN='822 '; ADMIN_IPS=192.168.1.50; PANEL_ACCESS=''; PANEL_IP=''
+EXPOSE_WEB=yes; EXTRA_PORTS=''; PENDING=0
+out="$(ufw_plan_cleanup 2>&1)"
+[[ $out == *'                        allow from 203.0.113.10 to any port 822 proto tcp  # server-prep: ssh admin'* &&
+    $out != *'earlier answers stay'* && $out != *'keeps'* ]] ||
+    fail "ufw_plan_cleanup with the operator's deny 80/tcp and a removed admin address: the plan is:"$'\n'"$out"
+DRY_RUN=1
+fw "dry run with the operator's deny 80/tcp and a removed admin address" 0
+grep -qxF '  [dry-run] ufw --force delete allow from 203.0.113.10 to any port 822 proto tcp comment server-prep: ssh admin' "$tmp/out" ||
+    fail "step_firewall: the dry run does not delete the SSH rule of a removed admin address:"$'\n'"$(cat "$tmp/out")"
+DRY_RUN=0
+fw "with the operator's deny 80/tcp and a removed admin address" 0
+! rules | grep -qF 203.0.113.10 ||
+    fail "step_firewall: kept the SSH rule of a removed admin address because of the operator's deny 80/tcp:"$'\n'"$(rules)"
+rules | grep -qx 'deny 80/tcp' || fail "step_firewall: changed the operator's deny 80/tcp:"$'\n'"$(rules)"
+grep -qF "the answers ask for 'allow 80/tcp', but a UFW rule without the server-prep tag is in its place and stays: deny 80/tcp" "$tmp/out" ||
+    fail "step_firewall: no warning for the deny rule on 80/tcp:"$'\n'"$(cat "$tmp/out")"
+[[ ${MANUAL_TODO[*]} == *"sudo ufw allow 80/tcp comment 'server-prep: http'"* && ${MANUAL_TODO[*]} != *'earlier answers'* &&
+    $STEP_NOTES == *'deleted 1 UFW rule(s) of earlier answers: allow from 203.0.113.10 to any port 822 proto tcp (server-prep: ssh admin)'* &&
+    $STEP_NOTES != *'earlier answers kept'* ]] ||
+    fail "step_firewall with the operator's deny 80/tcp and a removed admin address: notes '$STEP_NOTES', todo '${MANUAL_TODO[*]}'"
+pass "step_firewall: a rule of the operator's on another port than SSH's no longer holds back the cleanup; its warning and to-do stay"
+
+# An old SSH port that the answers open too (443 with EXPOSE_WEB, no SSH sources, a move pending): the
+# https rule takes the place of its temporary rule (ufw_want), so it is that port's SSH opening, whatever
+# its comment. With the operator's deny 443/tcp in its place, the rules of earlier answers on an SSH port
+# stay, those on other ports go, and the step fails.
+FAKE_RULES=('deny 443/tcp' "allow from 203.0.113.10 to any port 443 proto tcp comment 'server-prep: ssh admin'"
+    "allow 8080/tcp comment 'server-prep: extra'" "route allow 8080/tcp comment 'server-prep: docker extra'")
+SSH_PORT=822; CURRENT_SSH_PORTS='443 '; LISTEN='443 '; ADMIN_IPS=''; EXPOSE_WEB=yes; EXTRA_PORTS=''; PENDING=1
+out="$(ufw_plan_cleanup 2>&1)"
+[[ $out == *'                        allow 8080/tcp  # server-prep: extra'* &&
+    $out == *'                        route allow 8080/tcp  # server-prep: docker extra'* &&
+    $out == *'Firewall cleanup .. keeps the rules of earlier answers on the SSH port(s) 822, 443: a UFW rule the firewall step does not manage blocks allow 443/tcp'* &&
+    $out != *'port 443 proto tcp  #'* && $out != *'SSH rules among them'* ]] ||
+    fail "ufw_plan_cleanup with the operator's deny 443/tcp on the old SSH port: the plan is:"$'\n'"$out"
+fw "with the operator's deny 443/tcp on the old SSH port" 1
+rules | grep -qxF "allow from 203.0.113.10 to any port 443 proto tcp comment 'server-prep: ssh admin'" ||
+    fail "step_firewall: deleted a rule of earlier answers on the old SSH port 443:"$'\n'"$(rules)"
+rules | grep -qx 'deny 443/tcp' || fail "step_firewall: changed the operator's deny 443/tcp:"$'\n'"$(rules)"
+! rules | grep -qF 8080 || fail "step_firewall: kept the 8080 rules of earlier answers:"$'\n'"$(rules)"
+[[ $STEP_NOTES == *'UFW rules of earlier answers kept: not applied: allow 443/tcp; kept on the SSH port(s) 822, 443: allow from 203.0.113.10 to any port 443 proto tcp (server-prep: ssh admin)'* &&
+    $STEP_NOTES == *'deleted 2 UFW rule(s) of earlier answers: allow 8080/tcp (server-prep: extra); route allow 8080/tcp (server-prep: docker extra)'* &&
+    ${MANUAL_TODO[*]} == *'earlier answers on the SSH port(s) 822, 443 stay while allow 443/tcp is not applied'* ]] ||
+    fail "step_firewall with the operator's deny 443/tcp on the old SSH port: notes '$STEP_NOTES', todo '${MANUAL_TODO[*]}'"
+# The same with an EXTRA_PORTS entry that is the old SSH port 2222: the extra rule takes the place of its
+# temporary rule too. A range that holds it never does (ufw_want swaps on an equal key): the section on the
+# rule files tries the operator's deny of such a range.
+FAKE_RULES=('deny 2222/tcp' "allow from 203.0.113.10 to any port 2222 proto tcp comment 'server-prep: ssh admin'"
+    "allow 80/tcp comment 'server-prep: http'")
+SSH_PORT=822; CURRENT_SSH_PORTS='2222 '; LISTEN='2222 '; ADMIN_IPS=''; EXPOSE_WEB=no; EXTRA_PORTS=2222; PENDING=1
+fw "with the operator's deny 2222/tcp on an extra port that is the old SSH port" 1
+rules | grep -qxF "allow from 203.0.113.10 to any port 2222 proto tcp comment 'server-prep: ssh admin'" ||
+    fail "step_firewall with the operator's deny 2222/tcp: deleted a rule of earlier answers on the old SSH port 2222:"$'\n'"$(rules)"
+! rules | grep -qF '80/tcp' || fail "step_firewall with the operator's deny 2222/tcp: kept 80/tcp of earlier answers:"$'\n'"$(rules)"
+[[ $STEP_NOTES == *"not applied: allow 2222/tcp; kept on the SSH port(s) 822, 2222: allow from 203.0.113.10 to any port 2222"* ]] ||
+    fail "step_firewall with the operator's deny 2222/tcp: notes '$STEP_NOTES'"
+SSH_PORT=822; CURRENT_SSH_PORTS='822 '; LISTEN=''; EXPOSE_WEB=no; EXTRA_PORTS=''; PENDING=0
+pass "step_firewall: a rule of the operator's on an old SSH port that the answers open (443 or an extra port) keeps the rules of earlier answers on the SSH ports"
+
 # The operator's deny rule holds the place of a wanted SSH rule: SSH was open to everyone (rate-limited),
-# and ADMIN_IPS now asks to allow the address the operator denies. That answer is not applied, so it
-# counts as missing: the old SSH rule stays (deleting it would leave no SSH opening), in the plan, the
-# dry run and the run, and the step fails. Once the deny rule is gone, the next run applies the answer
-# and deletes the old rule.
+# and ADMIN_IPS now asks to allow the address the operator denies. That answer is not applied and is on
+# an SSH port, so the rules of earlier answers on the SSH ports stay: the old SSH rule (deleting it would
+# leave no SSH opening), in the plan, the dry run and the run, and the step fails. Once the deny rule is
+# gone, the next run applies the answer and deletes the old rule. SSH listens on 822 only (LISTEN).
 FAKE_RULES=("limit 822/tcp comment 'server-prep: ssh'" 'deny from 192.168.1.50 to any port 822 proto tcp')
-SSH_PORT=822; CURRENT_SSH_PORTS='822 '; ADMIN_IPS=192.168.1.50; PANEL_ACCESS=''; PANEL_IP=''; EXPOSE_WEB=no; EXTRA_PORTS=''; PENDING=0
+SSH_PORT=822; CURRENT_SSH_PORTS='822 '; LISTEN='822 '; ADMIN_IPS=192.168.1.50; PANEL_ACCESS=''; PANEL_IP=''; EXPOSE_WEB=no; EXTRA_PORTS=''; PENDING=0
 before="$(rules)"
 out="$(ufw_plan_cleanup 2>&1)"
 [[ $out == *"Firewall cleanup .. none, the rules of earlier answers stay: a UFW rule the firewall step does not manage blocks allow from 192.168.1.50 to any port 822 proto tcp"* &&
@@ -555,14 +683,16 @@ FAKE_RULES=("limit 822/tcp comment 'server-prep: ssh'")
 fw 'once the operator deny rule is gone' 0
 [[ $(rules) == "allow from 192.168.1.50 to any port 822 proto tcp comment 'server-prep: ssh admin'" ]] ||
     fail "step_firewall once the operator deny rule is gone: the rules are:"$'\n'"$(rules)"
-pass "step_firewall: while a rule that is not server-prep's blocks a wanted one, the rules of earlier answers stay and the step fails"
+LISTEN=''
+pass "step_firewall: while a rule that is not server-prep's blocks a wanted SSH rule, the rules of earlier answers on the SSH ports stay and the step fails"
 
-# Any rule of the operator's with another action in the place of a wanted rule holds the cleanup back,
-# an allow or a limit too: "ufw show added" prints a rule for one IP version ("allow from ::/0 to any
-# port 822 proto tcp", or from 0.0.0.0/0) like a rule for both ("allow 822/tcp"), so its key does not
-# prove that the opening the answers ask for is there for IPv4 and IPv6. The rules of earlier answers
-# stay and the step fails, with ufw_keep_held's warning and to-do; a rule with the same action does not.
-SSH_PORT=822; CURRENT_SSH_PORTS='822 '; ADMIN_IPS=192.168.1.50; PANEL_ACCESS=''; PANEL_IP=''; EXPOSE_WEB=no; EXTRA_PORTS=''; PENDING=0
+# Any rule of the operator's with another action in the place of a wanted SSH rule holds back the
+# cleanup on the SSH ports, an allow or a limit too: "ufw show added" prints a rule for one IP version
+# ("allow from ::/0 to any port 822 proto tcp", or from 0.0.0.0/0) like a rule for both ("allow
+# 822/tcp"), so its key does not prove that the opening the answers ask for is there for IPv4 and IPv6.
+# The rules of earlier answers on an SSH port stay and the step fails, with ufw_keep_held's warning and
+# to-do; a rule with the same action does not. SSH listens on 822 only (LISTEN).
+SSH_PORT=822; CURRENT_SSH_PORTS='822 '; LISTEN='822 '; ADMIN_IPS=192.168.1.50; PANEL_ACCESS=''; PANEL_IP=''; EXPOSE_WEB=no; EXTRA_PORTS=''; PENDING=0
 for a in deny reject allow limit; do
     out="$(ufw_wanted_rules; ufw_unapplied <<<"ufw $a from 192.168.1.50 to any port 822 proto tcp")"
     case $a in
@@ -571,17 +701,20 @@ for a in deny reject allow limit; do
     esac
     [[ $out == "$want" ]] || fail "ufw_unapplied with the operator's $a rule on the wanted key: '$out', want '$want'"
 done
-# The operator's allow 822/tcp (maybe IPv6 only) where the answers ask for limit (no SSH sources), and
-# 80/443 of earlier answers (EXPOSE_WEB went from yes to no): nothing is deleted
-FAKE_RULES=('allow 822/tcp' "allow 80/tcp comment 'server-prep: http'" "route allow 80/tcp comment 'server-prep: docker http'")
+# The operator's allow 822/tcp (maybe IPv6 only) where the answers ask for limit (no SSH sources), an
+# admin address of earlier answers, and 80 of earlier answers (EXPOSE_WEB went from yes to no): the SSH
+# rule of the admin address stays (port 822), the 80 rules go (issue #249)
+FAKE_RULES=('allow 822/tcp' "allow from 203.0.113.4 to any port 822 proto tcp comment 'server-prep: ssh admin'"
+    "allow 80/tcp comment 'server-prep: http'" "route allow 80/tcp comment 'server-prep: docker http'")
 ADMIN_IPS=''
-before="$(rules)"
 out="$(ufw_plan_cleanup 2>&1)"
-[[ $out == *"Firewall cleanup .. none, the rules of earlier answers stay: a UFW rule the firewall step does not manage blocks limit 822/tcp"* &&
-    $out != *'allow 80/tcp  #'* ]] ||
+[[ $out == *"Firewall cleanup .. keeps the rules of earlier answers on the SSH port(s) 822: a UFW rule the firewall step does not manage blocks limit 822/tcp"* &&
+    $out == *'                        route allow 80/tcp  # server-prep: docker http'* && $out != *'port 822 proto tcp  #'* &&
+    $out != *'SSH rules among them'* ]] ||
     fail "ufw_plan_cleanup with the operator's allow 822/tcp: the plan is:"$'\n'"$out"
 fw "with the operator's allow 822/tcp where limit is wanted" 1
-[[ $(rules) == "$before" ]] || fail "step_firewall with the operator's allow 822/tcp: the rules are:"$'\n'"$(rules)"
+[[ $(rules) == "allow 822/tcp"$'\n'"allow from 203.0.113.4 to any port 822 proto tcp comment 'server-prep: ssh admin'" ]] ||
+    fail "step_firewall with the operator's allow 822/tcp: the rules are:"$'\n'"$(rules)"
 grep -qF "the answers ask for 'limit 822/tcp', but a UFW rule without the server-prep tag is in its place and stays: allow 822/tcp" "$tmp/out" ||
     fail "step_firewall: no warning for the operator's allow 822/tcp where limit is wanted:"$'\n'"$(cat "$tmp/out")"
 [[ ${MANUAL_TODO[*]} == *"sudo ufw limit 822/tcp comment 'server-prep: ssh'"* &&
@@ -595,13 +728,28 @@ before="$(rules)"
 fw "with the operator's limit from the admin where allow is wanted" 1
 [[ $(rules) == "$before" ]] ||
     fail "step_firewall with the operator's limit from the admin: the rules are:"$'\n'"$(rules)"
+# The operator's deny from the admin where the answers ask to allow it, and only 80 of earlier answers:
+# no rule of earlier answers is on an SSH port, so none is kept, the 80 rules go and the step result
+# follows the deletes; ufw_keep_held's warning and to-do stay (issue #249)
+FAKE_RULES=('deny from 192.168.1.50 to any port 822 proto tcp' "allow 80/tcp comment 'server-prep: http'"
+    "route allow 80/tcp comment 'server-prep: docker http'")
+out="$(ufw_plan_cleanup 2>&1)"
+[[ $out == *'                        allow 80/tcp  # server-prep: http'* && $out != *'keeps'* && $out != *'SSH rules among them'* ]] ||
+    fail "ufw_plan_cleanup with the operator's deny from the admin and no SSH rule of earlier answers: the plan is:"$'\n'"$out"
+fw "with the operator's deny from the admin and no SSH rule of earlier answers" 0
+[[ $(rules) == 'deny from 192.168.1.50 to any port 822 proto tcp' ]] ||
+    fail "step_firewall with the operator's deny from the admin and no SSH rule of earlier answers: the rules are:"$'\n'"$(rules)"
+[[ ${MANUAL_TODO[*]} == *"sudo ufw allow from 192.168.1.50 to any port 822 proto tcp comment 'server-prep: ssh admin'"* &&
+    ${MANUAL_TODO[*]} != *'earlier answers'* && $STEP_NOTES == *'deleted 2 UFW rule(s) of earlier answers'* &&
+    $STEP_NOTES != *'earlier answers kept'* ]] ||
+    fail "step_firewall with the operator's deny from the admin and no SSH rule of earlier answers: notes '$STEP_NOTES', todo '${MANUAL_TODO[*]}'"
 # The same action in the place of a wanted rule is the wanted opening: the cleanup goes on
 FAKE_RULES=("allow from 203.0.113.4 to any port 822 proto tcp comment 'server-prep: ssh admin'" 'allow from 192.168.1.50 to any port 822 proto tcp')
 fw "with the operator's allow from the admin where allow is wanted" 0
 [[ $(rules) == 'allow from 192.168.1.50 to any port 822 proto tcp' ]] ||
     fail "step_firewall with the operator's allow from the admin: the rules are:"$'\n'"$(rules)"
-ADMIN_IPS=''
-pass "step_firewall: a rule of another action in the place of a wanted one (an allow where limit is wanted too) holds the cleanup back"
+ADMIN_IPS=''; LISTEN=''
+pass "step_firewall: a rule of another action in the place of a wanted SSH rule (an allow where limit is wanted too) holds back the cleanup on the SSH ports, and fails the step when it keeps a rule there"
 
 # The operator's rule with the log option holds the key of a wanted rule as well: ufw writes the option
 # after the interface, and its add would replace the operator's rule (ufw's match ignores the log type)
@@ -628,7 +776,8 @@ fw 'with an old SSH port the answers open' 0
 sshd() { printf 'port 822\n'; }
 ssh_listen_ports() { printf '822 '; }
 ssh_close_old_ports || fail 'ssh_close_old_ports: failed with SSH on 822 only'
-unset -f sshd ssh_listen_ports
+unset -f sshd
+ssh_listen_ports() { printf '%s' "$LISTEN"; }
 want="limit 822/tcp comment 'server-prep: ssh'
 allow 443/tcp comment 'server-prep: https'
 allow 2222/tcp comment 'server-prep: extra'
@@ -688,8 +837,9 @@ temp_kept 'once the rollback timer put SSH back on 22'
 CURRENT_SSH_PORTS='822 '; LISTEN='822 '
 fw 'once the move to 822 is finished' 0
 ! rules | grep -qF 'port 22 ' || fail "step_firewall once the move is finished: kept a temporary SSH rule:"$'\n'"$(rules)"
-unset -f ssh_listen_ports systemctl temp_kept
+unset -f systemctl temp_kept
 ssh_move_pending() { [[ $PENDING -eq 1 ]]; }
+LISTEN=''
 pass 'step_firewall after a failed login check of --yes: the temporary rules of the old SSH port stay until the move is finished'
 
 # --- the plan: what the firewall step will delete ------------------------------------------------------------
@@ -1234,7 +1384,8 @@ fw 'staying on 22 after a move that could not finish' 0
 sshd() { printf 'port 22\n'; }
 ssh_listen_ports() { printf '22 '; }
 ssh_close_old_ports || fail 'ssh_close_old_ports: failed with SSH on 22 only'
-unset -f sshd ssh_listen_ports
+unset -f sshd
+ssh_listen_ports() { printf '%s' "$LISTEN"; }
 [[ $(rules46) == $'4 limit 22/tcp comment \'server-prep: ssh\'\n6 limit 22/tcp' ]] ||
     fail "step_firewall + phase B staying on 22: the rules are:"$'\n'"$(rules46)"
 grep -qxF "### tuple ### limit tcp 22 0.0.0.0/0 any 0.0.0.0/0 in comment=$(hex 'server-prep: ssh')" "$UFW_DIR/user.rules" ||
@@ -2259,16 +2410,19 @@ fw "once the other step's deny is gone" 0
 pass "step_firewall: server-prep's own rules never count as a deny that comes first; another step's deny does"
 
 # During a move of the SSH port from 22, the temporary rule of 22 is wanted: the operator's deny of the
-# admin network on 22 holds the cleanup back (the endlessh rule after it does not matter). Once the move is
-# done, the deny on 22 no longer counts, and the temporary rule and 80/tcp of earlier answers go. With the
-# endlessh rule (an allow of 22 from anywhere) before the deny, the admin gets in on 22 first: nothing is held.
+# admin network on 22 holds back the cleanup on the SSH ports (the endlessh rule after it does not
+# matter): the old SSH rule on 822 stays, 80/tcp of earlier answers goes (issue #249). Once the move is
+# done, the deny on 22 no longer counts, and the temporary rule and the old SSH rule go. With the endlessh
+# rule (an allow of 22 from anywhere) before the deny, the admin gets in on 22 first: nothing is held.
 ENDLESSH="allow 22/tcp comment 'server-prep: endlessh tarpit'"
 HTTP="allow 80/tcp comment 'server-prep: http'"
 TEMP="allow from 192.168.1.50 to any port 22 proto tcp comment 'server-prep: server-prep-temp admin'"
-FAKE4=("$ADMIN_RULE" 'deny from 192.168.1.0/24 to any port 22 proto tcp' "$ENDLESSH" "$HTTP"); FAKE6=("$ENDLESSH" "$HTTP"); fake_files
+OLD822="allow from 203.0.113.4 to any port 822 proto tcp comment 'server-prep: ssh admin'"
+FAKE4=("$ADMIN_RULE" 'deny from 192.168.1.0/24 to any port 22 proto tcp' "$ENDLESSH" "$HTTP" "$OLD822"); FAKE6=("$ENDLESSH" "$HTTP"); fake_files
 CURRENT_SSH_PORTS='22 822 '; PENDING=1
 fw 'during a move from 22, with a deny of the admin network on 22' 1
-rules46 | grep -qxF "4 $HTTP" || fail "step_firewall during a move from 22: deleted 80/tcp:"$'\n'"$(rules46)"
+rules46 | grep -qxF "4 $OLD822" || fail "step_firewall during a move from 22: deleted the old SSH rule on 822:"$'\n'"$(rules46)"
+! rules46 | grep -qF "$HTTP" || fail "step_firewall during a move from 22: kept 80/tcp of earlier answers:"$'\n'"$(rules46)"
 rules46 | grep -qxF "4 $TEMP" || fail "step_firewall during a move from 22: no temporary rule for 22:"$'\n'"$(rules46)"
 grep -qF "the answers ask for 'allow from 192.168.1.50 to any port 22 proto tcp', but a UFW rule without the server-prep tag comes first for IPv4 and refuses it: deny from 192.168.1.0/24 to any port 22 proto tcp (number 2 in sudo ufw status numbered)" "$tmp/out" ||
     fail "step_firewall during a move from 22: no warning for the deny on 22:"$'\n'"$(cat "$tmp/out")"
@@ -2282,7 +2436,7 @@ fw 'during a move from 22, with the endlessh rule before a deny of the admin net
 [[ $(rules46) != *"$HTTP"* && $STEP_NOTES != *'comes first'* ]] ||
     fail "step_firewall during a move from 22 with the endlessh rule first: the rules are:"$'\n'"$(rules46)"$'\n'"notes: $STEP_NOTES"
 CURRENT_SSH_PORTS='822 '; PENDING=0
-pass 'step_firewall: during a move of the SSH port, a deny before the temporary rule of the old port holds the cleanup back, unless an allow lets the admin in first; once the move is done it does not'
+pass 'step_firewall: during a move of the SSH port, a deny before the temporary rule of the old port holds back the cleanup on the SSH ports, unless an allow lets the admin in first; once the move is done it does not'
 
 # With no rule of earlier answers, a deny that comes first only warns: nothing to keep, the step is OK
 FAKE4=('deny from 192.168.1.0/24 to any port 822'); FAKE6=(); fake_files
@@ -2311,9 +2465,10 @@ PANEL_ACCESS=''
 pass 'step_firewall: a wanted rule for both IP versions refused in one gets a to-do for that IP version alone'
 
 # Route and outgoing rules count in the numbers, as "ufw status numbered" shows them: the warning names
-# the deny's number, and the to-do's insert lands right above it, not above the route rule
+# the deny's number, and the to-do's insert lands right above it, not above the route rule. The route rule
+# is the operator's: one of earlier answers, on another port than SSH's, goes in the same run (issue #249)
 ADMIN_IPS=192.168.1.50; PANEL_ACCESS=''; EXPOSE_WEB=no; EXTRA_PORTS=''; CURRENT_SSH_PORTS='822 '; PENDING=0; DRY_RUN=0
-DHTTP="route allow 80/tcp comment 'server-prep: docker http'"
+DHTTP='route allow 9000/tcp'
 FAKE4=("$LIMIT" "$DHTTP" 'allow out 25/tcp' 'deny from 192.168.1.0/24 to any port 822'); FAKE6=("$LIMIT" "$DHTTP" 'allow out 25/tcp'); fake_files
 fw 'with a route and an outgoing rule before the deny' 1
 grep -qF "comes first for IPv4 and refuses it: deny from 192.168.1.0/24 to any port 822 (number 4 in sudo ufw status numbered)" "$tmp/out" ||
@@ -2322,7 +2477,7 @@ apply_todo 'the to-do after a route and an outgoing rule'
 [[ $(rules46) == "4 $LIMIT"$'\n'"4 $DHTTP"$'\n4 allow out 25/tcp\n'"4 $ADMIN_RULE"$'\n4 deny from 192.168.1.0/24 to any port 822\n'"6 $LIMIT"$'\n'"6 $DHTTP"$'\n6 allow out 25/tcp' ]] ||
     fail "the to-do after a route and an outgoing rule: the rules are:"$'\n'"$(rules46)"
 fw 'once the SSH rule is right above the deny' 0
-[[ $(rules46) == $'4 allow out 25/tcp\n'"4 $ADMIN_RULE"$'\n4 deny from 192.168.1.0/24 to any port 822\n6 allow out 25/tcp' ]] ||
+[[ $(rules46) == "4 $DHTTP"$'\n4 allow out 25/tcp\n'"4 $ADMIN_RULE"$'\n4 deny from 192.168.1.0/24 to any port 822\n'"6 $DHTTP"$'\n6 allow out 25/tcp' ]] ||
     fail "step_firewall once the SSH rule is right above the deny: the rules are:"$'\n'"$(rules46)"
 pass 'step_firewall: route and outgoing rules count in the number of the deny, so the to-do puts the SSH rule right above it'
 
@@ -2561,6 +2716,16 @@ FAKE4=('deny from 192.168.1.0/24 to any port 822' "$LIMIT"); FAKE6=("$LIMIT"); f
 fw 'with UFW off, a deny that would refuse the admin and an old SSH rule after it' 1
 [[ $FAKE_UP -eq 0 ]] && rules46 | grep -qxF "4 $LIMIT" ||
     fail "step_firewall with UFW off and an old SSH rule after the deny: UFW up $FAKE_UP, rules:"$'\n'"$(rules46)"
+# The rule files are read again after ufw_prune_rules, for the numbers. When that read fails, the result of
+# the first read stays: UFW stays off.
+FAKE4=('deny from 192.168.1.0/24 to any port 822'); FAKE6=(); fake_files; FAKE_UP=0
+real_prune="$(declare -f ufw_prune_rules)"; real_defaults="$UFW_DEFAULTS"
+eval "real_${real_prune}"
+ufw_prune_rules() { local rc=0; real_ufw_prune_rules || rc=$?; UFW_DEFAULTS="$tmp/no-ufw/default-ufw"; return "$rc"; }
+fw 'with UFW off, a deny that would refuse the admin and rule files that cannot be read again' 1
+UFW_DEFAULTS="$real_defaults"; eval "$real_prune"; unset -f real_ufw_prune_rules
+[[ $FAKE_UP -eq 0 && " ${CALLS[*]} " != *' enable '* && $STEP_NOTES == *'UFW not enabled'* ]] ||
+    fail "step_firewall with UFW off and rule files that cannot be read again: turned UFW on, notes '$STEP_NOTES'"$'\n'"$(cat "$tmp/out")"
 FAKE_UP=1
 pass 'step_firewall: with UFW off, a deny that would refuse a wanted SSH rule keeps UFW off until the SSH rule is above it'
 
@@ -2684,19 +2849,26 @@ pass 'step_firewall: two rules of earlier answers before a deny of a part of the
 
 # An old EXTRA_PORTS rule for the SSH port (and its route copy) before a deny of a part of the new admin
 # network: it lets that part in before the deny, as an old SSH rule would, so it stays (with the other
-# rules of earlier answers) until a rule of the operator's lets that part in above it
+# rules of earlier answers on the SSH ports) until a rule of the operator's lets that part in above it.
+# Its route copy goes (issue #249): a route rule filters forwarded traffic, not SSH to the host. The
+# warning names the deny's number after that delete, which moves it up.
 fake_v6 no
 ADMIN_IPS=192.168.1.0/24; EXTRA_PORTS=''
 OLD7="allow from 198.51.100.7 to any port 822 proto tcp comment 'server-prep: ssh admin'"
 EX822="allow 822/tcp comment 'server-prep: extra'"
 FAKE4=("$OLD7" "$EX822" "route allow 822/tcp comment 'server-prep: docker extra'" 'deny from 192.168.1.0/25 to any port 822'); FAKE6=(); fake_files
 out="$(ufw_plan_cleanup 2>&1)"
-[[ $out == *'Firewall cleanup .. none, the rules of earlier answers stay: deleting allow 822/tcp would refuse new SSH logins from 192.168.1.0/25 (IPv4), which the answers let in: deny from 192.168.1.0/25 to any port 822 comes next'* ]] ||
+[[ $out == *'Firewall cleanup .. deletes the UFW rules server-prep added for earlier answers:'*'route allow 822/tcp  # server-prep: docker extra'* &&
+    $out == *'Firewall cleanup .. keeps the rules of earlier answers on the SSH port(s) 822: deleting allow 822/tcp would refuse new SSH logins from 192.168.1.0/25 (IPv4), which the answers let in: deny from 192.168.1.0/25 to any port 822 comes next'* &&
+    $out != *'port 822 proto tcp  #'* && $out != *'                        allow 822/tcp  #'* ]] ||
     fail "ufw_plan_cleanup with an old extra rule for the SSH port before a deny of a part of the admin network: the plan is:"$'\n'"$out"
 fw 'with an old extra rule for the SSH port before a deny of a part of the admin network' 1
-rules46 | grep -qxF "4 $EX822" && rules46 | grep -qxF "4 $OLD7" ||
-    fail "step_firewall with an old extra rule for the SSH port before a deny: deleted a rule of earlier answers:"$'\n'"$(rules46)"
-grep -qF "the UFW rule server-prep added for earlier answers 'allow 822/tcp' lets 192.168.1.0/25 in on port 822 before a UFW rule without the server-prep tag, which refuses them for IPv4: deny from 192.168.1.0/25 to any port 822 (number 4 in sudo ufw status numbered)" "$tmp/out" &&
+rules46 | grep -qxF "4 $EX822" && rules46 | grep -qxF "4 $OLD7" && ! rules46 | grep -qF 'route allow 822/tcp' ||
+    fail "step_firewall with an old extra rule for the SSH port before a deny: deleted a rule of earlier answers on the SSH port, or kept its route copy:"$'\n'"$(rules46)"
+[[ $STEP_NOTES == *"deleted 1 UFW rule(s) of earlier answers: route allow 822/tcp (server-prep: docker extra)"* &&
+    $STEP_NOTES == *"UFW rules of earlier answers kept: deleting allow 822/tcp would refuse new SSH logins from 192.168.1.0/25 (IPv4), which the answers let in: deny from 192.168.1.0/25 to any port 822 comes next; kept on the SSH port(s) 822: ${OLD7%% comment *} (server-prep: ssh admin); allow 822/tcp (server-prep: extra)"* ]] ||
+    fail "step_firewall with an old extra rule for the SSH port before a deny: notes '$STEP_NOTES'"
+grep -qF "the UFW rule server-prep added for earlier answers 'allow 822/tcp' lets 192.168.1.0/25 in on port 822 before a UFW rule without the server-prep tag, which refuses them for IPv4: deny from 192.168.1.0/25 to any port 822 (number 3 in sudo ufw status numbered)" "$tmp/out" &&
     [[ ${MANUAL_TODO[*]} == *"keep them in with a rule of your own above it: sudo ufw insert 2 allow from 192.168.1.0/25 to any port 822 proto tcp; refuse them: sudo ufw delete allow 822/tcp comment 'server-prep: extra'"* ]] ||
     fail "step_firewall with an old extra rule for the SSH port before a deny: todo '${MANUAL_TODO[*]}'"$'\n'"$(cat "$tmp/out")"
 apply_keep 'the to-do of an old extra rule for the SSH port before a deny'
@@ -2704,7 +2876,7 @@ fw 'once the operator lets that part in above the old extra rule' 0
 [[ $(rules46) == $'4 allow from 192.168.1.0/25 to any port 822 proto tcp\n4 deny from 192.168.1.0/25 to any port 822\n'"4 $NET24" ]] ||
     fail "step_firewall once the operator lets that part in above the old extra rule: the rules are:"$'\n'"$(rules46)"
 fake_v6 yes
-pass 'step_firewall: an old extra rule for the SSH port before a deny of a part of the admin network stays, like an old SSH rule'
+pass 'step_firewall: an old extra rule for the SSH port before a deny of a part of the admin network stays, like an old SSH rule; its route copy goes, and the warning names the number after that delete'
 
 # An allow of the operator's from some source ports only, between an old admin rule and a deny of its
 # network, does not let the admin in on every connection: the old rule stays (the fake ufw writes that
@@ -3058,8 +3230,9 @@ pass 'step_firewall: when the delete of an old tailnet rule fails, it says nothi
 
 # A rule of the operator's that holds a wanted SSH rule back on purpose (no SSH over IPv6), and answers that
 # leave the rules of earlier answers: no answer says "IPv4 only", so the to-do also gives the deletes of the
-# rules of earlier answers (route rules with ufw route delete). Once the operator runs them, the run is OK,
-# and still warns of the deny.
+# rules of earlier answers it keeps, those on the SSH port. The others (an old extra port and its route
+# copy) go in the same run (issue #249). Once the operator runs the deletes, the run is OK, and still warns
+# of the deny.
 apply_dels() {   # apply_dels LABEL: runs the deletes the to-do of kept rules of earlier answers gives
     local t one n=0 re='delete them yourself once you know the SSH rules that stay let you in \(sessions already open stay up\): (.+)$'
     local -a list=()
@@ -3074,8 +3247,9 @@ ADMIN_IPS=''
 EX9000="allow 9000/tcp comment 'server-prep: extra'"; RX9000="route allow 9000/tcp comment 'server-prep: docker extra'"
 FAKE4=("$OLD" "$EX9000" "$RX9000"); FAKE6=('deny from ::/0 to any port 822' "$EX9000" "$RX9000"); fake_files
 fw 'with no SSH over IPv6 on purpose and rules of earlier answers' 1
-[[ ${MANUAL_TODO[*]} == *"Or, when the rule that blocks it is there on purpose, delete them yourself once you know the SSH rules that stay let you in (sessions already open stay up): sudo ufw delete allow from 203.0.113.4 to any port 822 proto tcp comment 'server-prep: ssh admin'; sudo ufw delete allow 9000/tcp comment 'server-prep: extra'; sudo ufw route delete allow 9000/tcp comment 'server-prep: docker extra'"* ]] ||
-    fail "step_firewall with no SSH over IPv6 on purpose: todo '${MANUAL_TODO[*]}'"
+[[ ${MANUAL_TODO[*]} == *"Or, when the rule that blocks it is there on purpose, delete them yourself once you know the SSH rules that stay let you in (sessions already open stay up): sudo ufw delete allow from 203.0.113.4 to any port 822 proto tcp comment 'server-prep: ssh admin' "* &&
+    ${MANUAL_TODO[*]} != *'9000/tcp'* && $(rules46) != *'9000/tcp'* ]] ||
+    fail "step_firewall with no SSH over IPv6 on purpose: todo '${MANUAL_TODO[*]}', rules:"$'\n'"$(rules46)"
 apply_dels 'the deletes of the rules of earlier answers'
 fw 'once the rules of earlier answers are deleted by hand' 0
 [[ $(rules46) == "4 $LIMIT"$'\n6 deny from ::/0 to any port 822\n'"6 $LIMIT" && $STEP_NOTES == *'not applied for IPv6: limit 822/tcp'* ]] ||
@@ -3188,3 +3362,233 @@ rules46 | grep -qxF "4 allow from 192.168.1.50 to any port 22 proto tcp comment 
     fail "step_firewall moving SSH from 22 with UFW off and a deny of the admin network: offers to turn UFW on: todo '${MANUAL_TODO[*]}'"$'\n'"$(cat "$tmp/out")"$'\n'"$(rules46)"
 CURRENT_SSH_PORTS='822 '; ADMIN_IPS=''; PENDING=0; FAKE_UP=1
 pass "step_firewall: with UFW off during a move of the SSH port, the to-do never offers ufw enable because of the old port's temporary rule"
+
+# --- what an answer that is not applied holds back, on the rule files (issue #249) ------------------------------
+# Each case above where an answer is not applied (a rule of the operator's with another action, for both IP
+# versions or one, or one the rule files do not show; a deny that comes first) or a rule of earlier answers is
+# a deny's exception holds back only the rules of earlier answers on the SSH ports: the others go in the same
+# run, the plan and the dry run list them, and the result follows what stays.
+fake_v6 yes; FAKE_UP=1; FAKE_SKIP=''; FAKE_FAIL=''; FAKE_HIDE=(); DRY_RUN=0
+SSH_PORT=822; CURRENT_SSH_PORTS='822 '; LISTEN=''; PANEL_ACCESS=''; PANEL_IP=''; PENDING=0
+OLD10="allow from 203.0.113.10 to any port 822 proto tcp comment 'server-prep: ssh admin'"
+HTTP="allow 80/tcp comment 'server-prep: http'"
+DHTTP="route allow 80/tcp comment 'server-prep: docker http'"
+# The operator's deny 80/tcp where EXPOSE_WEB=yes asks to allow it, in both rule files, in user6.rules alone
+# (the step adds allow 80/tcp for IPv4), or in neither (the files do not show it), and an admin address removed
+# from ADMIN_IPS: its SSH rule goes, in the plan, the dry run and the run, the deny stays, the run warns and
+# exits 0. An IP version the deny holds, or a rule the files do not show, is not missing after the adds
+# (ufw_missing_rules): that answer is not applied, and on another port than SSH's it holds nothing back.
+ADMIN_IPS=192.168.1.50; EXPOSE_WEB=yes; EXTRA_PORTS=''
+for c in 'both|deny 80/tcp|deny 80/tcp|' 'IPv6 alone||deny 80/tcp|' 'neither|deny 80/tcp|deny 80/tcp|hide'; do
+    IFS='|' read -r where d4 d6 hide <<<"$c"
+    FAKE4=("$ADMIN_RULE" "$OLD10"); [[ -z $d4 ]] || FAKE4+=("$d4")
+    FAKE6=("$d6"); FAKE_HIDE=(); [[ -z $hide ]] || FAKE_HIDE=('4 deny 80/tcp' '6 deny 80/tcp'); fake_files
+    out="$(ufw_plan_cleanup 2>&1)"
+    [[ $out == *"                        ${OLD10%% comment *}  # server-prep: ssh admin"* && $out != *'earlier answers stay'* && $out != *'keeps'* ]] ||
+        fail "ufw_plan_cleanup with the operator's deny 80/tcp in $where rule file(s): the plan is:"$'\n'"$out"
+    DRY_RUN=1
+    fw "dry run with the operator's deny 80/tcp in $where rule file(s)" 0
+    grep -qxF "  [dry-run] ufw --force delete ${OLD10%% comment *} comment server-prep: ssh admin" "$tmp/out" ||
+        fail "step_firewall: the dry run with the operator's deny 80/tcp in $where rule file(s) keeps the old SSH rule:"$'\n'"$(cat "$tmp/out")"
+    DRY_RUN=0
+    fw "with the operator's deny 80/tcp in $where rule file(s)" 0
+    ! rules46 | grep -qF 203.0.113.10 && rules46 | grep -qx '6 deny 80/tcp' && { [[ -z $d4 ]] || rules46 | grep -qx '4 deny 80/tcp'; } ||
+        fail "step_firewall with the operator's deny 80/tcp in $where rule file(s): the rules are:"$'\n'"$(rules46)"
+    [[ $STEP_NOTES == *"deleted 1 UFW rule(s) of earlier answers: ${OLD10%% comment *} (server-prep: ssh admin)"* &&
+        $STEP_NOTES == *'not applied: allow 80/tcp'* && $STEP_NOTES != *'earlier answers kept'* ]] ||
+        fail "step_firewall with the operator's deny 80/tcp in $where rule file(s): notes '$STEP_NOTES'"
+done
+FAKE_HIDE=(); FAKE4=("$ADMIN_RULE"); FAKE6=('deny 80/tcp'); fake_files
+fw "with the operator's deny 80/tcp in user6.rules alone, again" 0
+rules46 | grep -qxF "4 $HTTP" || fail "step_firewall did not add allow 80/tcp for IPv4:"$'\n'"$(rules46)"
+EXPOSE_WEB=no
+pass "step_firewall: the operator's deny 80/tcp, for both IP versions, one or in no rule file, no longer keeps the SSH rule of a removed admin address"
+
+# The operator's allow 822/tcp for IPv6 alone where the answers ask for limit (no SSH sources): the step adds
+# limit 822/tcp for IPv4, the answer is not applied for IPv6, on the SSH port. The old admin rule stays, 80/tcp
+# and its route copy (EXPOSE_WEB went from yes to no) go, the run fails.
+ADMIN_IPS=''
+FAKE4=("$ADMIN_RULE" "$HTTP" "$DHTTP"); FAKE6=('allow 822/tcp' "$HTTP" "$DHTTP"); fake_files
+out="$(ufw_plan_cleanup 2>&1)"
+[[ $out == *"                        ${HTTP%% comment *}  # server-prep: http"* && $out == *"                        ${DHTTP%% comment *}  # server-prep: docker http"* &&
+    $out == *'Firewall cleanup .. keeps the rules of earlier answers on the SSH port(s) 822: a UFW rule the firewall step does not manage blocks limit 822/tcp'* &&
+    $out != *'port 822 proto tcp  #'* ]] ||
+    fail "ufw_plan_cleanup with the operator's allow 822/tcp for IPv6 alone: the plan is:"$'\n'"$out"
+fw "with the operator's allow 822/tcp for IPv6 alone where limit is wanted" 1
+[[ $(rules46) == "4 $ADMIN_RULE"$'\n'"4 $LIMIT"$'\n6 allow 822/tcp' ]] ||
+    fail "step_firewall with the operator's allow 822/tcp for IPv6 alone: the rules are:"$'\n'"$(rules46)"
+[[ $STEP_NOTES == *"UFW rules of earlier answers kept: not applied: limit 822/tcp; kept on the SSH port(s) 822: ${ADMIN_RULE%% comment *} (server-prep: ssh admin)"* &&
+    $STEP_NOTES == *'deleted 2 UFW rule(s) of earlier answers'* ]] ||
+    fail "step_firewall with the operator's allow 822/tcp for IPv6 alone: notes '$STEP_NOTES'"
+pass "step_firewall: the operator's rule with another action for IPv6 alone keeps the rules of earlier answers on the SSH port, and only those"
+
+# A deny of the admin network that comes first (SSH was open to everyone, rate-limited; EXPOSE_WEB went from
+# yes to no): the old limit rule stays, 80/tcp and its route copy go, in the plan, the dry run and the run,
+# which fails. Those deletes move the deny up: the warning and the to-do name its number after them, the dry
+# run's too (it deletes nothing, but names what the run names), and the to-do's commands put the new SSH rule
+# right above it. The next run deletes the limit rule.
+ADMIN_IPS=192.168.1.50
+FAKE4=("$LIMIT" "$HTTP" "$DHTTP" 'deny from 192.168.1.0/24 to any port 822'); FAKE6=("$LIMIT" "$HTTP" "$DHTTP"); fake_files
+out="$(ufw_plan_cleanup 2>&1)"
+[[ $out == *"                        ${HTTP%% comment *}  # server-prep: http"* &&
+    $out == *'Firewall cleanup .. keeps the rules of earlier answers on the SSH port(s) 822: a UFW rule the firewall step does not manage blocks allow from 192.168.1.50 to any port 822 proto tcp'* &&
+    $out != *'limit 822/tcp  #'* ]] ||
+    fail "ufw_plan_cleanup with a deny of the admin network that comes first: the plan is:"$'\n'"$out"
+DRY_RUN=1
+fw 'dry run with a deny of the admin network that comes first, and 80/tcp of earlier answers' 1
+grep -qxF '  [dry-run] ufw --force delete allow 80/tcp comment server-prep: http' "$tmp/out" && ! grep -qF 'delete limit 822/tcp' "$tmp/out" ||
+    fail "step_firewall: the dry run with a deny of the admin network that comes first:"$'\n'"$(cat "$tmp/out")"
+grep -qF 'comes first for IPv4 and refuses it: deny from 192.168.1.0/24 to any port 822 (number 2 in sudo ufw status numbered)' "$tmp/out" &&
+    [[ ${MANUAL_TODO[*]} == *'then sudo ufw insert 2 allow from 192.168.1.50 to any port 822 proto tcp'* ]] ||
+    fail "step_firewall: the dry run with a deny that comes first does not name its number after the deletes of 80/tcp: todo '${MANUAL_TODO[*]}'"$'\n'"$(cat "$tmp/out")"
+DRY_RUN=0
+fw 'with a deny of the admin network that comes first, and 80/tcp of earlier answers' 1
+[[ $(rules46) == "4 $LIMIT"$'\n4 deny from 192.168.1.0/24 to any port 822\n'"4 $ADMIN_RULE"$'\n'"6 $LIMIT" ]] ||
+    fail "step_firewall with a deny of the admin network that comes first, and 80/tcp of earlier answers: the rules are:"$'\n'"$(rules46)"
+grep -qF 'comes first for IPv4 and refuses it: deny from 192.168.1.0/24 to any port 822 (number 2 in sudo ufw status numbered)' "$tmp/out" &&
+    [[ ${MANUAL_TODO[*]} == *'then sudo ufw insert 2 allow from 192.168.1.50 to any port 822 proto tcp'* ]] ||
+    fail "step_firewall with a deny that comes first, after the deletes of 80/tcp: todo '${MANUAL_TODO[*]}'"$'\n'"$(cat "$tmp/out")"
+apply_todo 'the to-do of a deny that comes first, after the deletes of 80/tcp'
+[[ $(rules46) == "4 $LIMIT"$'\n'"4 $ADMIN_RULE"$'\n4 deny from 192.168.1.0/24 to any port 822\n'"6 $LIMIT" ]] ||
+    fail "the to-do of a deny that comes first, after the deletes of 80/tcp: the rules are:"$'\n'"$(rules46)"
+fw 'once the new SSH rule is above the deny' 0
+[[ $(rules46) == "4 $ADMIN_RULE"$'\n4 deny from 192.168.1.0/24 to any port 822' ]] ||
+    fail "step_firewall once the new SSH rule is above the deny: the rules are:"$'\n'"$(rules46)"
+pass 'step_firewall: a deny that comes first keeps the rules of earlier answers on the SSH port, and only those; its warning and to-do name its number after the deletes'
+
+# An old admin rule that a deny of its network makes an exception, once the answers open SSH to everyone, after
+# 80/tcp of earlier answers, and another old SSH rule (of an address the deny does not cover) after the deny:
+# both rules on the SSH port stay, as for an answer on the SSH port that is not applied, 80/tcp and its route
+# copy go, and the run fails. The warning and the to-do name the deny's number after the deletes, the dry
+# run's too. Once the to-do's command makes the old admin rule the operator's, the next run deletes the other
+# old SSH rule.
+ADMIN_IPS=''
+FAKE4=("$HTTP" "$ADMIN_RULE" 'deny from 192.168.1.0/24 to any port 822' "$DHTTP" "$OLD10"); FAKE6=("$HTTP" "$DHTTP"); fake_files
+DRY_RUN=1
+fw 'dry run with an old admin rule a deny makes an exception, and 80/tcp of earlier answers' 1
+grep -qF "lets 192.168.1.50 in on port 822 before a UFW rule without the server-prep tag, which refuses them for IPv4: deny from 192.168.1.0/24 to any port 822 (number 2 in sudo ufw status numbered)" "$tmp/out" &&
+    [[ ${MANUAL_TODO[*]} == *'(number 2 in sudo ufw status numbered after the firewall step: check it there)'* ]] ||
+    fail "step_firewall: the dry run with an old admin rule a deny makes an exception does not name its number after the deletes of 80/tcp: todo '${MANUAL_TODO[*]}'"$'\n'"$(cat "$tmp/out")"
+DRY_RUN=0
+out="$(ufw_plan_cleanup 2>&1)"
+[[ $out == *"                        ${HTTP%% comment *}  # server-prep: http"* &&
+    $out == *'Firewall cleanup .. keeps the rules of earlier answers on the SSH port(s) 822: deleting allow from 192.168.1.50 to any port 822 proto tcp would refuse new SSH logins from 192.168.1.50 (IPv4), which the answers let in: deny from 192.168.1.0/24 to any port 822 comes next'* &&
+    $out != *'port 822 proto tcp  #'* ]] ||
+    fail "ufw_plan_cleanup with an old admin rule a deny makes an exception, and 80/tcp of earlier answers: the plan is:"$'\n'"$out"
+fw 'with an old admin rule a deny makes an exception, and 80/tcp of earlier answers' 1
+[[ $(rules46) == "4 $ADMIN_RULE"$'\n4 deny from 192.168.1.0/24 to any port 822\n'"4 $OLD10"$'\n'"4 $LIMIT"$'\n'"6 $LIMIT" ]] ||
+    fail "step_firewall with an old admin rule a deny makes an exception, and 80/tcp of earlier answers: the rules are:"$'\n'"$(rules46)"
+grep -qF "lets 192.168.1.50 in on port 822 before a UFW rule without the server-prep tag, which refuses them for IPv4: deny from 192.168.1.0/24 to any port 822 (number 2 in sudo ufw status numbered)" "$tmp/out" &&
+    [[ $STEP_NOTES == *"UFW rules of earlier answers kept: deleting ${ADMIN_RULE%% comment *} would refuse new SSH logins from 192.168.1.50 (IPv4), which the answers let in: deny from 192.168.1.0/24 to any port 822 comes next; kept on the SSH port(s) 822: ${ADMIN_RULE%% comment *} (server-prep: ssh admin); ${OLD10%% comment *} (server-prep: ssh admin)"* &&
+    $STEP_NOTES == *'deleted 2 UFW rule(s) of earlier answers'* ]] ||
+    fail "step_firewall with an old admin rule a deny makes an exception, and 80/tcp of earlier answers: notes '$STEP_NOTES'"$'\n'"$(cat "$tmp/out")"
+apply_keep 'the to-do of an old admin rule a deny makes an exception, after the deletes of 80/tcp'
+fw 'once the old admin rule is the operator'"'"'s, after the deletes of 80/tcp' 0
+[[ $(rules46) == "4 allow from 192.168.1.50 to any port 822 proto tcp comment 'kept: ssh admin'"$'\n4 deny from 192.168.1.0/24 to any port 822\n'"4 $LIMIT"$'\n'"6 $LIMIT" ]] ||
+    fail "step_firewall once the old admin rule is the operator's: the rules are:"$'\n'"$(rules46)"
+pass "step_firewall: a deny's exception keeps the rules of earlier answers on the SSH port, and only those; its warning names the deny's number after the deletes"
+
+# A wanted EXTRA_PORTS range that holds the SSH port (2000:2300/tcp holds 2222), with the operator's deny of that
+# range in its place, after the admin's SSH rule and the SSH rule of an address removed from ADMIN_IPS. A range
+# never takes the place of an SSH rule (ufw_ssh_opening), and the admin's rule comes before the deny, so nothing
+# holds SSH back: the removed address's rule goes, in the plan, the dry run and the run, which warns about the
+# range and exits 0, and so does the re-run. Counting the range held that rule back and failed every run.
+SSH_PORT=2222; CURRENT_SSH_PORTS='2222 '; LISTEN=''; ADMIN_IPS=192.168.1.50; EXPOSE_WEB=no; EXTRA_PORTS=2000:2300/tcp; PENDING=0
+A50="allow from 192.168.1.50 to any port 2222 proto tcp comment 'server-prep: ssh admin'"
+A10="allow from 203.0.113.10 to any port 2222 proto tcp comment 'server-prep: ssh admin'"
+FAKE4=("$A50" "$A10" 'deny 2000:2300/tcp'); FAKE6=('deny 2000:2300/tcp'); fake_files
+out="$(ufw_plan_cleanup 2>&1)"
+[[ $out == *"                        ${A10%% comment *}  # server-prep: ssh admin"* && $out != *'earlier answers stay'* && $out != *'keeps'* ]] ||
+    fail "ufw_plan_cleanup with the operator's deny of an extra range that holds the SSH port, after the admin's rule: the plan is:"$'\n'"$out"
+DRY_RUN=1
+fw "dry run with the operator's deny of an extra range that holds the SSH port, after the admin's rule" 0
+grep -qxF "  [dry-run] ufw --force delete ${A10%% comment *} comment server-prep: ssh admin" "$tmp/out" ||
+    fail "step_firewall: the dry run with the operator's deny of an extra range after the admin's rule keeps the SSH rule of a removed address:"$'\n'"$(cat "$tmp/out")"
+DRY_RUN=0
+fw "with the operator's deny of an extra range that holds the SSH port, after the admin's rule" 0
+! rules46 | grep -qF 203.0.113.10 && rules46 | grep -qxF "4 $A50" && rules46 | grep -qx '4 deny 2000:2300/tcp' && rules46 | grep -qx '6 deny 2000:2300/tcp' ||
+    fail "step_firewall with the operator's deny of an extra range after the admin's rule: the rules are:"$'\n'"$(rules46)"
+grep -qF "the answers ask for 'allow 2000:2300/tcp', but a UFW rule without the server-prep tag is in its place" "$tmp/out" &&
+    [[ $STEP_NOTES == *"deleted 1 UFW rule(s) of earlier answers: ${A10%% comment *} (server-prep: ssh admin)"* && $STEP_NOTES != *'earlier answers kept'* ]] ||
+    fail "step_firewall with the operator's deny of an extra range after the admin's rule: notes '$STEP_NOTES'"$'\n'"$(cat "$tmp/out")"
+before="$(rules46)"
+fw "re-run with the operator's deny of an extra range that holds the SSH port, after the admin's rule" 0
+[[ $(rules46) == "$before" ]] || fail "step_firewall: the re-run with the operator's deny of an extra range changed the rules:"$'\n'"$(rules46)"
+# The same deny before the SSH rules, while SSH moves from 2222 to 822 without SSH sources: it refuses the
+# temporary rule of 2222 first (ufw_shadowed), an SSH rule of the answers that is not applied. So the rules of
+# earlier answers on the SSH ports stay, 80/tcp goes and the run fails.
+SSH_PORT=822; CURRENT_SSH_PORTS='2222 '; LISTEN='2222 '; ADMIN_IPS=''; PENDING=1
+FAKE4=('deny 2000:2300/tcp' "$A10" "$HTTP"); FAKE6=('deny 2000:2300/tcp' "$HTTP"); fake_files
+fw "with the operator's deny of an extra range that holds the old SSH port, before its temporary rule" 1
+rules46 | grep -qxF "4 $A10" && ! rules46 | grep -qF '80/tcp' ||
+    fail "step_firewall with the operator's deny of an extra range before the temporary rule: the rules are:"$'\n'"$(rules46)"
+[[ $STEP_NOTES == *"UFW rules of earlier answers kept: not applied: limit 2222/tcp; kept on the SSH port(s) 822, 2222: ${A10%% comment *} (server-prep: ssh admin)"* &&
+    $STEP_NOTES == *'deleted 1 UFW rule(s) of earlier answers: allow 80/tcp (server-prep: http)'* ]] ||
+    fail "step_firewall with the operator's deny of an extra range before the temporary rule: notes '$STEP_NOTES'"$'\n'"$(cat "$tmp/out")"
+SSH_PORT=822; CURRENT_SSH_PORTS='822 '; LISTEN=''; EXTRA_PORTS=''; PENDING=0
+pass "step_firewall: the operator's deny of an extra range that holds the SSH port holds the cleanup back only when it refuses an SSH rule of the answers first"
+
+# The same with an extra port that is the SSH port itself (EXTRA_PORTS=822, or 22 while SSH moves from 22),
+# with SSH sources: the extra rule "allow 822/tcp" takes no temporary rule's place, so it is no SSH opening,
+# and the operator's deny 822/tcp in its place holds nothing back while the admin's SSH rule comes before it.
+# The SSH rule of a removed address goes, as with the range, in the plan and the run. Without SSH sources,
+# "allow 22/tcp" takes the place of the temporary rule of 22, and the same deny keeps the rules on the SSH ports.
+A50="allow from 192.168.1.50 to any port 822 proto tcp comment 'server-prep: ssh admin'"
+A10="allow from 203.0.113.10 to any port 822 proto tcp comment 'server-prep: ssh admin'"
+T22="allow from 192.168.1.50 to any port 22 proto tcp comment 'server-prep: server-prep-temp admin'"
+SSH_PORT=822; CURRENT_SSH_PORTS='822 '; LISTEN=''; ADMIN_IPS=192.168.1.50; EXPOSE_WEB=no; EXTRA_PORTS=822; PENDING=0
+FAKE4=("$A50" "$A10" 'deny 822/tcp'); FAKE6=('deny 822/tcp'); fake_files
+out="$(ufw_plan_cleanup 2>&1)"
+[[ $out == *"                        ${A10%% comment *}  # server-prep: ssh admin"* && $out != *'earlier answers stay'* && $out != *'keeps'* ]] ||
+    fail "ufw_plan_cleanup with the operator's deny 822/tcp where EXTRA_PORTS=822, after the admin's rule: the plan is:"$'\n'"$out"
+fw "with the operator's deny 822/tcp where EXTRA_PORTS=822, after the admin's rule" 0
+! rules46 | grep -qF 203.0.113.10 && rules46 | grep -qxF "4 $A50" ||
+    fail "step_firewall with the operator's deny 822/tcp where EXTRA_PORTS=822: the rules are:"$'\n'"$(rules46)"
+CURRENT_SSH_PORTS='22 '; LISTEN='22 '; EXTRA_PORTS=22; PENDING=1
+FAKE4=("$T22" "$A50" "$A10" 'deny 22/tcp'); FAKE6=('deny 22/tcp'); fake_files
+fw "moving SSH from 22, with the operator's deny 22/tcp where EXTRA_PORTS=22, after the temporary admin rule of 22" 0
+! rules46 | grep -qF 203.0.113.10 && rules46 | grep -qxF "4 $T22" && rules46 | grep -qxF "4 $A50" ||
+    fail "step_firewall moving SSH from 22 with the operator's deny 22/tcp where EXTRA_PORTS=22: the rules are:"$'\n'"$(rules46)"
+ADMIN_IPS=''
+FAKE4=("$A10" 'deny 22/tcp'); FAKE6=('deny 22/tcp'); fake_files
+fw "moving SSH from 22 without SSH sources, with the operator's deny 22/tcp where EXTRA_PORTS=22" 1
+rules46 | grep -qxF "4 $A10" ||
+    fail "step_firewall moving SSH from 22 without SSH sources, with the operator's deny 22/tcp: the rules are:"$'\n'"$(rules46)"
+SSH_PORT=822; CURRENT_SSH_PORTS='822 '; LISTEN=''; EXTRA_PORTS=''; PENDING=0
+pass "step_firewall: an extra port on the SSH port, beside SSH rules with sources, holds the cleanup back no more than a range does"
+
+# Only the rules the run deletes count for what it warns about: those it keeps on the SSH ports stay open. The
+# operator's allow 822/tcp for IPv6 where the answers ask for limit (no SSH sources) keeps the old tailnet rule
+# on 822, so a deny of another network after it refuses nothing that came in on tailscale0: the plan, the dry
+# run and the run say nothing of it, and 80/tcp of earlier answers goes.
+ADMIN_IPS=''
+TSR="allow in on tailscale0 to any port 822 proto tcp comment 'server-prep: ssh tailscale'"
+FAKE4=("$TSR" "$HTTP" 'deny from 203.0.113.0/24'); FAKE6=("$TSR" "$HTTP" 'allow 822/tcp'); fake_files
+out="$(ufw_plan_cleanup 2>&1)"
+[[ $out == *"                        ${HTTP%% comment *}  # server-prep: http"* && $out != *"${TSR%% comment *}  #"* &&
+    $out == *'Firewall cleanup .. keeps the rules of earlier answers on the SSH port(s) 822'* && $out != *'on tailscale0 from'* ]] ||
+    fail "ufw_plan_cleanup with the old tailnet rule kept on the SSH port and a deny after it: the plan is:"$'\n'"$out"
+DRY_RUN=1
+fw 'dry run with the old tailnet rule kept on the SSH port and a deny after it' 1
+grep -qxF '  [dry-run] ufw --force delete allow 80/tcp comment server-prep: http' "$tmp/out" && ! grep -qF 'on tailscale0 from' "$tmp/out" ||
+    fail "step_firewall: the dry run with the old tailnet rule kept on the SSH port and a deny after it:"$'\n'"$(cat "$tmp/out")"
+DRY_RUN=0
+fw 'with the old tailnet rule kept on the SSH port and a deny after it' 1
+rules46 | grep -qxF "4 $TSR" && rules46 | grep -qxF "6 $TSR" && ! rules46 | grep -qF '80/tcp' && ! grep -qF 'on tailscale0 from' "$tmp/out" &&
+    [[ $STEP_NOTES != *'on tailscale0 from'* && ${MANUAL_TODO[*]} != *'on tailscale0 from'* ]] ||
+    fail "step_firewall with the old tailnet rule kept on the SSH port and a deny after it: notes '$STEP_NOTES'"$'\n'"$(rules46)"$'\n'"$(cat "$tmp/out")"
+# A wanted limit rule ufw skips for IPv6 (a kernel that cannot rate-limit IPv6), while an old SSH rule for IPv6
+# on 822 is kept (the old IPv4 admin rule is a deny's exception): it stays open there, so the plan does not warn
+# that the deletes may stay, and the run deletes 80/tcp.
+FAKE_SKIP='6:limit'
+FAKE4=("$ADMIN_RULE" 'deny from 192.168.1.0/24 to any port 822' 'limit 822/tcp' "$HTTP")
+FAKE6=("allow from 2001:db8::4 to any port 822 proto tcp comment 'server-prep: ssh admin'" "$HTTP"); fake_files
+out="$(ufw_plan_cleanup 2>&1)"
+[[ $out == *"                        ${HTTP%% comment *}  # server-prep: http"* && $out != *'have it for IPv4'* ]] ||
+    fail "ufw_plan_cleanup with a limit rule ufw skips for IPv6 and an old IPv6 SSH rule kept: the plan is:"$'\n'"$out"
+fw 'with a limit rule ufw skips for IPv6 and an old IPv6 SSH rule kept' 1
+rules46 | grep -qxF "6 allow from 2001:db8::4 to any port 822 proto tcp comment 'server-prep: ssh admin'" && ! rules46 | grep -qF '80/tcp' &&
+    [[ $STEP_NOTES == *'deleted 1 UFW rule(s) of earlier answers: allow 80/tcp (server-prep: http)'* && $STEP_NOTES != *'no new rule for'* ]] ||
+    fail "step_firewall with a limit rule ufw skips for IPv6 and an old IPv6 SSH rule kept: notes '$STEP_NOTES'"$'\n'"$(rules46)"
+FAKE_SKIP=''
+pass 'step_firewall: the rules kept on the SSH ports count neither for the tailnet warning nor for a rule missing in one IP version'

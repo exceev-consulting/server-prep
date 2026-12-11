@@ -2296,10 +2296,127 @@ ufw_stale_rules() {
     return 0
 }
 
-# ufw_plan_cleanup: for the plan, the rules of earlier answers the firewall step will delete. Nothing
-# when UFW is not installed yet, or ufw show added does not run (a dry run without root).
+# ufw_ssh_ports: the ports SSH may need during this run, once each, as "a b ": SSH_PORT, the ports sshd
+# is set to (CURRENT_SSH_PORTS, read before the first step) and the ports SSH listens on
+# (ssh_listen_ports), as ssh_move_pending reads them. While the SSH step's rollback timer is armed, the
+# temporary rules of the old port stay anyway (ufw_stale_rules with KEEP_TEMP=1).
+ufw_ssh_ports() { printf '%s %s %s' "$SSH_PORT" "$CURRENT_SSH_PORTS" "$(ssh_listen_ports)" | uniq_ports; }
+
+# ufw_ssh_rule SPEC PORTS: SPEC, a rule of earlier answers as ufw show added writes it, may let SSH in on
+# one of PORTS ("822 22 "): an incoming rule for tcp or for every protocol, on every port, one of PORTS, or
+# a range or list that holds one (EXTRA_PORTS=2000:2300/tcp holds 2222). Decided by port, not by comment:
+# whatever its comment, such a rule lets SSH in, and without SSH sources the https or extra rule took the
+# place of the temporary rule of an old SSH port 443 or EXTRA_PORTS entry (ufw_want), so that rule is the
+# old port's SSH opening. A route rule never is: route rules filter the traffic the host forwards (to
+# containers, through ufw-docker), while SSH to the host goes through the incoming rules. A rule this
+# cannot read, such as an app profile (its ports are not in the rule), counts: the cleanup then keeps it
+# rather than close SSH. The wanted rules that are not applied go by ufw_ssh_opening.
+ufw_ssh_rule() {
+    local spec="$1" item p dports="" proto=any
+    local short='^[a-z]+( log| log-all)? ([0-9][0-9:,]*)(/([a-z0-9]+))?$' full=' (from|to|on) '
+    local to=' to [^ ]+ port ([0-9][0-9:,]*)( |$)' pr=' proto ([a-z0-9]+)$'
+    local -a items=() sshp=()
+    [[ $spec == 'route '* ]] && return 1
+    if [[ $spec =~ $short ]]; then                  # "limit 822/tcp", "allow 2000:2300/tcp", "allow 822"
+        dports="${BASH_REMATCH[2]}"; proto="${BASH_REMATCH[4]:-any}"
+    elif [[ " $spec " =~ $full && " $spec " != *' app '* ]]; then
+        # "allow from 192.168.1.50 to any port 822 proto tcp", "allow in on tailscale0 to any port 822
+        # proto tcp"; without "to ... port", every port ("allow from 192.168.1.50")
+        [[ $spec =~ $to ]] && dports="${BASH_REMATCH[1]}"
+        [[ $spec =~ $pr ]] && proto="${BASH_REMATCH[1]}"
+    else
+        return 0
+    fi
+    [[ $proto == any || $proto == tcp ]] || return 1   # SSH is tcp
+    [[ -n $dports ]] || return 0
+    IFS=, read -ra items <<<"$dports"
+    for item in "${items[@]}"; do
+        [[ $item =~ ^[0-9]{1,5}(:[0-9]{1,5})?$ ]] || return 0   # a port this cannot read counts
+    done
+    read -ra sshp <<<"$2"
+    for p in "${sshp[@]}"; do
+        [[ $p =~ ^[0-9]{1,5}$ ]] && ufw_port_holds "$dports" "$p" && return 0
+    done
+    return 1
+}
+
+UFW_SSH_PORTS=""   # ufw_ssh_ports, read by ufw_cleanup_split when the cleanup holds back rules on the SSH ports
+UFW_BLOCKED=""     # the wanted rules that are not applied (ufw_unapplied), ", " between them
+UFW_SSH_HELD=""    # those that leave out an SSH opening of the answers (ufw_ssh_opening), ", " between them
+UFW_DEL=""         # the rules of earlier answers the firewall step deletes, "SPEC<tab>COMMENT" lines
+UFW_KEEP=""        # the ones it keeps on the SSH ports while UFW_SSH_HELD or exceptions hold them back
+
+# ufw_cleanup_split ADDED STALE EXC: sorts the rules of earlier answers (STALE, ufw_stale_rules on ADDED, the
+# output of ufw show added) into UFW_DEL and UFW_KEEP, the same way for the plan and ufw_prune_rules. EXC is
+# the output of ufw_exceptions on STALE. Two things hold back the deletes that may close SSH:
+#   - a wanted rule that is not applied (ufw_unapplied: a rule the firewall step does not manage holds it
+#     with another action, for both IP versions or one, or in rule files that do not show it; or a deny or
+#     reject rule of the operator's refuses a wanted SSH rule first, ufw_shadowed) and leaves out an SSH
+#     opening the answers ask for (ufw_ssh_opening: an SSH rule, or the rule that took the place of an old
+#     SSH port's temporary rule): with the operator's "deny from ADDR to any port 822" where ADMIN_IPS asks
+#     to allow ADDR, the old SSH rule may be the only SSH opening left;
+#   - a rule of earlier answers that is the exception of a deny or reject rule of the operator's (EXC): its
+#     delete would refuse SSH sources the answers let in.
+# Then the rules of earlier answers that may let SSH in on ufw_ssh_ports stay (ufw_ssh_rule: by port, never
+# by comment, a range or list that holds an SSH port too), those of EXC among them, and the others go.
+# Without either, all of them go, also while a wanted rule that is no SSH opening is not applied: on another
+# port (the operator's "deny 80/tcp" with EXPOSE_WEB=yes), or on an SSH port beside the answers' own SSH
+# rules (EXTRA_PORTS=822, or a range that holds 822, where ADMIN_IPS gives SSH sources). Those SSH rules say
+# whether SSH is open, and one that a deny refuses first is not applied either (ufw_shadowed); holding the
+# cleanup back for the extra port kept the SSH rule of a removed address, and failed every run, while the
+# admin's own SSH rule came before the deny. Deleting them never closes an SSH opening the answers ask for.
+# Globals, so the callers need no subshell.
+ufw_cleanup_split() {
+    local blocked s spec c w hold=0 nl=$'\n'
+    local -A exc=() wc=()
+    UFW_SSH_PORTS=""; UFW_BLOCKED=""; UFW_SSH_HELD=""; UFW_DEL=""; UFW_KEEP=""
+    blocked="$(ufw_unapplied <<<"$1")"
+    UFW_BLOCKED="$blocked"
+    while IFS=$'\t' read -r spec c _; do
+        [[ -n $spec ]] && exc["${spec}"$'\t'"${c}"]=1
+    done <<<"$3"
+    [[ -n $blocked || ${#exc[@]} -gt 0 ]] && UFW_SSH_PORTS="$(ufw_ssh_ports)"
+    if [[ -n $blocked ]]; then
+        for w in "${UFW_WANT[@]}"; do wc["${w%%$'\t'*}"]="${w#*$'\t'}"; done
+        # ufw_unapplied names rules of UFW_WANT: one that is not there would count, to be safe
+        while IFS= read -r s; do
+            [[ -n $s ]] || continue
+            if [[ -z ${wc["$s"]+x} ]] || ufw_ssh_opening "$s" "${wc["$s"]}"; then
+                UFW_SSH_HELD+="${UFW_SSH_HELD:+, }$s"
+            fi
+        done <<<"${blocked//, /$nl}"
+    fi
+    [[ -n $UFW_SSH_HELD || ${#exc[@]} -gt 0 ]] && hold=1
+    while IFS=$'\t' read -r spec c; do
+        [[ -n $spec ]] || continue
+        if [[ -n ${exc["${spec}"$'\t'"${c}"]:-} ]] ||
+            { [[ $hold -eq 1 ]] && ufw_ssh_rule "$spec" "$UFW_SSH_PORTS"; }; then
+            UFW_KEEP+="${UFW_KEEP:+$nl}${spec}"$'\t'"${c}"
+        else
+            UFW_DEL+="${UFW_DEL:+$nl}${spec}"$'\t'"${c}"
+        fi
+    done <<<"$2"
+    return 0
+}
+
+# ufw_ssh_ports_shown: UFW_SSH_PORTS for a message, ", " between the ports ("822, 2222")
+ufw_ssh_ports_shown() { local p="${UFW_SSH_PORTS% }"; printf '%s\n' "${p// /, }"; }
+
+# ufw_keep_why EXC: why ufw_cleanup_split keeps rules of earlier answers, for the plan: the wanted SSH openings
+# that are not applied (UFW_SSH_HELD, ufw_ssh_opening), then the exceptions (EXC, ufw_exceptions), "; " between
+# them
+ufw_keep_why() {
+    local why=""
+    [[ -z $UFW_SSH_HELD ]] || why="a UFW rule the firewall step does not manage blocks ${UFW_SSH_HELD}"
+    [[ -z $1 ]] || why+="${why:+; }$(ufw_exception_text "$1")"
+    printf '%s\n' "$why"
+}
+
+# ufw_plan_cleanup: for the plan, the rules of earlier answers the firewall step will delete, and those it
+# keeps on the SSH ports (ufw_cleanup_split). Nothing when UFW is not installed yet, or ufw show added does
+# not run (a dry run without root).
 ufw_plan_cleanup() {
-    local added stale keep_temp=0 spec c ssh=0 blocked exc
+    local added stale keep_temp=0 spec c ssh=0 exc why
     ufw_wanted_rules
     ssh_move_pending && keep_temp=1
     added="$(ufw_added 2>/dev/null)"
@@ -2309,32 +2426,32 @@ ufw_plan_cleanup() {
         echo "  Firewall cleanup .. none, the rules of earlier answers stay: in ADMIN_IPS / PANEL_IP, ${UFW_WANT_BAD}"
         return 0
     fi
-    blocked="$(ufw_unapplied <<<"$added")"
-    if [[ -n $blocked ]]; then
-        echo "  Firewall cleanup .. none, the rules of earlier answers stay: a UFW rule the firewall step does not manage blocks ${blocked}"
-        return 0
-    fi
     ufw_tuples_now
     exc="$(ufw_exceptions "$stale")"
-    if [[ -n $exc ]]; then
-        echo "  Firewall cleanup .. none, the rules of earlier answers stay: $(ufw_exception_text "$exc")"
+    ufw_cleanup_split "$added" "$stale" "$exc"
+    why="$(ufw_keep_why "$exc")"
+    if [[ -z $UFW_DEL ]]; then
+        echo "  Firewall cleanup .. none, the rules of earlier answers stay: ${why}"
         return 0
     fi
     echo "  Firewall cleanup .. deletes the UFW rules server-prep added for earlier answers:"
     while IFS=$'\t' read -r spec c; do
         printf '                        %s  # %s\n' "$spec" "$c"
         ufw_ssh_comment "$c" && ssh=1
-    done <<<"$stale"
+    done <<<"$UFW_DEL"
     if [[ $ssh -eq 1 ]]; then
         warn "SSH rules among them: new SSH logins then come only from the sources answered above (sessions already open stay up)"
     fi
+    [[ -z $UFW_KEEP ]] ||
+        echo "  Firewall cleanup .. keeps the rules of earlier answers on the SSH port(s) $(ufw_ssh_ports_shown): ${why}"
     # an old tailnet rule whose delete lets a deny of another network refuse what comes in on tailscale0
-    # from it (ufw_exceptions STALE iface): the run warns once, at the delete
-    exc="$(ufw_exceptions "$stale" iface)"
+    # from it (ufw_exceptions DEL iface): the run warns once, at the delete
+    exc="$(ufw_exceptions "$UFW_DEL" iface)"
     [[ -z $exc ]] || warn "$(ufw_iface_loss_text "$exc") (devices behind a subnet router that keeps their own addresses, or a site-to-site link)"
     # a wanted limit rule the files show for IPv4 alone: ufw may skip it for IPv6 when the run adds it
-    # (ufw_missing_rules), whether ufw skipped it before or the IPv4 rule is the operator's own
-    ufw_missing_rules "$added" "$stale" 0
+    # (ufw_missing_rules), whether ufw skipped it before or the IPv4 rule is the operator's own. Only the
+    # rules the run deletes count: those it keeps on the SSH ports stay open.
+    ufw_missing_rules "$added" "$UFW_DEL" 0
     if [[ -n $UFW_MAYBE ]]; then
         warn "UFW's files have no 'limit' rule for ${UFW_MAYBE}, but have it for IPv4: if ufw skips it when the run adds it (a kernel that cannot rate-limit IPv6), the run keeps them and fails"
     fi
@@ -2372,11 +2489,16 @@ UFW_MAYBE=""         # before the adds: the wanted limit rules ufw may skip for 
 
 # ufw_missing_rules ADDED STALE AFTER: the wanted rules (UFW_WANT) the cleanup must wait for, in UFW_MISSING,
 # UFW_MISSING_PART and UFW_MAYBE (globals, so the callers need no subshell). ADDED is "ufw show added",
-# STALE the rules of earlier answers (ufw_stale_rules). Reads the rule files again (ufw_tuples_now).
+# STALE the rules of earlier answers the cleanup deletes (UFW_DEL of ufw_cleanup_split: those it keeps on
+# the SSH ports stay open). Reads the rule files again (ufw_tuples_now).
 # AFTER=1, once step_firewall has added the wanted rules: every one must be there, under the key it has
 # here, with its action (its own add, or a rule held with that action). Otherwise an add failed or ufw
-# wrote it another way: the comparison cannot be trusted. "ufw show added" prints a rule for one IP
-# version like one for both, so the rule files say which IP versions have it (ufw_want_halves). A rule
+# wrote it another way: the comparison cannot be trusted. An IP version where a rule the step does not
+# manage holds it with another action is not missing: that answer is not applied there (ufw_unapplied),
+# and ufw_cleanup_split has decided what it holds back. Nor is a wanted rule that ufw_unapplied names
+# (UFW_BLOCKED) while the files show no rule with its key at all and "ufw show added" lists one: the rule
+# files do not show the rule that holds it (ufw_held_state unseen). "ufw show added" prints a rule for one
+# IP version like one for both, so the rule files say which IP versions have it (ufw_want_halves). A rule
 # missing in one IP version alone counts only when a rule of earlier answers on its port covers that IP
 # version (ufw_stale_near): that rule may be the only opening left there. Then 80/443 after
 # EXPOSE_WEB=no, or an IPv4 admin rule, still go. When the rule files cannot be read, by its key in
@@ -2390,7 +2512,7 @@ UFW_MAYBE=""         # before the adds: the wanted limit rules ufw may skip for 
 # own IPv6 rule beside the step's IPv4 half, or from IPV6=no turned to yes: then the add works and the
 # real run deletes them, so the plan and the dry run still list them, and only say they may stay.
 ufw_missing_rules() {
-    local stale="$2" after="$3" w spec k wa halves v a miss nv nm c
+    local stale="$2" after="$3" w spec k wa halves v a o miss nv nm nd c
     local -A have=()
     UFW_MISSING=""; UFW_MISSING_PART=0; UFW_MAYBE=""
     while IFS= read -r c; do
@@ -2400,12 +2522,20 @@ ufw_missing_rules() {
     for w in "${UFW_WANT[@]}"; do
         spec="${w%%$'\t'*}"; k="$(ufw_rule_key "$spec")"
         if halves="$(ufw_want_halves "$spec")"; then
-            wa="$(ufw_rule_action "$spec")"; miss=""; nv=0; nm=0
-            while read -r v a _; do   # the rest (whose rule, its comment) is not needed here
+            wa="$(ufw_rule_action "$spec")"; miss=""; nv=0; nm=0; nd=0
+            while read -r v a o _; do   # the rest (its comment) is not needed here
                 nv=$((nv + 1))
-                [[ $a == "$wa" ]] || { nm=$((nm + 1)); miss+="${miss:+ }$v"; }
+                [[ $a == "$wa" ]] && continue
+                # a rule the step does not manage with another action holds that IP version: the answer is
+                # not applied there (ufw_unapplied), and ufw_cleanup_split decides what that holds back
+                [[ $a != - && $o -eq 0 ]] && continue
+                [[ $a == - ]] && nd=$((nd + 1))
+                nm=$((nm + 1)); miss+="${miss:+ }$v"
             done <<<"$halves"
-            if [[ $nm -eq $nv ]]; then
+            # no rule with its key in the files, while "ufw show added" lists one and ufw_unapplied names it:
+            # the files do not show the rule that holds it (unseen), not applied either
+            [[ $nd -eq $nv && -n ${have[$k]:-} && ", ${UFW_BLOCKED}, " == *", ${spec}, "* ]] && continue
+            if [[ $nm -gt 0 && $nm -eq $nv ]]; then
                 [[ $after -eq 1 ]] && UFW_MISSING+="${UFW_MISSING:+, }$k"
             elif [[ $nm -gt 0 ]] && { [[ $after -eq 1 ]] || [[ $wa == limit && $miss == 6 ]]; } &&
                 ufw_stale_near "$spec" "$miss" <<<"$stale"; then
@@ -2425,18 +2555,25 @@ ufw_missing_rules() {
 # ufw_prune_rules: deletes the rules of earlier answers (ufw_stale_rules), once step_firewall has added
 # the wanted ones, so SSH stays reachable throughout. A dry run only prints the commands, and warns when
 # the real run may keep them (UFW_MAYBE). Each rule goes by its words and comment, not its number: ufw
-# deletes its IPv6 copy too, and nothing else. Returns 1, and deletes nothing, when it keeps the rules of
-# earlier answers: an address it cannot write as ufw does, a wanted rule a rule the step does not manage
-# holds with another action or that the rule files do not show (ufw_unapplied, also in a dry run), a
-# wanted SSH rule a deny or reject rule of the operator's refuses first (ufw_shadowed), a rule of earlier
-# answers that is the exception of such a rule (ufw_exceptions: its delete would refuse SSH sources the
-# answers let in), or a wanted rule missing after the adds. Returns 1 too when a delete fails. While a rule
-# it does not manage blocks a wanted rule, the to-do also gives the deletes of the rules of earlier answers:
-# that rule may hold the answers back on purpose, which no answer can say.
+# deletes its IPv6 copy too, and nothing else. Returns 1, and deletes nothing, when it cannot tell which
+# rules to keep: an address it cannot write as ufw does, or a wanted rule missing after the adds. Returns 1,
+# keeps the rules of earlier answers on the SSH ports and deletes the others (ufw_cleanup_split), while a
+# wanted SSH rule, or the rule in the place of an old SSH port's temporary one (ufw_ssh_opening), is not
+# applied (ufw_unapplied: a rule the step does not manage holds it with another action or the rule files do
+# not show it, also in a dry run, from "ufw show added"; or a deny or reject rule of the operator's refuses
+# a wanted SSH rule first, ufw_shadowed), or while a rule of earlier answers is the exception of such a rule
+# (ufw_exceptions: its delete would refuse SSH sources the answers let in). Another wanted rule that is not
+# applied, on another port or a range that holds an SSH port, holds nothing back: its warning and to-do
+# (ufw_keep_held) stay, and the result follows the deletes. Returns 1 too when a delete fails. While a rule
+# it does not manage blocks a wanted SSH rule, the to-do also gives the deletes of the rules it keeps: that
+# rule may hold the answers back on purpose, which no answer can say. The to-dos with inserts
+# (ufw_warn_exceptions, ufw_warn_iface_losses) name the numbers after the deletes and stay queued:
+# step_firewall gives them with those of ufw_warn_shadowed, in one order (ufw_flush_insert_todos).
 ufw_prune_rules() {
-    local keep_temp=0 added stale spec c list="" n=0 failed="" blocked exc loss lost="" line dels
+    local keep_temp=0 added stale spec c list="" n=0 failed="" exc loss="" lost="" line dels="" kept="" rc=0
     local -a words=()
     local -A bad=()
+    UFW_DEL=""; UFW_KEEP=""   # ufw_cleanup_split sets them below; nothing deleted when it does not run
     ssh_move_pending && keep_temp=1
     added="$(ufw_added 2>/dev/null)"
     stale="$(ufw_stale_rules "$keep_temp" <<<"$added")"
@@ -2449,99 +2586,121 @@ ufw_prune_rules() {
     fi
     # A wanted rule held by a rule the step does not manage with another action (or that the rule files
     # do not show), or a wanted SSH rule such a rule refuses first (a deny that comes before it), is not
-    # applied: it counts as missing, so nothing is deleted (an old SSH rule may be the only SSH opening
-    # left). In a dry run too: the rules that hold or refuse wanted ones are there before any add.
-    blocked="$(ufw_unapplied <<<"$added")"
-    # Nor while a rule of earlier answers lets SSH sources the answers let in pass before such a deny, which
-    # refuses them once it is gone (ufw_exceptions): the warnings say which, also when blocked says more.
-    # Their to-dos and those of ufw_warn_shadowed come first, in one order (ufw_flush_insert_todos): the
-    # to-do below names "the to-do above".
+    # applied; a rule of earlier answers that lets SSH sources the answers let in pass before such a deny,
+    # which refuses them once it is gone, is its exception (ufw_exceptions). While one of them may let SSH
+    # in, the rules of earlier answers that may too stay (an old SSH rule may be the only SSH opening left),
+    # and the others go (ufw_cleanup_split). In a dry run too: the rules that hold or refuse wanted ones are
+    # there before any add.
     ufw_tuples_now
     exc="$(ufw_exceptions "$stale")"
-    [[ -z $exc ]] || ufw_warn_exceptions "$exc"
-    ufw_flush_insert_todos
-    if [[ -n $blocked ]]; then
-        warn "the UFW rules of earlier answers are kept: a UFW rule the firewall step does not manage blocks ${blocked} (see above)"
-        note "UFW rules of earlier answers kept: not applied: ${blocked}"
-        # the rule that blocks it may be there on purpose ("deny from ::/0 to any port 822": no SSH over
-        # IPv6), and no answer says so: the to-do also gives the deletes, which the operator then runs
-        dels=""
-        while IFS=$'\t' read -r spec c; do
-            read -ra words <<<"$spec"
-            if [[ ${words[0]} == route ]]; then
-                dels+="${dels:+; }sudo ufw route delete ${words[*]:1} comment '${c}'"
+    ufw_cleanup_split "$added" "$stale" "$exc"
+    if [[ -n $UFW_DEL ]]; then
+        # Every wanted rule must be there after the adds, with its action (ufw_missing_rules), but those that
+        # are not applied: ufw_cleanup_split decided for them. Only the rules it deletes count. A dry run adds
+        # nothing and cannot tell whether an add will work: it lists the deletes, and says when the files show
+        # a wanted limit rule for IPv4 alone, which ufw may skip for IPv6 when the real run adds it (then that
+        # run keeps them).
+        ufw_missing_rules "$added" "$UFW_DEL" "$((1 - DRY_RUN))"
+        if [[ -n $UFW_MAYBE ]]; then
+            warn "UFW's files have no 'limit' rule for ${UFW_MAYBE}, but have it for IPv4: if ufw skips it when the real run adds it (\"Skipping unsupported IPv6 'limit' rule\" in the log: a kernel that cannot rate-limit IPv6), that run keeps the rules of earlier answers below and fails"
+            note "the real run keeps the rules of earlier answers if ufw skips the rule for ${UFW_MAYBE} when it adds it"
+        fi
+        if [[ -n $UFW_MISSING ]]; then
+            warn "UFW does not show the new rule(s) for ${UFW_MISSING}: the rules of earlier answers are kept (see $LOG_FILE)"
+            note "UFW rules of earlier answers kept: no new rule for ${UFW_MISSING}"
+            if [[ $UFW_MISSING_PART -eq 1 ]]; then
+                todo "Check the firewall step's ufw commands in $LOG_FILE, then re-run it: it deletes the UFW rules server-prep added for earlier answers. When ufw printed \"Skipping unsupported IPv6 'limit' rule\" there, the kernel cannot rate-limit IPv6 and every run skips that rule again: give SSH sources in ADMIN_IPS (or PANEL_ACCESS=tailscale) in /etc/server-prep/server-prep.conf, which get allow rules, then re-run the firewall step"
             else
-                dels+="${dels:+; }sudo ufw delete ${spec} comment '${c}'"
+                todo "Check the firewall step's ufw commands in $LOG_FILE, then re-run it: it deletes the UFW rules server-prep added for earlier answers"
             fi
-        done <<<"$stale"
-        todo "UFW: the rules server-prep added for earlier answers stay while ${blocked} is not applied. Apply it with the command of the to-do above, or change the answers, then re-run the firewall step: it deletes them. Or, when the rule that blocks it is there on purpose, delete them yourself once you know the SSH rules that stay let you in (sessions already open stay up): ${dels}"
-        return 1
-    fi
-    if [[ -n $exc ]]; then
-        note "UFW rules of earlier answers kept: $(ufw_exception_text "$exc")"
-        return 1
-    fi
-    # Every wanted rule must be there after the adds, with its action (ufw_missing_rules). A dry run adds
-    # nothing and cannot tell whether an add will work: it lists the deletes, and says when the files show
-    # a wanted limit rule for IPv4 alone, which ufw may skip for IPv6 when the real run adds it (then that
-    # run keeps them).
-    ufw_missing_rules "$added" "$stale" "$((1 - DRY_RUN))"
-    if [[ -n $UFW_MAYBE ]]; then
-        warn "UFW's files have no 'limit' rule for ${UFW_MAYBE}, but have it for IPv4: if ufw skips it when the real run adds it (\"Skipping unsupported IPv6 'limit' rule\" in the log: a kernel that cannot rate-limit IPv6), that run keeps the rules of earlier answers below and fails"
-        note "the real run keeps the rules of earlier answers if ufw skips the rule for ${UFW_MAYBE} when it adds it"
-    fi
-    if [[ -n $UFW_MISSING ]]; then
-        warn "UFW does not show the new rule(s) for ${UFW_MISSING}: the rules of earlier answers are kept (see $LOG_FILE)"
-        note "UFW rules of earlier answers kept: no new rule for ${UFW_MISSING}"
-        if [[ $UFW_MISSING_PART -eq 1 ]]; then
-            todo "Check the firewall step's ufw commands in $LOG_FILE, then re-run it: it deletes the UFW rules server-prep added for earlier answers. When ufw printed \"Skipping unsupported IPv6 'limit' rule\" there, the kernel cannot rate-limit IPv6 and every run skips that rule again: give SSH sources in ADMIN_IPS (or PANEL_ACCESS=tailscale) in /etc/server-prep/server-prep.conf, which get allow rules, then re-run the firewall step"
-        else
-            todo "Check the firewall step's ufw commands in $LOG_FILE, then re-run it: it deletes the UFW rules server-prep added for earlier answers"
+            UFW_DEL=""; rc=1
         fi
-        return 1
     fi
-    # What an old tailnet rule lets in from outside the tailnet's range, which a deny of the operator's
-    # refuses once it is gone (ufw_exceptions STALE iface): read before the deletes, said after them
-    loss="$(ufw_exceptions "$stale" iface)"
-    while IFS=$'\t' read -r spec c; do
-        read -ra words <<<"$spec"   # the plain words of the rule (ufw_fw_owned), as ufw show added writes them
-        if [[ ${words[0]} == route ]]; then
-            run ufw --force route delete "${words[@]:1}" comment "$c"
-        else
-            run ufw --force delete "${words[@]}" comment "$c"
-        fi || bad["$spec"]=1
-    done <<<"$stale"
-    # A delete that matches no rule only prints "Could not delete non-existent rule": ufw exits 0. So the
-    # rules are read again, and a rule of earlier answers still there counts as a failed delete.
-    if [[ $DRY_RUN -eq 0 ]]; then
+    if [[ -n $UFW_DEL ]]; then
+        # What an old tailnet rule lets in from outside the tailnet's range, which a deny of the operator's
+        # refuses once it is gone (ufw_exceptions DEL iface, the rules kept on the SSH ports staying): read
+        # before the deletes, said after them
+        loss="$(ufw_exceptions "$UFW_DEL" iface)"
         while IFS=$'\t' read -r spec c; do
-            [[ -n $spec ]] && bad["$spec"]=1
-        done <<<"$(ufw_added 2>/dev/null | ufw_stale_rules "$keep_temp")"
-    fi
-    while IFS=$'\t' read -r spec c; do
-        if [[ -n ${bad[$spec]:-} ]]; then
-            failed+="${failed:+; }$spec"
-        else
-            list+="${list:+; }${spec} (${c})"
-            n=$((n + 1))
+            read -ra words <<<"$spec"   # the plain words of the rule (ufw_fw_owned), as ufw show added writes them
+            if [[ ${words[0]} == route ]]; then
+                run ufw --force route delete "${words[@]:1}" comment "$c"
+            else
+                run ufw --force delete "${words[@]}" comment "$c"
+            fi || bad["$spec"]=1
+        done <<<"$UFW_DEL"
+        # A delete that matches no rule only prints "Could not delete non-existent rule": ufw exits 0. So the
+        # rules are read again, and a rule of earlier answers still there counts as a failed delete.
+        if [[ $DRY_RUN -eq 0 ]]; then
+            while IFS=$'\t' read -r spec c; do
+                [[ -n $spec ]] && bad["$spec"]=1
+            done <<<"$(ufw_added 2>/dev/null | ufw_stale_rules "$keep_temp")"
         fi
-    done <<<"$stale"
-    if [[ $DRY_RUN -eq 1 ]]; then
-        note "would delete ${n} UFW rule(s) of earlier answers: ${list}"
-    elif [[ $n -gt 0 ]]; then
-        note "deleted ${n} UFW rule(s) of earlier answers: ${list}"
+        while IFS=$'\t' read -r spec c; do
+            if [[ -n ${bad[$spec]:-} ]]; then
+                failed+="${failed:+; }$spec"
+            else
+                list+="${list:+; }${spec} (${c})"
+                n=$((n + 1))
+            fi
+        done <<<"$UFW_DEL"
+        if [[ $DRY_RUN -eq 1 ]]; then
+            note "would delete ${n} UFW rule(s) of earlier answers: ${list}"
+        elif [[ $n -gt 0 ]]; then
+            note "deleted ${n} UFW rule(s) of earlier answers: ${list}"
+        fi
     fi
+    # The exceptions' warnings and to-dos name rules by their number in "ufw status numbered": after the
+    # deletes above, which can move them up, read again (the rules kept stay, so the same exceptions). A dry
+    # run deletes nothing: it reads the rule files as those deletes leave them (ufw_tuples_without), so it
+    # names the numbers the run names, but for an IPv6 rule: "ufw status numbered" lists every IPv4 rule
+    # first, so each IPv4 rule the run adds moves it down one, and the dry run adds none.
+    if [[ -n $exc && $DRY_RUN -eq 0 && $n -gt 0 ]]; then
+        ufw_tuples_now
+        exc="$(ufw_exceptions "$(ufw_added 2>/dev/null | ufw_stale_rules "$keep_temp")")"
+    elif [[ -n $exc && $DRY_RUN -eq 1 && -n $UFW_DEL ]]; then
+        ufw_tuples_now
+        ufw_tuples_without "$UFW_DEL"
+        exc="$(ufw_exceptions "$UFW_KEEP")"
+        ufw_tuples_now
+    fi
+    [[ -z $exc ]] || ufw_warn_exceptions "$exc"
     while IFS= read -r line; do
         [[ -n $line && -z ${bad["${line%%$'\t'*}"]:-} ]] && lost+="${line}"$'\n'
     done <<<"$loss"
     [[ -z $lost ]] || ufw_warn_iface_losses "$lost"
-    ufw_flush_insert_todos
+    while IFS=$'\t' read -r spec c; do
+        [[ -n $spec ]] || continue
+        kept+="${kept:+; }${spec} (${c})"
+        read -ra words <<<"$spec"
+        if [[ ${words[0]} == route ]]; then
+            dels+="${dels:+; }sudo ufw route delete ${words[*]:1} comment '${c}'"
+        else
+            dels+="${dels:+; }sudo ufw delete ${spec} comment '${c}'"
+        fi
+    done <<<"$UFW_KEEP"
+    if [[ -n $UFW_SSH_HELD && -n $UFW_KEEP ]]; then
+        warn "the UFW rules of earlier answers on the SSH port(s) $(ufw_ssh_ports_shown) are kept: a UFW rule the firewall step does not manage blocks ${UFW_SSH_HELD} (see its warning)"
+        note "UFW rules of earlier answers kept: not applied: ${UFW_SSH_HELD}; kept on the SSH port(s) $(ufw_ssh_ports_shown): ${kept}"
+        # the rule that blocks it may be there on purpose ("deny from ::/0 to any port 822": no SSH over
+        # IPv6), and no answer says so: the to-do also gives the deletes, which the operator then runs
+        todo "UFW: the rules server-prep added for earlier answers on the SSH port(s) $(ufw_ssh_ports_shown) stay while ${UFW_SSH_HELD} is not applied: ${kept}. Apply it with the command of its to-do, or change the answers, then re-run the firewall step: it deletes them. Or, when the rule that blocks it is there on purpose, delete them yourself once you know the SSH rules that stay let you in (sessions already open stay up): ${dels}"
+        rc=1
+    fi
+    if [[ -n $exc ]]; then
+        if [[ -n $UFW_SSH_HELD ]]; then
+            note "UFW rules of earlier answers kept: $(ufw_exception_text "$exc")"
+        else
+            note "UFW rules of earlier answers kept: $(ufw_exception_text "$exc"); kept on the SSH port(s) $(ufw_ssh_ports_shown): ${kept}"
+        fi
+        rc=1
+    fi
     if [[ -n $failed ]]; then
         note "could not delete: ${failed} (see $LOG_FILE)"
         todo "Delete the UFW rule(s) server-prep could not: ${failed} (sudo ufw status numbered, then sudo ufw delete <number>, highest first)"
         return 1
     fi
-    return 0
+    return "$rc"
 }
 
 # ufw_held_rules: "ufw show added" on stdin, the wanted rules in UFW_WANT. Prints
@@ -2617,6 +2776,32 @@ ufw_tuples_now() {
     UFW_TUPLES_OK=1
     ufw_ipv6_on && UFW_V6=1
     return 0
+}
+
+# ufw_tuples_without DEL: UFW_TUPLES (ufw_tuples_now) without the rules of DEL ("SPEC<tab>COMMENT" lines, the
+# UFW_DEL of ufw_cleanup_split), as the rule files are once the firewall step has deleted them: ufw deletes a
+# rule by its words and comment (ufw_tuple_command and its comment), its copy for the other IP version too.
+# For a dry run, which deletes nothing: the numbers its warnings and to-dos name (ufw_numbered) are then the
+# ones the run names after its deletes, but for an IPv6 rule, which each IPv4 rule the run adds moves down one
+# ("ufw status numbered" lists every IPv4 rule first): the run's adds are not counted. A rule without a
+# comment is never one of them, so a block list of the operator's is not rewritten into commands.
+ufw_tuples_without() {
+    local line ver act route log proto dport dst sport src dir fin fout dapp sapp c cmd out=""
+    local -A del=()
+    while IFS= read -r line; do
+        [[ -n $line ]] && del["$line"]=1
+    done <<<"$1"
+    [[ ${#del[@]} -gt 0 && $UFW_TUPLES_OK -eq 1 ]] || return 0
+    while IFS= read -r line; do
+        [[ -n $line ]] || continue
+        IFS=$'\t' read -r ver act route log proto dport dst sport src dir fin fout dapp sapp c <<<"$line"
+        if [[ -n $c ]]; then
+            cmd="$(ufw_tuple_command "$act" "$route" "$log" "$proto" "$dport" "$dst" "$sport" "$src" "$dir" "$fin" "$fout" "$dapp" "$sapp")"
+            [[ -n ${del["${cmd}"$'\t'"${c}"]:-} ]] && continue
+        fi
+        out+="${line}"$'\n'
+    done <<<"$UFW_TUPLES"
+    UFW_TUPLES="${out%$'\n'}"
 }
 
 # ufw_want_halves SPEC: for each IP version the wanted rule SPEC applies to, "VERSION ACTION OURS[ COMMENT]":
@@ -3036,7 +3221,7 @@ ufw_iface_meets() {
 # of that range refuses every tailnet SSH login, and a deny of a part of it only narrows the rule. A device
 # behind a subnet router that keeps its own address (no SNAT) comes in on tailscale0 too: the cleanup does
 # not wait for it, but warns when the delete of an old tailnet rule leaves it to a deny of the operator's
-# (ufw_exceptions STALE iface).
+# (ufw_exceptions DEL iface: the rules the run deletes, UFW_DEL of ufw_cleanup_split).
 ufw_want_src() {
     if [[ $2 == tailscale0 && ($1 == 0.0.0.0/0 || $1 == ::/0) ]]; then
         if [[ $3 == 6 ]]; then echo fd7a:115c:a1e0::/48; else echo 100.64.0.0/10; fi
@@ -3786,15 +3971,16 @@ ufw_keep_words() {
 # ufw_warn_exceptions LINES: the lines of ufw_exceptions, for the operator: a warning for each, and for
 # each deny or reject rule they name, one to-do (its number named once) with the commands that keep
 # those sources in (a rule of the operator's above it, or in its place: ufw_keep_words) or refuse them
-# (delete the rules of earlier answers by hand). server-prep keeps the rules of earlier answers meanwhile
-# (ufw_prune_rules). An insert moves the rules from its number on down by one, and ufw numbers the IPv6
-# rules after the IPv4 ones: an IPv4 insert run first would put an IPv6 one out of IPv6's range ("Invalid
-# position"). So the to-dos are queued (ufw_queue_insert_todo, from the highest number of a rule of earlier
-# answers down: ufw_exceptions lists them from the lowest up), and ufw_flush_insert_todos gives them with
-# those of ufw_warn_shadowed in one order. Only the first UFW_LIST_MAX deny or reject rules of that order get
-# their warnings and a to-do; the lines of the rest go to the log, with one warning and one to-do that count
-# them and give the deletes that refuse them all: a block list of thousands of denies after an old SSH rule
-# would otherwise give thousands of each. A re-run names the next ones.
+# (delete the rules of earlier answers by hand). server-prep keeps the rules of earlier answers on the SSH
+# ports meanwhile, and deletes the others (ufw_prune_rules, ufw_cleanup_split). An insert moves the rules from
+# its number on down by one, and ufw numbers the IPv6 rules after the IPv4 ones: an IPv4 insert run first
+# would put an IPv6 one out of IPv6's range ("Invalid position"). So the to-dos are queued
+# (ufw_queue_insert_todo, from the highest number of a rule of earlier answers down: ufw_exceptions lists them
+# from the lowest up), and ufw_flush_insert_todos gives them with those of ufw_warn_shadowed in one order.
+# Only the first UFW_LIST_MAX deny or reject rules of that order get their warnings and a to-do; the lines of
+# the rest go to the log, with one warning and one to-do that count them and give the deletes that refuse them
+# all: a block list of thousands of denies after an old SSH rule would otherwise give thousands of each. A
+# re-run names the next ones.
 ufw_warn_exceptions() {
     local line s sc w v n a p keep rule c g whose del i nw=0 rest=0 all=""
     local -a order=() rows=()
@@ -3830,13 +4016,13 @@ ufw_warn_exceptions() {
         if [[ -z ${shown[$g]:-} ]]; then rest=$((rest + 1)); continue; fi
         v="${g%% *}"; n="${g#* }"
         IFS=$'\t' read -r p whose rule <<<"${head[$g]}"
-        ufw_queue_insert_todo "UFW: rules server-prep added for earlier answers let ${addrs[$g]} in on port ${p} before ${whose}, which refuses them for IPv${v}: ${rule}. The answers let them in too, but with a rule that comes after it, so server-prep keeps the rules of earlier answers rather than refuse their new SSH logins. Re-run the firewall step after one of: $(ufw_keep_words "${keeps[$g]}"): $(ufw_mark_inserts "${keeps[$g]}"); refuse them: ${dels[$g]}; or delete or change that rule ($(ufw_number_where "$n" todo))${UFW_ORDER}"
+        ufw_queue_insert_todo "UFW: rules server-prep added for earlier answers let ${addrs[$g]} in on port ${p} before ${whose}, which refuses them for IPv${v}: ${rule}. The answers let them in too, but with a rule that comes after it, so server-prep keeps the rules of earlier answers on the SSH ports rather than refuse their new SSH logins. Re-run the firewall step after one of: $(ufw_keep_words "${keeps[$g]}"): $(ufw_mark_inserts "${keeps[$g]}"); refuse them: ${dels[$g]}; or delete or change that rule ($(ufw_number_where "$n" todo))${UFW_ORDER}"
     done
     [[ $rest -eq 0 ]] ||
         ufw_queue_insert_todo "UFW: ${rest} more rule(s) of yours refuse SSH sources that rules server-prep added for earlier answers let in before them, and that the answers let in too (each one in $LOG_FILE). A re-run of the firewall step names the next ones once the to-dos above are done. Or refuse them all: ${all}"
 }
 
-# ufw_iface_loss_text LINES: the lines of "ufw_exceptions STALE iface" in a few words each, "; " between
+# ufw_iface_loss_text LINES: the lines of "ufw_exceptions DEL iface" in a few words each, "; " between
 # them, for the plan: the first UFW_LIST_MAX, then how many more
 ufw_iface_loss_text() {
     local s sc w v n a p keep rule c out="" i=0
@@ -3851,7 +4037,7 @@ ufw_iface_loss_text() {
     printf '%s\n' "$out"
 }
 
-# ufw_warn_iface_losses LINES: the lines of "ufw_exceptions STALE iface" whose rule of earlier answers the
+# ufw_warn_iface_losses LINES: the lines of "ufw_exceptions DEL iface" whose rule of earlier answers the
 # run deletes (a dry run: would delete), for the operator, once: the next run no longer has that rule. A
 # warning for each. In a real run, a to-do for each too, with the insert that keeps those sources in above
 # the rule that now refuses them (or the rule that takes its place: ufw_keep_replaces), queued like those
@@ -3925,14 +4111,15 @@ ufw_ssh_open() {
 # wanted rules that a rule the firewall step does not manage holds without the opening they ask for
 # (ufw_held_state other or unseen, as ufw_keep_held returns 1): another action in either IP version, or
 # rule files that do not show it; then the wanted SSH rules such a rule refuses first (ufw_shadowed, from
-# the same rule files), each once. Those answers are not applied. Then the rules of earlier answers must
-# stay, like when a wanted rule is missing: with the operator's "deny from ADDR to any port 822" where
-# ADMIN_IPS asks to allow ADDR, or a "deny from NETWORK to any port 822" that holds ADDR and comes before
-# the new rule, the old server-prep SSH rule may be the only SSH opening left. A rule with the wanted
-# action for one IP version does not count: step_firewall adds the wanted rule for the other one (add),
-# and ufw_missing_rules checks it after the adds. Reads the rule files (ufw_tuples_now); when they cannot
-# be read, by the actions in "ufw show added" alone. A rule of earlier answers that is a deny's exception
-# (ufw_exceptions) needs the list of those rules: the callers check it themselves.
+# the same rule files), each once. Those answers are not applied. When one leaves out an SSH opening the
+# answers ask for (ufw_ssh_opening), the rules of earlier answers on the SSH ports must stay
+# (ufw_cleanup_split): with the operator's "deny from ADDR to any port 822" where ADMIN_IPS asks to allow
+# ADDR, or a "deny from NETWORK to any port 822" that holds ADDR and comes before the new rule, the old
+# server-prep SSH rule may be the only SSH opening left. A rule with the wanted action for one IP version does
+# not count: step_firewall adds the wanted rule for the other one (add), and ufw_missing_rules checks it after
+# the adds. Reads the rule files (ufw_tuples_now); when they cannot be read, by the actions in "ufw show
+# added" alone. A rule of earlier answers that is a deny's exception (ufw_exceptions) needs the list of those
+# rules: ufw_cleanup_split takes it from its callers.
 ufw_unapplied() {
     local spec c hspec hc out="" held
     held="$(ufw_held_rules)"
@@ -4003,9 +4190,9 @@ step_firewall() {
         esac
     done
     # A deny or reject rule the step does not manage that refuses a wanted SSH rule first stays where it is
-    # (ufw_shadowed); ufw_warn_shadowed says so. Read after the adds, so the numbers in the to-do are the
-    # ones "ufw status numbered" shows after the firewall step (later steps of the run can move them: the
-    # to-do says to check them there). ufw_prune_rules then deletes nothing (ufw_unapplied).
+    # (ufw_shadowed); ufw_warn_shadowed says so, after ufw_prune_rules. That answer is not applied
+    # (ufw_unapplied): ufw_prune_rules keeps the rules of earlier answers on the SSH ports and deletes the
+    # others (ufw_cleanup_split).
     ufw_tuples_now
     shadowed="$(ufw_shadowed)"
     while IFS=$'\t' read -r spec _; do
@@ -4016,7 +4203,6 @@ step_firewall() {
     # (ufw_number_where)
     UFW_STAYS_OFF=0
     if [[ -n $shadowed$refused ]] && ! ufw_status 2>/dev/null | grep -q "Status: active"; then UFW_STAYS_OFF=1; fi
-    [[ -z $shadowed ]] || ufw_warn_shadowed "$shadowed"
     if yes_ "$EXPOSE_WEB" && [[ -z ${unapplied[80/tcp]:-}${unapplied[443/tcp]:-}${unapplied[443/udp]:-} ]]; then
         note "80/443 open"
     fi
@@ -4026,7 +4212,23 @@ step_firewall() {
         [[ -n ${unapplied[$e]:-} ]] || note "extra port $e"
     done
     ufw_prune_rules || pruned=1
-    ufw_flush_insert_todos   # the to-dos of ufw_warn_shadowed when ufw_prune_rules had nothing to delete
+    # Read again once ufw_prune_rules has deleted rules of earlier answers (on other ports than SSH's, or
+    # all of them), so the numbers in the warnings and to-dos are the ones "ufw status numbered" shows after
+    # the firewall step (later steps of the run can move them: the to-do says to check them there). Those
+    # deletes can move the deny up, never change what it refuses: ufw_shadowed leaves the rules of earlier
+    # answers out. A dry run deletes nothing: it reads the rule files as the deletes of the run leave them
+    # (ufw_tuples_without UFW_DEL), so it names the same numbers, but for an IPv6 rule, which each IPv4
+    # rule the run adds moves down one ("ufw status numbered" lists every IPv4 rule first). When the files
+    # cannot be read again, the first result stays: it decides whether UFW is turned on below.
+    if [[ -n $shadowed ]] && ufw_tuples_now; then
+        [[ $DRY_RUN -eq 1 ]] && ufw_tuples_without "$UFW_DEL"
+        shadowed="$(ufw_shadowed)"
+        [[ $DRY_RUN -eq 1 ]] && ufw_tuples_now
+    fi
+    [[ -z $shadowed ]] || ufw_warn_shadowed "$shadowed"
+    # the to-dos with inserts of ufw_warn_shadowed and of ufw_prune_rules (ufw_warn_exceptions,
+    # ufw_warn_iface_losses), in one order
+    ufw_flush_insert_todos
     # UFW was on, so the backups hold the rules that let SSH in before the run: rollback.sh copies them
     # back (write_rollback), with the rules deleted above.
     [[ $DRY_RUN -eq 0 && $was_on -eq 1 ]] && UFW_RULES_RESTORE=1

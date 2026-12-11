@@ -192,33 +192,37 @@ auditd, rkhunter, AIDE, account and Docker checks plus a panel-readiness section
 - A firewall re-run makes UFW match the current answers. It deletes the rules server-prep added for earlier ones: an
   address removed from `ADMIN_IPS`, SSH from anywhere once you give sources, 80/443 after `EXPOSE_WEB=no`, a removed
   extra port. The plan lists them before you confirm, and `--dry-run` shows them. It adds the new rules first, and
-  deletes nothing while a new rule is missing or a rule of yours for the same source and port has another action, for
-  IPv4 or IPv6. A new rule missing for one IP version alone (ufw skips an IPv6 `limit` rule the kernel cannot apply)
-  holds the deletes back only when an old rule on its port covers that IP version. The plan and `--dry-run` cannot tell
-  this beforehand: they list those deletes, and say they may stay when UFW's files show that `limit` rule for IPv4
-  alone. When a rule of yours for the same source and port covers only one IP version (`from 0.0.0.0/0` or `from ::/0`),
-  it adds the new rule for the other one, whatever your rule's action, and leaves yours as it is. ufw applies the first
-  rule that matches and adds new rules at the end. So a `deny` or `reject` rule of yours that covers a new SSH source on
-  the SSH port and comes first, such as `deny from 192.168.1.0/24 to any port 822` before the new rule for
-  `192.168.1.50`, refuses that source, unless an `allow` or `limit` rule lets it in before; so do several such rules
-  that cover it together. The run then deletes nothing either, warns, and its to-do gives the `sudo ufw insert` command
-  that puts the SSH rule above yours. When UFW is off, the run leaves it off until then (do not run `sudo ufw enable`
-  before), as it does for a `deny` or `reject` rule of yours with the source and port of a new SSH rule, such as
-  `deny 822/tcp` where the answers ask for `limit 822/tcp`. When your rule refuses those logins on purpose (no SSH over
-  IPv6) and an SSH rule of the answers on the new SSH port still lets you in for the other IP version, the to-do names
-  that rule: once you log in through it, turn UFW on yourself. It also keeps an old rule of its own on the SSH port (an
-  SSH rule, or an extra port or range that holds it) that comes before such a rule of yours and lets in a source the new
-  answers let in, such as `allow from 192.168.1.50` before your `deny from 192.168.1.0/24` once SSH is open to everyone:
-  deleting it would refuse that source, and the to-do says how to keep it in or refuse it. An old tailnet SSH rule
-  counts as the tailnet's addresses there: when the run deletes it while such a rule of yours for another network comes
-  after it, it warns once that devices that come in on tailscale0 with those addresses (behind a subnet router that
-  keeps their own addresses) are refused from now on, and its to-do gives the `sudo ufw insert` command that keeps them
-  in. It never moves or changes your rules. It deletes only its own rules: the ones with a comment that starts with
-  `server-prep: ` (`sudo ufw status`), or from an older version, with one of its old comments on the exact rule it
-  added. A rule you added yourself stays, unless you gave it such a comment. The temporary rules of the old SSH port
-  stay until the SSH step finishes moving SSH to its new port, also when the login check of `--yes` failed. Without SSH
-  sources, when that old port is 443 (`EXPOSE_WEB=yes`) or one of `EXTRA_PORTS`, the `https` or `extra` rule takes the
-  place of its temporary rule, and a rule of yours there counts as for an SSH rule until then.
+  deletes nothing while a new rule is missing. A rule of yours for the same source and port with another action, for
+  IPv4 or IPv6, gets a warning; when it is in the place of an SSH rule the answers ask for (or, without SSH sources, of
+  the `https` or `extra` rule of an old SSH port, below), the old rules on the SSH ports (the new one, and the old one
+  until SSH has moved) also stay until the answer applies, and the others go. A new rule missing for one IP version
+  alone (ufw skips an IPv6 `limit` rule the kernel cannot apply) holds the deletes back only when an old rule on its
+  port covers that IP version. The plan and `--dry-run` cannot tell this beforehand: they list those deletes, and say
+  they may stay when UFW's files show that `limit` rule for IPv4 alone. When a rule of yours for the same source and
+  port covers only one IP version (`from 0.0.0.0/0` or `from ::/0`), it adds the new rule for the other one, whatever
+  your rule's action, and leaves yours as it is. ufw applies the first rule that matches and adds new rules at the end.
+  So a `deny` or `reject` rule of yours that covers a new SSH source on the SSH port and comes first, such as
+  `deny from 192.168.1.0/24 to any port 822` before the new rule for `192.168.1.50`, refuses that source, unless an
+  `allow` or `limit` rule lets it in before; so do several such rules that cover it together. The run then keeps the old
+  rules on the SSH ports too (the others go), warns, and its to-do gives the `sudo ufw insert` command that puts the SSH
+  rule above yours. When UFW is off, the run leaves it off until then (do not run `sudo ufw enable` before), as it does
+  for a `deny` or `reject` rule of yours with the source and port of a new SSH rule, such as `deny 822/tcp` where the
+  answers ask for `limit 822/tcp`. When your rule refuses those logins on purpose (no SSH over IPv6) and an SSH rule of
+  the answers on the new SSH port still lets you in for the other IP version, the to-do names that rule: once you log in
+  through it, turn UFW on yourself. It also keeps an old rule of its own on the SSH port (an SSH rule, or an extra port
+  or range that holds it) that comes before such a rule of yours and lets in a source the new answers let in, such as
+  `allow from 192.168.1.50` before your `deny from 192.168.1.0/24` once SSH is open to everyone: deleting it would
+  refuse that source, so the old rules on the SSH ports stay (the others go), and the to-do says how to keep it in or
+  refuse it. An old tailnet SSH rule counts as the tailnet's addresses there: when the run deletes it while such a rule
+  of yours for another network comes after it, it warns once that devices that come in on tailscale0 with those
+  addresses (behind a subnet router that keeps their own addresses) are refused from now on, and its to-do gives the
+  `sudo ufw insert` command that keeps them in. It never moves or changes your rules. It deletes only its own rules: the
+  ones with a comment that starts with `server-prep: ` (`sudo ufw status`), or from an older version, with one of its
+  old comments on the exact rule it added. A rule you added yourself stays, unless you gave it such a comment. The
+  temporary rules of the old SSH port stay until the SSH step finishes moving SSH to its new port, also when the login
+  check of `--yes` failed. Without SSH sources, when that old port is 443 (`EXPOSE_WEB=yes`) or one of `EXTRA_PORTS`,
+  the `https` or `extra` rule takes the place of its temporary rule, and a rule of yours there counts as for an SSH rule
+  until then.
 - Found a security problem? Report it privately: see [SECURITY.md](SECURITY.md).
 
 ## Community
