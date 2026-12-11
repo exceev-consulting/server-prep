@@ -370,7 +370,12 @@ catch_up_security() {
     printf 'security updates pending before the audit (package lists as the runs left them):\n%s\n' "$pending" >> "$OUT/$SC_ID.log"
     printf 'the security index in the lists was published at %s, the last update step began at %s (epoch)\n' \
         "${index:-unknown}" "${since:-unknown}" >> "$OUT/$SC_ID.log"
-    if [[ -z $since || -z $index ]] || ((index <= since)); then
+    if [[ -z $since || -z $index ]]; then
+        check "every security update pending before the audit came out after the update step began" 1 \
+            "cannot tell (no update step time or no security index time): $(inst_moves <<<"$pending")"
+        return 1
+    fi
+    if ((index <= since)); then
         check "every security update pending before the audit came out after the update step began" 1 \
             "the update step saw $(inst_moves <<<"$pending")"
         return 1

@@ -136,10 +136,12 @@ audit same-second "$JWT"$'\n' "$SINCE"$'\n'
 expect_eq "an index published the second the update step began counts as seen" "$STATUS|$CMD" "failed|"
 
 audit no-since "$JWT"$'\n' "$((SINCE + 600))"$'\n' ""
-expect_eq "without the update step's time, the check stays strict" "$STATUS|$CMD" "failed|"
+expect_eq "without the update step's time, the check stays strict and says it cannot tell" "$STATUS|$REASON|$CMD" \
+    "failed|every security update pending before the audit came out after the update step began: cannot tell (no update step time or no security index time): python3-jwt 2.7.0-1 -> 2.7.0-1ubuntu0.1|"
 
 audit no-index "$SSL"$'\n' ""
-expect_eq "without a security index time, the check stays strict" "$STATUS|$CMD" "failed|"
+expect_eq "without a security index time, the check stays strict and says it cannot tell" "$STATUS|$REASON|$CMD" \
+    "failed|every security update pending before the audit came out after the update step began: cannot tell (no update step time or no security index time): libssl3t64 3.5.1-1 -> 3.5.1-1+deb13u1|"
 
 audit upgrade-fails "$JWT"$'\n' "$((SINCE + 600))"$'\n' "$SINCE" 100
 expect_eq "an upgrade that fails fails the scenario" "$STATUS|$REASON" \
