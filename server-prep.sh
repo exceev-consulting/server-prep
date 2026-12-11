@@ -3882,7 +3882,7 @@ rkhunter_ssh_root_user() {
         tr '[:upper:]' '[:lower:]')
     case $v in
         no | prohibit-password | without-password | forced-commands-only) ;;
-        *) v=unset ;;
+        *) v='unset' ;;
     esac
     printf '%s\n' "$v"
 }
