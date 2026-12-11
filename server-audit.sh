@@ -1879,6 +1879,10 @@ if have rkhunter; then
     rk_noise=$(rkhunter_noise "" | paste -sd ';' - | sed 's/;/; /g')
     if [[ -z $rk_noise ]]; then
         result mon.rkhunter_config PASS "rkhunter settings" "No warning on every scan from PermitRootLogin or systemd's hidden files"
+    elif [[ $rk_noise == *'PermitRootLogin is yes in '* ]]; then
+        # The step never writes "yes" there (rkhunter_ssh_root_user): re-running it alone cannot clear this.
+        result mon.rkhunter_config WARN "rkhunter settings" "Every scan warns: ${rk_noise}" \
+            "If you did not set it yourself, comment out the 'PermitRootLogin yes' line in /etc/ssh/sshd_config (00-server-prep.conf and server-prep's root access block already set root login), then: sudo sshd -t && sudo systemctl reload ssh && ${rk_fix}"
     else
         result mon.rkhunter_config WARN "rkhunter settings" "Every scan warns: ${rk_noise}" "$rk_fix"
     fi
