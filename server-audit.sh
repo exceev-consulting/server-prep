@@ -904,7 +904,7 @@ fi
 # only one of them, the ports that UFW does not allow still reach the containers. Its IPv6 block (in
 # after6.rules) names them ufw6-user-forward and ufw6-docker-logging-deny. CrowdSec bouncer rules or
 # manual DROP bans alone do not count. Quoted strings (rule comments) are removed first so they
-# cannot fake a jump.
+# cannot fake a jump; the sed is the same as strip_rule_comments in server-prep.sh.
 docker_user_filtered() {
     local rules p=ufw
     [[ ${1:-4} == 6 ]] && p=ufw6
