@@ -874,7 +874,7 @@ sc_firewall_rerun() {
 # Docker restarts with it, so the scenarios after this one see the prepared server.
 sc_docker_log_driver() {
     begin docker-log-driver
-    local rc st msg got sum sum0 driver0 fix saved=/var/tmp/e2e/daemon.json.prepared
+    local rc st msg got sum sum0 driver0 fix chain saved=/var/tmp/e2e/daemon.json.prepared
     # the to-do's command, as server-prep.sh writes it
     fix="$(eval "$(grep -m1 '^DOCKER_LOG_OPTS_FIX=' "$REPO_DIR/server-prep.sh")"; printf '%s' "${DOCKER_LOG_OPTS_FIX:-}")"
     [[ -n $fix ]]; check "the to-do's command (DOCKER_LOG_OPTS_FIX) is read from server-prep.sh" $?
@@ -954,9 +954,14 @@ sc_docker_log_driver() {
         systemctl restart docker && sha256sum < /etc/docker/daemon.json && docker info --format '{{.LoggingDriver}}'" \
         < /dev/null 2>> "$OUT/$SC_ID.log" | paste -sd' ')"
     check_eq "the prepared daemon.json is back, and Docker restarts with it" "$got" "$sum0 $driver0"
-    # Docker's restarts keep the rules ufw-docker put in DOCKER-USER
-    as_root 'iptables -S DOCKER-USER | grep -q -- "-j ufw-user-forward"' < /dev/null
-    check "after Docker's restarts, DOCKER-USER still sends traffic through UFW (ufw-docker)" $?
+    # Docker's restarts keep the rules ufw-docker and the CrowdSec bouncer put in DOCKER-USER
+    chain="$(as_root 'for i in $(seq 1 15); do iptables -S DOCKER-USER | grep -q CROWDSEC && break; sleep 2; done
+        iptables -S DOCKER-USER' < /dev/null)"
+    printf 'DOCKER-USER after Docker restarts:\n%s\n' "$chain" >> "$OUT/$SC_ID.log"
+    grep -q -- '-j ufw-user-forward' <<<"$chain"
+    check "after Docker's restarts, DOCKER-USER still sends traffic through UFW (ufw-docker)" $? "$(head -c 300 <<<"$chain")"
+    grep -q CROWDSEC <<<"$chain"
+    check "after Docker's restarts, DOCKER-USER still goes through CrowdSec" $? "$(head -c 300 <<<"$chain")"
     if as_root 'ip6tables -S DOCKER-USER >/dev/null 2>&1' < /dev/null; then
         as_root 'ip6tables -S DOCKER-USER | grep -q -- "-j ufw6-user-forward"' < /dev/null
         check "after Docker's restarts, the IPv6 DOCKER-USER chain still sends traffic through UFW" $?
