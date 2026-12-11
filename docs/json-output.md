@@ -260,6 +260,7 @@ not a FAIL. The id's prefix is not always its category: `net.exposure` is in `fi
 |---|---|---|---|
 | `mon.auditd` | auditd is running | PASS, WARN | always |
 | `mon.rkhunter` | rkhunter is installed and its daily scan runs (`CRON_DAILY_RUN="true"`, started by cron or by `server-prep-rkhunter.timer`) | PASS, WARN | always |
+| `mon.rkhunter_config` | rkhunter's settings give no warning on every scan: `ALLOW_SSH_ROOT_USER` matches the last `PermitRootLogin` line of `/etc/ssh/sshd_config` (or is `unset` without one), and `ALLOWHIDDENFILE` names systemd's hidden files in `/etc` | PASS, WARN | rkhunter is installed |
 | `mon.aide` | the AIDE database exists | PASS, WARN | always |
 | `mon.auditd_panel` | auditd watches the Openship SSH key folders (`ausearch -k panel`) | INFO | an Openship SSH key folder exists and auditd is running |
 | `mon.aide_panel` | AIDE leaves out Openship's deploy files and still checks its SSH key folders | INFO | `/var/lib/openship` or `/etc/openship` exists and AIDE is installed |
