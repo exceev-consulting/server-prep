@@ -938,11 +938,12 @@ log_says() { tail -c "+$(($1 + 1))" "$LOG_FILE" 2>/dev/null | grep -qE "$2"; }
 # tried once more when apt could not download a package that its lists name: "Failed to fetch ... 404  Not
 # Found", then "Unable to fetch some archives". A mirror out of sync, or a package replaced after the lists
 # were read, gives that (security.ubuntu.com, issue #240): apt_update reads the lists again APT_GET_WAIT
-# seconds later, and the second try asks for the files the mirror serves now. apt stops before it installs
-# anything when a download fails, so a second try is safe. Never --fix-missing: it would leave that package
-# (often a security update) out and still exit 0. apt runs in the C locale so its messages read the same in
-# every language, as in apt_update. Returns the status of the last try. It adds no step note, only a warning
-# when the second try fails the same way: the caller says what failed.
+# seconds later, and the second try asks for the files the mirror serves now. apt prints "Unable to fetch
+# some archives" after any failed download (DNS failure, timeout), so those get the second try too. apt stops
+# before it installs anything when a download fails, so a second try is safe. Never --fix-missing: it would
+# leave that package (often a security update) out and still exit 0. apt runs in the C locale so its messages
+# read the same in every language, as in apt_update. Returns the status of the last try. It adds no step note,
+# only a warning when the second try fails the same way: the caller says what failed.
 APT_GET_WAIT=30
 APT_FETCH_FAILED='^(E|Error): (Unable to fetch some archives|Failed to fetch .*404 +Not Found)'
 apt_get() {
@@ -952,7 +953,7 @@ apt_get() {
     LC_ALL=C run apt-get "$cmd" "${APT_OPTS[@]}" "$@"; rc=$?
     [[ $rc -eq 0 ]] && return 0
     log_says "$from" "$APT_FETCH_FAILED" || return "$rc"
-    warn "apt-get ${cmd}: a package could not be downloaded (mirror out of sync?), reading the package lists again in ${APT_GET_WAIT} s and trying once more"
+    warn "apt-get ${cmd}: a package could not be downloaded (mirror out of sync, or network problem?), reading the package lists again in ${APT_GET_WAIT} s and trying once more"
     sleep "$APT_GET_WAIT"
     apt_update || warn "apt-get update failed, trying again with the lists already on the server"
     from="$(log_size)"
@@ -962,7 +963,7 @@ apt_get() {
         return 0
     fi
     log_says "$from" "$APT_FETCH_FAILED" \
-        && warn "apt-get ${cmd}: a package still could not be downloaded after the lists were read again (mirror out of sync?): re-run this step later: sudo ./server-prep.sh --config ${CONF_DIR}/server-prep.conf --only ${CURRENT_STEP:-<step>}"
+        && warn "apt-get ${cmd}: a package still could not be downloaded after the lists were read again (mirror out of sync, or network problem?): re-run this step later: sudo ./server-prep.sh --config ${CONF_DIR}/server-prep.conf --only ${CURRENT_STEP:-<step>}"
     return "$rc"
 }
 
