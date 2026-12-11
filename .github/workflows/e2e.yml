@@ -111,8 +111,18 @@ jobs:
 
       # The harness drives the terminal itself: QEMU and xorriso (for the cloud-init seed) are
       # all it needs on top of the runner image (ssh, curl, jq and git are already there).
+      # They come from the Ubuntu archive (ubuntu.sources), so the step first removes the image's
+      # other apt sources: one third-party repo that fails makes apt-get update exit 100 and the
+      # job fails before any test, as packages.microsoft.com did with a 403 on 2026-12-11.
+      # A runner image without ubuntu.sources keeps every source, with a warning.
       - name: Install QEMU
         run: |
+          src=/etc/apt/sources.list.d
+          if [ -f "$src/ubuntu.sources" ]; then
+            sudo find "$src" -mindepth 1 -maxdepth 1 ! -type d ! -name ubuntu.sources -printf 'Removed %p\n' -delete
+          else
+            echo "::warning::no $src/ubuntu.sources on this runner image: apt keeps all its sources"
+          fi
           sudo apt-get -o DPkg::Lock::Timeout=600 update -q
           sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y -q \
             --no-install-recommends qemu-system-x86 qemu-utils xorriso
