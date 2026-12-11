@@ -904,7 +904,7 @@ fi
 # only one of them, the ports that UFW does not allow still reach the containers. Its IPv6 block (in
 # after6.rules) names them ufw6-user-forward and ufw6-docker-logging-deny. CrowdSec bouncer rules or
 # manual DROP bans alone do not count. Quoted strings (rule comments) are removed first so they
-# cannot fake a jump.
+# cannot fake a jump; the sed is the same as strip_rule_comments in server-prep.sh.
 docker_user_filtered() {
     local rules p=ufw
     [[ ${1:-4} == 6 ]] && p=ufw6
@@ -1824,6 +1824,49 @@ rkhunter_daily() {
     return 1
 }
 
+# rkhunter_noise ROOT: prints, one per line, what makes rkhunter 1.4.6 warn on every scan of a clean server
+# (issue #257), from the files under ROOT ("" for this server). Prints nothing when its settings are right:
+# - PermitRootLogin: rkhunter compares the last PermitRootLogin line of the main sshd_config (never
+#   sshd_config.d/) with ALLOW_SSH_ROOT_USER (the last value in rkhunter.conf, rkhunter.conf.local and
+#   rkhunter.d/*.conf, "no" when empty). Without a line, it warns unless the value is "unset". The rkhunter
+#   step writes the value of that last line (prohibit-password with server-prep's root access block), "unset"
+#   when there is none or when it is "yes" (rkhunter_ssh_root_user). Nothing strips a trailing comment from
+#   ALLOW_SSH_ROOT_USER: rkhunter's get_option does not either, so "no # x" is "no#x" for both. A quoted
+#   PermitRootLogin value keeps its quotes, while get_option removes them from ALLOW_SSH_ROOT_USER: they
+#   never match, and the fix hint says to remove the quotes in sshd_config.
+# - systemd's hidden files in /etc that no ALLOWHIDDENFILE names (rkhunter takes wildcards there).
+# Test: tests/rkhunter-noise.sh.
+rkhunter_noise() {
+    local root="$1" f allow sshd hidden pat found
+    local confs=("$root/etc/rkhunter.conf" "$root/etc/rkhunter.conf.local") pats=()
+    for f in "$root"/etc/rkhunter.d/*.conf; do
+        [[ -e $f ]] && confs+=("$f")
+    done
+    allow=$(grep -hs '^ALLOW_SSH_ROOT_USER=' "${confs[@]}" | tail -n 1 | sed 's/^ALLOW_SSH_ROOT_USER=//' |
+        tr -d "\"' \t" | tr '[:upper:]' '[:lower:]')
+    allow=${allow:-no}
+    if [[ -r $root/etc/ssh/sshd_config ]]; then
+        sshd=$(grep -i '^[[:space:]]*PermitRootLogin[[:space:]=]' "$root/etc/ssh/sshd_config" | tail -n 1 |
+            sed -E 's/^[[:space:]]*[^[:space:]=]*[[:space:]]*=*[[:space:]]*([^[:space:]#]*).*$/\1/' | tr '[:upper:]' '[:lower:]')
+        if [[ -n $sshd && $sshd != "$allow" ]]; then
+            printf 'PermitRootLogin is %s in /etc/ssh/sshd_config, ALLOW_SSH_ROOT_USER is %s\n' "$sshd" "$allow"
+        elif [[ -z $sshd && $allow != unset ]]; then
+            printf 'no PermitRootLogin line in /etc/ssh/sshd_config (rkhunter reads only that file), ALLOW_SSH_ROOT_USER is %s\n' "$allow"
+        fi
+    fi
+    for hidden in /etc/.updated /etc/.resolv.conf.systemd-resolved.bak; do
+        [[ -e $root$hidden ]] || continue
+        found=0
+        while read -ra pats; do
+            for pat in "${pats[@]}"; do
+                # shellcheck disable=SC2053   # a wildcard in ALLOWHIDDENFILE matches like in rkhunter
+                [[ $hidden == $pat ]] && found=1
+            done
+        done < <(grep -hs '^ALLOWHIDDENFILE=' "${confs[@]}" | sed 's/^ALLOWHIDDENFILE=//' | tr -d "\"'")
+        [[ $found -eq 1 ]] || printf 'hidden file %s is not in ALLOWHIDDENFILE\n' "$hidden"
+    done
+}
+
 # step: rkhunter
 if have rkhunter; then
     rk_fix="sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only rkhunter --yes"
@@ -1833,6 +1876,22 @@ if have rkhunter; then
         result mon.rkhunter WARN "rkhunter" "Installed, but its daily scan is off (CRON_DAILY_RUN in /etc/default/rkhunter)" "$rk_fix"
     else
         result mon.rkhunter WARN "rkhunter" "Installed, but no daily scan runs: no cron, and server-prep-rkhunter.timer is not on" "$rk_fix"
+    fi
+    # step: rkhunter
+    rk_noise=$(rkhunter_noise "" | paste -sd ';' - | sed 's/;/; /g')
+    if [[ -z $rk_noise ]]; then
+        result mon.rkhunter_config PASS "rkhunter settings" "No warning on every scan from PermitRootLogin or systemd's hidden files"
+    elif [[ $rk_noise == *'PermitRootLogin is "'* || $rk_noise == *"PermitRootLogin is '"* ]]; then
+        # sshd takes a quoted value, but rkhunter compares it with its quotes, and it strips them from
+        # ALLOW_SSH_ROOT_USER: no value there can match, so re-running the step alone cannot clear this.
+        result mon.rkhunter_config WARN "rkhunter settings" "Every scan warns: ${rk_noise}" \
+            "Remove the quotes around the value of the last PermitRootLogin line in /etc/ssh/sshd_config (rkhunter reads them as part of the value; if it is yes and you did not set it yourself, comment the line out instead), then: sudo sshd -t && sudo systemctl reload ssh && ${rk_fix}"
+    elif [[ $rk_noise == *'PermitRootLogin is yes in '* ]]; then
+        # The step never writes "yes" there (rkhunter_ssh_root_user): re-running it alone cannot clear this.
+        result mon.rkhunter_config WARN "rkhunter settings" "Every scan warns: ${rk_noise}" \
+            "If you did not set it yourself, comment out the 'PermitRootLogin yes' line in /etc/ssh/sshd_config (when the ssh step ran, 00-server-prep.conf and server-prep's root access block already set root login), then: sudo sshd -t && sudo systemctl reload ssh && ${rk_fix}"
+    else
+        result mon.rkhunter_config WARN "rkhunter settings" "Every scan warns: ${rk_noise}" "$rk_fix"
     fi
 else
     result mon.rkhunter WARN "rkhunter" "Not installed (rootkit scanner)" "apt install rkhunter"

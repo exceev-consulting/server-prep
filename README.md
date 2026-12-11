@@ -40,7 +40,7 @@ An audit runs before and after, so you see exactly what changed.
 - **A firewall that also covers Docker.** UFW denies by default, and published container ports obey it too.
 - **Intrusion blocking and updates.** fail2ban, CrowdSec and automatic security updates.
 - **Ready for your panel.** Root logs in only with the panel's key, and only from its route: Tailscale, a Cloudflare Tunnel or its IP.
-- **Proof, not promises.** A read-only audit with 66 checks, a score, and an exit code for CI or cron.
+- **Proof, not promises.** A read-only audit with 67 checks, a score, and an exit code for CI or cron.
 - **Safe to run.** A dry run, a backup of every file it changes, a rollback script and a Markdown report. Every step can run twice.
 
 ## Quick start
@@ -135,7 +135,7 @@ Both work the same way. Only a few details change:
 |---|---|
 | `update` | apt full-upgrade, base tools (curl, git, jq, ufw, chrony, vim...), timezone |
 | `users` | admin user + your SSH key; the panel's key for root, restricted with `from="..."` to the panel's sources |
-| `docker` | Docker CE from the official download.docker.com repo if missing (key fingerprint checked, pinned at 900; a Docker CE already installed from that repo gets the same check), container log rotation |
+| `docker` | Docker CE from the official download.docker.com repo if missing (key fingerprint checked, pinned at 900; a Docker CE already installed from that repo gets the same check), container log rotation (10m x 3) added only for the `json-file` (default) and `local` log drivers; another driver (`journald`...) is left as it is |
 | `firewall` | UFW deny-incoming; SSH only from admin IPs / tailnet / tunnel; optional 80/443; **[ufw-docker](https://github.com/chaifeng/ufw-docker) (pinned, checksum-verified) so published container ports obey UFW, over IPv4 and IPv6** (Docker networking untouched); a re-run deletes the rules server-prep added for earlier answers (comment `server-prep: ...`), never yours |
 | `ssh` | port 822 (`Port` lines in other files commented out, so SSH listens only there), keys only, `PermitRootLogin no` + `Match Address <panel sources>` → root key login only from the panel, `AllowUsers`, MaxAuthTries 3, no X11/agent forwarding. Warns when a file sshd reads first (Dokploy's `00-dokploy.conf`) changes these settings. **10-minute auto-rollback** until you confirm a new login works; with `--yes`, the old port closes only after an automatic login check on the server |
 | `ips` | fail2ban (sshd jail on the right port) + CrowdSec with firewall bouncer (INPUT + DOCKER-USER) from CrowdSec's official packagecloud repo (key fingerprint checked, pinned at 900, never the old distro/ESM build), panel/admin IPs whitelisted (the fail2ban whitelist is kept when a panel adds its own fail2ban file, such as Dokploy's `dokploy.local`), LAPI moved off 8080 |
@@ -146,7 +146,7 @@ Both work the same way. Only a few details change:
 | `laptop` | laptop used as a server: ignore lid close, mask sleep/suspend |
 | `logging` | persistent journald (1 GB cap), swap file if none |
 | `auditd` | audit rules: identity files, sudoers, SSH, Docker, cron, firewall, admin root commands; with `PANEL=openship`, Openship's SSH key folders where they exist |
-| `rkhunter` / `aide` | rootkit scan + file-integrity baseline, daily (rkhunter runs from cron, or from `server-prep-rkhunter.timer` on a server without cron, such as Debian's cloud images); with `PANEL=openship`, AIDE leaves out Openship's deploy files (`/var/lib/openship` except its SSH keys, the OpenResty configs, certbot's certificates) |
+| `rkhunter` / `aide` | rootkit scan + file-integrity baseline, daily (rkhunter runs from cron, or from `server-prep-rkhunter.timer` on a server without cron, such as Debian's cloud images; its settings allow systemd's hidden files in `/etc` and match the `PermitRootLogin` line rkhunter reads in `sshd_config`); with `PANEL=openship`, AIDE leaves out Openship's deploy files (`/var/lib/openship` except its SSH keys, the OpenResty configs, certbot's certificates) |
 | `endlessh` | SSH tarpit on port 22 once SSH has moved |
 | `telegraf` | Telegraf metrics agent from the official InfluxData repo (key fingerprint checked, pinned at 900); installed but left stopped until you configure it with `extras/telegraf/telegraf.conf.example` ([docs/monitoring.md](docs/monitoring.md)) |
 | `telegram` | alert on every SSH login (except ignored users, e.g. the panel's root) + daily report at 09:00 |

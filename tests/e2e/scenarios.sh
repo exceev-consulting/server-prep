@@ -16,6 +16,7 @@ audit-prepared|audit|Audit the prepared server: 0 FAIL
 prep-rerun|server-prep|Second run changes nothing
 dokploy-overrides|server-prep|The files of the Dokploy Security dialog: the audit and the SSH step warn, the ips step restores the whitelist
 firewall-rerun|firewall|Firewall re-run with other answers: only the rules they ask for stay
+docker-log-driver|server-prep|Docker log driver journald: the docker step adds no rotation and Docker keeps running; with max-size it fails
 openship-paths|server-prep|PANEL=openship: AIDE skips the deploy files, auditd watches the SSH keys
 reboot|reboot|Reboot: SSH comes back on 822 and the settings stay
 audit-rebooted|audit|Audit after the reboot: still 0 FAIL
@@ -33,6 +34,7 @@ VM_CFG=/home/ops/ci.cfg         # tests/e2e/ci.cfg plus the keys of this run
 # Where the Openship API keeps SSH keys (OPENSHIP_KEY_DIRS in server-prep.sh, issue #54)
 OPENSHIP_KEY_DIRS="/etc/openship/ssh-keys /var/lib/openship/ssh-keys /var/lib/openship/host-ssh"
 OPENSHIP_PATHS=0                # 1 once openship-paths has re-run aide and auditd with PANEL=openship
+UPDATE_SINCE=""                 # the VM's clock (epoch) when the last real run with the update step began (mark_update_step)
 PRECONFIG_HOST=""               # set once preconfig renamed the VM: the reboot checks the name stays (issue #81)
 # What Dokploy 0.31's server Security dialog writes when its SSH and Fail2ban tabs are saved on a
 # prepared server (issue #204, from Dokploy's server-security.ts), with an example address for the
@@ -254,7 +256,7 @@ check_audit_clean() {   # 0 FAIL, and the checks a prepared server must pass
     for id in ssh.root_login ssh.password_auth ssh.port ssh.max_auth ssh.allow_users ssh.dropin_override fw.status \
         fw.docker_bypass net.exposure ips.fail2ban ips.crowdsec ips.crowdsec_bouncer ips.f2b_sshd_jail ips.f2b_ignoreip \
         upd.unattended upd.third_party upd.repo_keys acc.sudo_log acc.password_policy acc.password_dict kern.sysctl mon.auditd \
-        mon.rkhunter dock.log_rotation res.swap panel.root_key; do
+        mon.rkhunter mon.rkhunter_config dock.log_rotation res.swap panel.root_key; do
         st="$(audit_status "$id")"
         check_eq "$id passes" "$st" PASS
     done
@@ -323,6 +325,81 @@ wait_services() {   # what the audit needs settled: services up, AIDE's first da
         for i in $(seq 1 36); do
             awk -v n="$(nproc)" "{exit !(\$1 < 0.7 * n)}" /proc/loadavg && break; sleep 5; done
         true' < /dev/null
+}
+
+mark_update_step() {   # right before a real run whose update step runs: catch_up_security compares with this time
+    UPDATE_SINCE="$(as_root 'date +%s' < /dev/null 2>/dev/null)"
+    [[ $UPDATE_SINCE =~ ^[0-9]+$ ]] || UPDATE_SINCE=""
+}
+
+security_updates() {   # what the audit's upd.security counts: the Inst lines of apt-get -s dist-upgrade whose new
+    # version comes from a security suite, read from the package lists as they are (no apt-get update)
+    as_root 'LC_ALL=C apt-get -s -o Debug::NoLocking=1 dist-upgrade 2>/dev/null' < /dev/null 2>/dev/null |
+        grep '^Inst ' | grep -i security
+}
+
+security_index_time() {   # when the archive published the security index the package lists hold (epoch): apt
+    # gives each InRelease file the server's Last-Modified time, not the time it fetched it
+    as_root 'find /var/lib/apt/lists -maxdepth 1 -type f \( -name "*security*_InRelease" -o -name "*security*_Release" \) \
+        -printf "%T@\n"' < /dev/null 2>/dev/null | cut -d. -f1 | grep -E '^[0-9]+$' | sort -n | tail -1
+}
+
+inst_moves() {   # inst_moves: "name old -> new, ..." from Inst lines on stdin ("name new" for a package not installed)
+    awk '{v = $3; sub(/^\[/, "", v); sub(/\]$/, "", v)
+          if ($3 ~ /^\[/) { n = $4; sub(/^\(/, "", n); s = $2 " " v " -> " n } else { sub(/^\(/, "", v); s = $2 " " v }
+          printf "%s%s", (NR > 1 ? ", " : ""), s} END {print ""}'
+}
+
+# Issue #246: a security update the archive publishes while the tests run (Ubuntu's python3-jwt
+# between prep-run's full-upgrade and audit-prepared) shows in the audit once a later apt-get update
+# (the docker, ips and telegraf steps, apt-daily) reads it, and upd.security FAILs. The audit is right,
+# but server-prep never saw that update. Before an audit that must have 0 FAIL, this reads the pending
+# security updates as the audit does. When the security index in the package lists was published
+# after the last update step began, they may be new: it upgrades those packages only, with the same
+# lists, and names them in a note. Otherwise the update step saw them: the check fails and the audit
+# keeps its FAIL. The scenario log keeps both lists either way.
+# Two limits. The time is the whole security index's, not each package's: once the suite publishes
+# anything after the update step began, every pending security update counts as new, even one the
+# update step failed to upgrade, and the scenario passes with a note naming it. And if a mirror gave
+# the update step an older index than the one a later apt-get update got, published before the step
+# began, the scenario fails although the step never saw the update; a second run passes.
+catch_up_security() {
+    local pending index since="$UPDATE_SINCE" rc after
+    wait_apt_idle   # an apt-daily run may be refreshing the lists or installing the same updates
+    pending="$(security_updates)"
+    if [[ -z $pending ]]; then
+        printf 'security updates pending before the audit: none\n' >> "$OUT/$SC_ID.log"
+        check "every security update pending before the audit came out after the update step began" 0
+        return 0
+    fi
+    index="$(security_index_time)"
+    printf 'security updates pending before the audit (package lists as the runs left them):\n%s\n' "$pending" >> "$OUT/$SC_ID.log"
+    printf 'the security index in the lists was published at %s, the last update step began at %s (epoch)\n' \
+        "${index:-unknown}" "${since:-unknown}" >> "$OUT/$SC_ID.log"
+    if [[ -z $since || -z $index ]]; then
+        check "every security update pending before the audit came out after the update step began" 1 \
+            "cannot tell (no update step time or no security index time): $(inst_moves <<<"$pending")"
+        return 1
+    fi
+    if ((index <= since)); then
+        check "every security update pending before the audit came out after the update step began" 1 \
+            "the update step saw $(inst_moves <<<"$pending")"
+        return 1
+    fi
+    check "every security update pending before the audit came out after the update step began" 0
+    SSH_LIMIT=1200 as_root "DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get -y -q -o DPkg::Lock::Timeout=600 \
+        -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
+        install --only-upgrade $(awk '{print $2}' <<<"$pending" | paste -sd' ')" < /dev/null 2>&1 | log_to > /dev/null
+    rc=${PIPESTATUS[0]}
+    after="$(security_updates)"
+    printf 'security updates pending after the test upgraded them: %s\n' "${after:-none}" >> "$OUT/$SC_ID.log"
+    check_eq "the test's upgrade of the security updates published since then exits 0" "$rc" 0
+    # An upgrade can exit 0 and still leave one pending: a held package, or one that is not
+    # installed, which --only-upgrade skips. Fail here with its name rather than later on "0 FAIL".
+    [[ -z $after ]]
+    check "no security update is pending after the test's upgrade" $? "$(inst_moves <<<"$after")"
+    [[ $rc -eq 0 && -z $after ]] || return 1
+    note "security update(s) published after the update step began, upgraded by the test before the audit: $(inst_moves <<<"$pending")"
 }
 
 check_tarpit() {   # where the endlessh package exists, the tarpit must really listen on 22
@@ -476,6 +553,7 @@ sc_prep_run() {
     begin prep-run
     local rc failed v
     plant_port_line   # also here: --only ssh-access skips prep-dry-run
+    mark_update_step
     run_prep first --config "$VM_CFG" --yes; rc=$?
     check_eq "server-prep.sh exits 0" "$rc" 0
     [[ -n "$PREP_REPORT" ]]; check "the report is written" $?
@@ -509,6 +587,12 @@ sc_prep_run() {
             m=$(grep -cs "Start date" /var/log/rkhunter.log); echo $((${m:-0} - ${n:-0}))' < /dev/null 2>&1)"
         check_eq "server-prep-rkhunter.service runs one rkhunter scan (/var/log/rkhunter.log)" "$v" 1
     fi
+    # issue #257: the step's settings give no warning on a clean server. rkhunter reads PermitRootLogin only from
+    # /etc/ssh/sshd_config (here the panel's Match block), and systemd leaves hidden files in /etc.
+    v="$(SSH_LIMIT=900 as_root 'rkhunter --check --skip-keypress --report-warnings-only --nocolors 2>&1
+        echo "rkhunter exit $?"' < /dev/null 2>&1)"
+    [[ $v == *'rkhunter exit '* && $v != *'Hidden file found'* && $v != *PermitRootLogin* ]]
+    check "rkhunter --check gives no hidden-file or PermitRootLogin warning" $? "${v:0:400}"
     [[ $CHANNEL == root ]] && PREP_DONE=1
     [[ $PREP_DONE -eq 1 ]]; check "the panel key logs in as root on port 822" $?
     finish
@@ -584,6 +668,7 @@ sc_audit_prepared() {
     begin audit-prepared
     local rc
     wait_services
+    catch_up_security
     run_audit prepared; rc=$?
     check_audit_clean "$rc"
     local msg
@@ -598,6 +683,7 @@ sc_prep_rerun() {
     begin prep-rerun
     local rc moved chain moves upgraded allowed="" detail got want
     pkg_versions > "$WORK/pkgs-before-second"
+    mark_update_step
     run_prep second --config "$VM_CFG" --yes; rc=$?
     check_eq "server-prep.sh exits 0" "$rc" 0
     if [[ -n "$PREP_REPORT" ]]; then
@@ -926,6 +1012,109 @@ sc_firewall_rerun() {
     finish
 }
 
+# Issue #239: only the json-file and local log drivers take max-size and max-file, and dockerd does not
+# start when its default driver gets an option it refuses. With journald, the docker step leaves
+# daemon.json as it is and Docker keeps running. With journald and max-size, the step fails with the
+# to-do and leaves the file, and the audit FAILs. The prepared daemon.json comes back at the end and
+# Docker restarts with it, so the scenarios after this one see the prepared server.
+sc_docker_log_driver() {
+    begin docker-log-driver
+    local rc st msg got sum sum0 driver0 fix chain saved=/var/tmp/e2e/daemon.json.prepared
+    # the to-do's command, as server-prep.sh writes it. The eval runs that line on the test host, in a
+    # subshell: it must stay a plain double-quoted assignment, with every \$( escaped.
+    fix="$(eval "$(grep -m1 '^DOCKER_LOG_OPTS_FIX=' "$REPO_DIR/server-prep.sh")"; printf '%s' "${DOCKER_LOG_OPTS_FIX:-}")"
+    [[ -n $fix ]]; check "the to-do's command (DOCKER_LOG_OPTS_FIX) is read from server-prep.sh" $?
+    got="$(as_root "mkdir -p /var/tmp/e2e && cp -p /etc/docker/daemon.json $saved && sha256sum < $saved &&
+        docker info --format '{{.LoggingDriver}}'" < /dev/null 2>> "$OUT/$SC_ID.log")"
+    { read -r sum0; read -r driver0; } <<<"$got"
+    [[ -n $sum0 && -n $driver0 ]]
+    check "the prepared daemon.json is kept aside (Docker logs to ${driver0:-?})" $? "${got:0:200}"
+    [[ -n $sum0 && -n $driver0 ]] || { finish; return 1; }
+
+    # journald and no log-opts, as an operator who chose the journal has it: Docker runs with that file.
+    # cat, not install: Ubuntu 26.04's install (Rust coreutils) cannot copy /dev/stdin over a file that
+    # exists ("install: No such file or directory"). The file keeps its mode.
+    got="$(SSH_LIMIT=300 as_root 'cat > /etc/docker/daemon.json && systemctl restart docker &&
+        docker info --format "{{.LoggingDriver}}"' <<<'{"log-driver": "journald"}' 2>> "$OUT/$SC_ID.log")"
+    check_eq "control: with journald and no log-opts in daemon.json, Docker restarts and logs to journald" "$got" journald
+    sum="$(as_root 'sha256sum < /etc/docker/daemon.json' < /dev/null)"
+    run_prep docker-journald --config "$VM_CFG" --yes --only docker; rc=$?
+    check_eq "the docker step with the journald driver exits 0" "$rc" 0
+    if [[ -n "$PREP_JSON" ]]; then
+        got="$(jq -r '.steps[] | select(.name == "docker") | "\(.result) \(.details)"' "$PREP_JSON" 2>/dev/null)"
+        [[ $got == "already_ok "*"log driver journald: rotation is left to it"* ]]
+        check "the docker step changes nothing and leaves rotation to journald" $? "${got:0:300}"
+    else
+        check "the run writes a JSON report" 1
+    fi
+    check_eq "daemon.json is unchanged" "$(as_root 'sha256sum < /etc/docker/daemon.json' < /dev/null)" "$sum"
+    as_root '! grep -qE "max-(size|file)" /etc/docker/daemon.json' < /dev/null
+    check "daemon.json has no max-size or max-file" $?
+    got="$(as_root 'systemctl is-active docker; docker info --format "{{.LoggingDriver}}"' < /dev/null 2>&1 | paste -sd' ')"
+    check_eq "Docker is still active after the step, and logs to journald" "$got" "active journald"
+    run_audit docker-journald
+    if [[ -n "$AUDIT_JSON" ]]; then
+        st="$(audit_status dock.log_rotation)"; msg="$(audit_message dock.log_rotation)"
+        [[ $st == PASS && $msg == "journald driver: the journal limits its own size"* ]]
+        check "dock.log_rotation passes: the journal limits its own size" $? "$st: ${msg:0:300}"
+    else
+        check "the audit writes a JSON report" 1
+    fi
+
+    # journald with max-size: Docker would not start with this file, so it is not restarted here and keeps
+    # the file above. The step must fail with the to-do and leave the file; the audit must FAIL.
+    as_root 'cat > /etc/docker/daemon.json' <<<'{"log-driver": "journald", "log-opts": {"max-size": "10m"}}'
+    check "a daemon.json of journald with max-size is in place (Docker not restarted)" $?
+    sum="$(as_root 'sha256sum < /etc/docker/daemon.json' < /dev/null)"
+    run_prep docker-refused --config "$VM_CFG" --yes --only docker; rc=$?
+    check_eq "the docker step with journald and max-size exits 1" "$rc" 1
+    if [[ -n "$PREP_JSON" ]]; then
+        got="$(jq -r '.steps[] | select(.name == "docker") | .result' "$PREP_JSON" 2>/dev/null)"
+        check_eq "the docker step reports FAILED" "$got" failed
+        got="$(jq -r --arg f "$fix" '[.todo[] | select(contains($f))] | length' "$PREP_JSON" 2>/dev/null)"
+        check_eq "the run's to-do gives the command that removes max-size and max-file (DOCKER_LOG_OPTS_FIX), once" "$got" 1
+    else
+        check "the run writes a JSON report" 1
+    fi
+    check_eq "daemon.json is left as it is" "$(as_root 'sha256sum < /etc/docker/daemon.json' < /dev/null)" "$sum"
+    check_eq "Docker is still active (the step did not restart it)" "$(as_root 'systemctl is-active docker' < /dev/null 2>&1)" active
+    run_audit docker-refused
+    if [[ -n "$AUDIT_JSON" ]]; then
+        st="$(audit_status dock.log_rotation)"; msg="$(audit_message dock.log_rotation)"
+        [[ $st == FAIL && $msg == *"for the journald log driver, which refuses them: Docker will not start"* ]]
+        check "dock.log_rotation fails: journald refuses max-size, Docker will not start" $? "$st: ${msg:0:300}"
+        got="$(jq -r '[.checks[] | select(.id == "dock.log_rotation") | .fix] | first // ""' "$AUDIT_JSON")"
+        [[ $got == "$fix" ]]; check "its fix is the to-do's command" $? "${got:0:300}"
+    else
+        check "the audit writes a JSON report" 1
+    fi
+    # The to-do's command, run as root (its sudo calls do nothing more): max-size goes, Docker restarts with journald
+    SSH_LIMIT=300 as_root "$fix" < /dev/null 2>&1 | log_to > /dev/null
+    check "the to-do's command runs" "${PIPESTATUS[0]}"
+    got="$(as_root 'grep -cE "max-(size|file)" /etc/docker/daemon.json; systemctl is-active docker
+        docker info --format "{{.LoggingDriver}}"' < /dev/null 2>&1 | paste -sd' ')"
+    check_eq "after it, daemon.json has no max-size and Docker runs with journald" "$got" "0 active journald"
+
+    # Back to the prepared daemon.json; Docker restarts with it
+    got="$(SSH_LIMIT=300 as_root "cp -p $saved /etc/docker/daemon.json && rm -f $saved /etc/docker/daemon.json.bak &&
+        systemctl restart docker && sha256sum < /etc/docker/daemon.json && docker info --format '{{.LoggingDriver}}'" \
+        < /dev/null 2>> "$OUT/$SC_ID.log" | paste -sd' ')"
+    check_eq "the prepared daemon.json is back, and Docker restarts with it" "$got" "$sum0 $driver0"
+    # Docker's restarts keep the rules ufw-docker and the CrowdSec bouncer put in DOCKER-USER
+    chain="$(as_root 'for i in $(seq 1 15); do iptables -S DOCKER-USER | grep -q CROWDSEC && break; sleep 2; done
+        iptables -S DOCKER-USER' < /dev/null)"
+    printf 'DOCKER-USER after Docker restarts:\n%s\n' "$chain" >> "$OUT/$SC_ID.log"
+    grep -q -- '-j ufw-user-forward' <<<"$chain"
+    check "after Docker's restarts, DOCKER-USER still sends traffic through UFW (ufw-docker)" $? "$(head -c 300 <<<"$chain")"
+    grep -q CROWDSEC <<<"$chain"
+    check "after Docker's restarts, DOCKER-USER still goes through CrowdSec" $? "$(head -c 300 <<<"$chain")"
+    if as_root 'ip6tables -S DOCKER-USER >/dev/null 2>&1' < /dev/null; then
+        as_root 'ip6tables -S DOCKER-USER | grep -q -- "-j ufw6-user-forward"' < /dev/null
+        check "after Docker's restarts, the IPv6 DOCKER-USER chain still sends traffic through UFW" $?
+    fi
+    finish
+}
+
 sc_openship_paths() {
     begin openship-paths
     local rc cfg=/var/tmp/e2e/openship.cfg rules got p bad n
@@ -1026,6 +1215,7 @@ sc_audit_rebooted() {
     begin audit-rebooted
     local rc msg
     wait_services
+    catch_up_security
     run_audit rebooted; rc=$?
     check_audit_clean "$rc"
     check_regressions

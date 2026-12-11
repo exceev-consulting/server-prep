@@ -16,6 +16,17 @@ Highlights of each release. The full list of merged pull requests is in each
   the IPv6 `DOCKER-USER` chain (`ip6tables`) when it exists: the step fails with a to-do when the IPv6 rules are not
   loaded, and the audit shows FAIL when a Docker network has IPv6, or WARN when none has one yet. A server that passed
   before can now get this FAIL, and the audit then exits with 1.
+- Fix: rkhunter warned on every scan of a clean server, and the daily Telegram report's `rkhunter warnings` grew all
+  week. Its settings now allow the hidden files systemd keeps in `/etc` (`/etc/.updated`,
+  `/etc/.resolv.conf.systemd-resolved.bak`), and set `ALLOW_SSH_ROOT_USER` to the value of the last `PermitRootLogin`
+  line of `/etc/ssh/sshd_config`, the only file rkhunter reads it from: `prohibit-password` with server-prep's root
+  access block for the panel, `unset` when there is no line. A `PermitRootLogin yes` line there still warns, and the
+  audit says to comment it out. The report now counts the warnings of the last scan, not of every scan
+  appended to `/var/log/rkhunter.log` since the weekly log rotation. A new audit check, `mon.rkhunter_config`, warns
+  when rkhunter's settings make every scan warn. On a server prepared earlier, run
+  `sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only rkhunter,telegram --yes` (the telegram step
+  skips itself without Telegram alerts, and keeps the bot token); after adding a panel with `--only ssh`, re-run
+  `--only rkhunter` too.
 - Fix: a firewall re-run only added rules, so tightening the answers left the old ones open: an address removed from
   `ADMIN_IPS` could still log in over SSH, SSH stayed open to everyone after a first run without sources, 80/443 stayed
   open after `EXPOSE_WEB` went from yes to no, and removed `EXTRA_PORTS` stayed open. The firewall step now adds the
@@ -58,6 +69,12 @@ Highlights of each release. The full list of merged pull requests is in each
   60 s later, only for those two errors, and the run shows a warning before each new try. When the third try fails
   too, the run warns to re-run the step later and the step fails as before (the `docker` and `cloudflared` steps go
   on with the package lists already on the server, as before).
+- Fix: the `update` step failed with `full-upgrade failed` when a mirror answered `404  Not Found` for a package its
+  index listed (`E: Unable to fetch some archives`), as Ubuntu's security mirror did for a package replaced after the
+  index was read ([#240](https://github.com/exceev-consulting/server-prep/issues/240)). The upgrade and most package
+  installs of the steps now wait 30 s, read the package lists again and try once more, only when a download failed.
+  When the second try fails too, the run warns to re-run the step later and the step fails as before. It never uses
+  `--fix-missing`, which would leave that package (often a security update) out and still pass.
 - Security: `server-prep.sh --yes` answered yes to every question, even the safety ones whose default is no, and
   closed the old SSH port without any login test ([#65](https://github.com/exceev-consulting/server-prep/issues/65)).
   It went on with the SSH step when the admin had no SSH key (only the console could log in afterwards), restarted

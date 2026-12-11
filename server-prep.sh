@@ -867,6 +867,7 @@ STEP_IDS=(); STEP_NAMES=(); STEP_RESULTS=(); STEP_DETAILS=()
 CHANGED_FILES=(); NEW_FILES=(); MANUAL_TODO=()
 STEP_CHANGED=0
 STEP_NOTES=""
+CURRENT_STEP=""   # the name of the step run_step is running, for the re-run commands of warnings
 
 note()    { STEP_NOTES+="${STEP_NOTES:+; }$*"; log "NOTE: $*"; }
 changed() { STEP_CHANGED=1; }
@@ -922,10 +923,49 @@ pkg_install() {   # install missing packages only
     for p in "$@"; do pkg_installed "$p" || missing+=("$p"); done
     [[ ${#missing[@]} -eq 0 ]] && return 0
     info "installing: ${missing[*]}"
-    run apt-get install "${APT_OPTS[@]}" --no-install-recommends "${missing[@]}" || return 1
+    apt_get install --no-install-recommends "${missing[@]}" || return 1
     changed
 }
 pkg_available() { apt-cache show "$1" >/dev/null 2>&1; }
+
+# log_size: the size of the log in bytes. log_says FROM ERE: true when a line written to the log after its
+# first FROM bytes matches ERE. run writes the output of each command to the log, so this reads back the
+# messages of the commands run since log_size was taken.
+log_size() { wc -c 2>/dev/null <"$LOG_FILE" || echo 0; }
+log_says() { tail -c "+$(($1 + 1))" "$LOG_FILE" 2>/dev/null | grep -qE "$2"; }
+
+# apt_get COMMAND [ARGS...]: `apt-get COMMAND "${APT_OPTS[@]}" ARGS...` (full-upgrade, install) through run,
+# tried once more when apt could not download a package that its lists name: "Failed to fetch ... 404  Not
+# Found", then "Unable to fetch some archives". A mirror out of sync, or a package replaced after the lists
+# were read, gives that (security.ubuntu.com, issue #240): apt_update reads the lists again APT_GET_WAIT
+# seconds later, and the second try asks for the files the mirror serves now. apt prints "Unable to fetch
+# some archives" after any failed download (DNS failure, timeout), so those get the second try too. apt stops
+# before it installs anything when a download fails, so a second try is safe. Never --fix-missing: it would
+# leave that package (often a security update) out and still exit 0. apt runs in the C locale so its messages
+# read the same in every language, as in apt_update. Returns the status of the last try. It adds no step note,
+# only a warning when the second try fails the same way: the caller says what failed.
+APT_GET_WAIT=30
+APT_FETCH_FAILED='^(E|Error): (Unable to fetch some archives|Failed to fetch .*404 +Not Found)'
+apt_get() {
+    local cmd="$1" from rc
+    shift
+    from="$(log_size)"
+    LC_ALL=C run apt-get "$cmd" "${APT_OPTS[@]}" "$@"; rc=$?
+    [[ $rc -eq 0 ]] && return 0
+    log_says "$from" "$APT_FETCH_FAILED" || return "$rc"
+    warn "apt-get ${cmd}: a package could not be downloaded (mirror out of sync, or network problem?), reading the package lists again in ${APT_GET_WAIT} s and trying once more"
+    sleep "$APT_GET_WAIT"
+    apt_update || warn "apt-get update failed, trying again with the lists already on the server"
+    from="$(log_size)"
+    LC_ALL=C run apt-get "$cmd" "${APT_OPTS[@]}" "$@"; rc=$?
+    if [[ $rc -eq 0 ]]; then
+        info "apt-get ${cmd} passed on try 2"
+        return 0
+    fi
+    log_says "$from" "$APT_FETCH_FAILED" \
+        && warn "apt-get ${cmd}: a package still could not be downloaded after the lists were read again (mirror out of sync, or network problem?): re-run this step later: sudo ./server-prep.sh --config ${CONF_DIR}/server-prep.conf --only ${CURRENT_STEP:-<step>}"
+    return "$rc"
+}
 
 # apt_update: `apt-get update` through run, tried again when apt says an index changed while it was downloaded:
 # "Mirror sync in progress?" (its size does not match the Release file) or "Hash Sum mismatch". A mirror being
@@ -940,14 +980,13 @@ APT_UPDATE_WAITS=(30 60)
 apt_update() {
     local from rc try=1 wait
     for wait in "${APT_UPDATE_WAITS[@]}" last; do
-        from="$(wc -c 2>/dev/null <"$LOG_FILE" || echo 0)"
+        from="$(log_size)"
         LC_ALL=C run apt-get -o DPkg::Lock::Timeout=600 update -q; rc=$?
         if [[ $rc -eq 0 ]]; then
             [[ $try -gt 1 ]] && info "apt-get update passed on try ${try}"
             return 0
         fi
-        tail -c "+$((from + 1))" "$LOG_FILE" 2>/dev/null | grep -qE 'Mirror sync in progress|Hash Sum mismatch' \
-            || return "$rc"
+        log_says "$from" 'Mirror sync in progress|Hash Sum mismatch' || return "$rc"
         if [[ $wait == last ]]; then
             warn "apt-get update: an index still changed while it was downloaded after ${try} tries (mirror sync in progress?): if this step fails, re-run it later"
             return "$rc"
@@ -1080,8 +1119,9 @@ run_step() {
     local name="$1" label="$2" fn="$3" rc
     step_selected "$name" || return 0
     title "$label"
-    STEP_CHANGED=0; STEP_NOTES=""
+    STEP_CHANGED=0; STEP_NOTES=""; CURRENT_STEP="$name"
     "$fn"; rc=$?
+    CURRENT_STEP=""
     local res
     case $rc in
         0)  [[ $STEP_CHANGED -eq 1 ]] && res="CHANGED" || res="OK (already)" ;;
@@ -1584,7 +1624,7 @@ step_update() {
     n=$(apt-get -s dist-upgrade 2>/dev/null | grep -c '^Inst ' || true)
     if [[ $n -gt 0 ]]; then
         info "upgrading ${n} package(s)"
-        run apt-get "${APT_OPTS[@]}" full-upgrade || { note "full-upgrade failed"; return 1; }
+        apt_get full-upgrade || { note "full-upgrade failed"; return 1; }
         note "${n} package(s) upgraded"; changed
     else
         note "already up to date"
@@ -1819,18 +1859,27 @@ crowdsec_in_docker_user() {   # false when the CrowdSec bouncer should filter DO
     iptables -S DOCKER-USER 2>/dev/null | grep -qi crowdsec
 }
 
+# strip_rule_comments: reads `iptables -S` output on stdin and removes the quoted strings (rule
+# comments). Keep the sed the same as in docker_user_filtered (server-audit.sh), so the step and the
+# audit read the chain the same way.
+strip_rule_comments() {
+    sed -E 's/"([^"\\]|\\.)*"//g'
+}
+
 # ufw_docker_missing: prints the families (IPv4, IPv6) whose live DOCKER-USER chain does not jump to
 # ufw-docker's rules, nothing when they all do. ufw-docker's IPv6 block (after6.rules) uses other
 # names: ufw6-user-forward. IPv6 counts only when ip6tables has a DOCKER-USER chain: Docker creates
 # it when it manages ip6tables (the default since Docker 27), and forwards ports published on a
 # network with IPv6 through it. UFW loads after6.rules only with IPV6=yes in /etc/default/ufw.
-# The jump is matched as the audit's docker_user_filtered does, so a -custom chain does not count.
+# The jump is matched as the audit's docker_user_filtered does: quoted rule comments are left out
+# first, so a comment that holds "-j ufw-user-forward" does not count, nor does a -custom chain.
 ufw_docker_missing() {
-    local miss="" rules6
-    iptables -S DOCKER-USER 2>/dev/null | grep -qE -- '^-A DOCKER-USER( .*)? -j ufw-user-forward( |$)' || miss="IPv4"
-    if have ip6tables && rules6=$(ip6tables -S DOCKER-USER 2>/dev/null) \
-        && ! grep -qE -- '^-A DOCKER-USER( .*)? -j ufw6-user-forward( |$)' <<<"$rules6"; then
-        miss+="${miss:+ and }IPv6"
+    local miss="" rules
+    rules=$(iptables -S DOCKER-USER 2>/dev/null | strip_rule_comments)
+    grep -qE -- '^-A DOCKER-USER( .*)? -j ufw-user-forward( |$)' <<<"$rules" || miss="IPv4"
+    if have ip6tables && rules=$(ip6tables -S DOCKER-USER 2>/dev/null); then
+        rules=$(strip_rule_comments <<<"$rules")
+        grep -qE -- '^-A DOCKER-USER( .*)? -j ufw6-user-forward( |$)' <<<"$rules" || miss+="${miss:+ and }IPv6"
     fi
     printf '%s' "$miss"
 }
@@ -4204,19 +4253,48 @@ cron_daemon() {   # cron_daemon: true when a cron daemon of CRON_DAEMONS is inst
     return 1
 }
 
+# rkhunter_ssh_root_user [SSHD_CONFIG]: the ALLOW_SSH_ROOT_USER value for rkhunter.conf.local. rkhunter 1.4.6
+# reads PermitRootLogin only from the main sshd_config, never from sshd_config.d/, and warns on every scan when
+# its last line there differs from ALLOW_SSH_ROOT_USER, or when there is none and the value is not "unset".
+# So the value is the one of that last line, read as rkhunter reads it (issue #257): prohibit-password with
+# the panel's root access block (write_sshd_config puts it at the end of the file), the image's or the
+# operator's own value without it (a stock "PermitRootLogin no"), "unset" when there is no line. A "yes"
+# line, or a value sshd does not take, gives "unset" too, so rkhunter keeps warning about it (the audit's fix
+# hint says to comment it out). It reads the file, not ROOT_SOURCES: the ssh step may be skipped, and
+# --only rkhunter does not call compute_root_sources. server-audit.sh (mon.rkhunter_config) checks what
+# rkhunter will see.
+rkhunter_ssh_root_user() {
+    local v
+    v=$(grep -is '^[[:space:]]*PermitRootLogin[[:space:]=]' "${1:-/etc/ssh/sshd_config}" | tail -n 1 |
+        sed -E 's/^[[:space:]]*[^[:space:]=]*[[:space:]]*=*[[:space:]]*([^[:space:]#]*).*$/\1/' |
+        tr '[:upper:]' '[:lower:]')
+    case $v in
+        no | prohibit-password | without-password | forced-commands-only) ;;
+        *) v='unset' ;;
+    esac
+    printf '%s\n' "$v"
+}
+
 step_rkhunter() {
     yes_ "$INSTALL_RKHUNTER" || return $SKIP_RC
     pkg_install rkhunter || return 1
-    local f=/etc/default/rkhunter
+    local f=/etc/default/rkhunter root_user
     set_kv "$f" CRON_DAILY_RUN '"true"' '='
     set_kv "$f" CRON_DB_UPDATE '"false"' '='
     set_kv "$f" APT_AUTOGEN '"true"' '='
-    write_file /etc/rkhunter.conf.local 644 <<'EOF'
+    # Read from the file as it is now: in a --dry-run of a first run, the ssh step has not written the panel's
+    # block yet, so the preview can show "unset" where the real run writes prohibit-password.
+    root_user="$(rkhunter_ssh_root_user /etc/ssh/sshd_config)"
+    # ALLOWHIDDENFILE: systemd's stamp file (systemd-update-done.service) and the copy of resolv.conf that
+    # systemd-resolved keeps, on the Debian and Ubuntu images. rkhunter takes a path that does not exist.
+    write_file /etc/rkhunter.conf.local 644 <<EOF
 # Managed by server-prep.sh
 UPDATE_MIRRORS=0
 MIRRORS_MODE=1
 WEB_CMD=""
-ALLOW_SSH_ROOT_USER=prohibit-password
+ALLOW_SSH_ROOT_USER=${root_user}
+ALLOWHIDDENFILE=/etc/.updated
+ALLOWHIDDENFILE=/etc/.resolv.conf.systemd-resolved.bak
 PKGMGR=DPKG
 EOF
     run rkhunter --propupd --nocolors
@@ -4454,7 +4532,8 @@ reboot=$([ -f /var/run/reboot-required ] && echo "YES" || echo "no")
 f2b=$(fail2ban-client status sshd 2>/dev/null | awk -F: '/Total banned/{gsub(/ /,"",$2);print $2}')
 cs=$(cscli decisions list -o raw 2>/dev/null | tail -n +2 | wc -l)
 failed=$(systemctl --failed --no-legend | awk '{print $2}' | tr '\n' ' ')
-rk=$([ -r /var/log/rkhunter.log ] && grep -c 'Warning:' /var/log/rkhunter.log || true)
+# rkhunter's cron job appends to its log (--appendlog) until the weekly logrotate: count the last scan only
+rk=$([ -r /var/log/rkhunter.log ] && awk '/Info: Start date is/ {n = 0} /Warning:/ {n++} END {print n + 0}' /var/log/rkhunter.log)
 aide=$(journalctl -u dailyaidecheck --since "24 hours ago" 2>/dev/null | grep -oE '(added|removed|changed) entries: [0-9]+' | tr '\n' ' ')
 logins=$(journalctl --since "24 hours ago" SYSLOG_IDENTIFIER=sshd SYSLOG_IDENTIFIER=sshd-session 2>/dev/null | grep -c 'Accepted publickey')
 ctr=$(docker ps -q 2>/dev/null | wc -l)

@@ -36,7 +36,7 @@ window.SERVER_PREP_DATA = {
       "name": "docker",
       "title": "Docker CE",
       "gate": "INSTALL_DOCKER",
-      "details": "Docker CE from the official download.docker.com repo if missing (key fingerprint checked, pinned at 900; a Docker CE already installed from that repo gets the same check), container log rotation"
+      "details": "Docker CE from the official download.docker.com repo if missing (key fingerprint checked, pinned at 900; a Docker CE already installed from that repo gets the same check), container log rotation (10m x 3) added only for the `json-file` (default) and `local` log drivers; another driver (`journald`...) is left as it is"
     },
     {
       "name": "firewall",
@@ -102,13 +102,13 @@ window.SERVER_PREP_DATA = {
       "name": "rkhunter",
       "title": "rkhunter",
       "gate": "INSTALL_RKHUNTER",
-      "details": "rootkit scan + file-integrity baseline, daily (rkhunter runs from cron, or from `server-prep-rkhunter.timer` on a server without cron, such as Debian's cloud images); with `PANEL=openship`, AIDE leaves out Openship's deploy files (`/var/lib/openship` except its SSH keys, the OpenResty configs, certbot's certificates)"
+      "details": "rootkit scan + file-integrity baseline, daily (rkhunter runs from cron, or from `server-prep-rkhunter.timer` on a server without cron, such as Debian's cloud images; its settings allow systemd's hidden files in `/etc` and match the `PermitRootLogin` line rkhunter reads in `sshd_config`); with `PANEL=openship`, AIDE leaves out Openship's deploy files (`/var/lib/openship` except its SSH keys, the OpenResty configs, certbot's certificates)"
     },
     {
       "name": "aide",
       "title": "AIDE",
       "gate": "INSTALL_AIDE",
-      "details": "rootkit scan + file-integrity baseline, daily (rkhunter runs from cron, or from `server-prep-rkhunter.timer` on a server without cron, such as Debian's cloud images); with `PANEL=openship`, AIDE leaves out Openship's deploy files (`/var/lib/openship` except its SSH keys, the OpenResty configs, certbot's certificates)"
+      "details": "rootkit scan + file-integrity baseline, daily (rkhunter runs from cron, or from `server-prep-rkhunter.timer` on a server without cron, such as Debian's cloud images; its settings allow systemd's hidden files in `/etc` and match the `PermitRootLogin` line rkhunter reads in `sshd_config`); with `PANEL=openship`, AIDE leaves out Openship's deploy files (`/var/lib/openship` except its SSH keys, the OpenResty configs, certbot's certificates)"
     },
     {
       "name": "endlessh",
@@ -733,7 +733,7 @@ window.SERVER_PREP_DATA = {
     }
   ],
   "audit": {
-    "checks": 66,
+    "checks": 67,
     "sections": [
       {
         "key": "system",
@@ -1125,6 +1125,14 @@ window.SERVER_PREP_DATA = {
           {
             "id": "mon.rkhunter",
             "title": "rkhunter",
+            "statuses": [
+              "PASS",
+              "WARN"
+            ]
+          },
+          {
+            "id": "mon.rkhunter_config",
+            "title": "rkhunter settings",
             "statuses": [
               "PASS",
               "WARN"

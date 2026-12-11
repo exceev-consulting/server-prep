@@ -449,6 +449,13 @@ expect_missing 'IPv6 rules only' "$EMPTY" "$UFW6" 'IPv4'
 expect_missing 'no rules in either chain' "$EMPTY" "$EMPTY" 'IPv4 and IPv6'
 expect_missing 'jumps to -custom chains only' '-A DOCKER-USER -j ufw-user-forward-custom' \
     '-A DOCKER-USER -j ufw6-user-forward-custom' 'IPv4 and IPv6'
+# A quoted rule comment is left out, as in the audit: only the real jump counts.
+expect_missing 'the jump only inside a rule comment' \
+    '-A DOCKER-USER -m comment --comment "see -j ufw-user-forward here" -j RETURN' \
+    '-A DOCKER-USER -m comment --comment "see -j ufw6-user-forward here" -j RETURN' 'IPv4 and IPv6'
+expect_missing 'a rule comment before the real jumps' \
+    '-A DOCKER-USER -m comment --comment "ufw-docker \"v4\"" -j ufw-user-forward' \
+    '-A DOCKER-USER -m comment --comment "ufw-docker" -j ufw6-user-forward' ''
 DOCKER_USER_RULES=""; DOCKER_USER_RULES6=""
 unset UFW4 UFW6 EMPTY
 
@@ -743,10 +750,15 @@ bash "$SCRIPT_DIR/tests/ssh-login-check.sh" || exit 1
 bash "$SCRIPT_DIR/tests/openship-aide-auditd.sh" || exit 1
 # ... and rkhunter's daily scan on a server without cron: the timer and the audit's mon.rkhunter (issue #256).
 bash "$SCRIPT_DIR/tests/rkhunter-daily.sh" || exit 1
+# ... and the warnings rkhunter gave on every scan of a clean server: rkhunter.conf.local, the daily report's
+# count of the last scan and the audit's mon.rkhunter_config (issue #257).
+bash "$SCRIPT_DIR/tests/rkhunter-noise.sh" || exit 1
 # ... and the label taxonomy check on .github/labels.yml (issue #24).
 bash "$SCRIPT_DIR/tests/labels.sh" || exit 1
 # ... and the e2e scenario prep-rerun on fake second runs: package upgrades alone pass (issue #207).
 bash "$SCRIPT_DIR/tests/e2e-prep-rerun.sh" || exit 1
+# ... and the e2e audits' catch-up of security updates published while the tests run (issue #246).
+bash "$SCRIPT_DIR/tests/e2e-security-updates.sh" || exit 1
 # ... and how the e2e harness picks its cloud image: Debian's dated build folders (issue #212).
 bash "$SCRIPT_DIR/tests/e2e-images.sh" || exit 1
 # ... and the number of audit checks that scripts/gen-data.sh writes into README.md and the wiki (issue #225).
