@@ -4615,11 +4615,11 @@ ufw_allows_port() {
 # manage refuses once UFW applies it: a deny or reject that comes first (ufw_shadowed), or one with their key
 # (ufw_held_refuses). Each as "'WANT' for IPvV (RULE)", or "'WANT' (RULE)" for a rule with its key that
 # covers both IP versions (one for a single version is named in the words that add it for that one alone,
-# with "for IPvV", as ufw_keep_held names it), ", " between them. ufw_allows_port reads "ufw status verbose", where it skips a deny of one source or network
-# (a ban looks the same): so it passed with the operator's "deny from 192.168.1.0/24" before "allow from
-# 192.168.1.50 to any port 822 proto tcp", and phase B then deleted the temporary rule of the old port, the
-# admin's only SSH opening. Reads the rule files (ufw_tuples_now): nothing from ufw_shadowed when they
-# cannot be read. Read-only.
+# with "for IPvV", as ufw_keep_held names it), ", " between them. ufw_allows_port reads "ufw status verbose",
+# where it skips a deny of one source or network (a ban looks the same): so it passed with the operator's
+# "deny from 192.168.1.0/24" before "allow from 192.168.1.50 to any port 822 proto tcp", and phase B then
+# deleted the temporary rule of the old port, the admin's only SSH opening. Reads the rule files
+# (ufw_tuples_now): nothing from ufw_shadowed when they cannot be read. Read-only.
 ufw_ssh_refused() {
     local spec c hspec hc v n rule st out=""
     ufw_wanted_rules
