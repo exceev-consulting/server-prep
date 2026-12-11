@@ -4613,20 +4613,28 @@ ufw_allows_port() {
 
 # ufw_ssh_refused: the wanted SSH rules of SSH_PORT (comments ssh*) that a rule the firewall step does not
 # manage refuses once UFW applies it: a deny or reject that comes first (ufw_shadowed), or one with their key
-# (ufw_held_refuses). Each as "'WANT' for IPvV (RULE)", or "'WANT' (RULE)" for a rule with its key, ", "
-# between them. ufw_allows_port reads "ufw status verbose", where it skips a deny of one source or network
+# (ufw_held_refuses). Each as "'WANT' for IPvV (RULE)", or "'WANT' (RULE)" for a rule with its key that
+# covers both IP versions (one for a single version is named in the words that add it for that one alone,
+# with "for IPvV", as ufw_keep_held names it), ", " between them. ufw_allows_port reads "ufw status verbose", where it skips a deny of one source or network
 # (a ban looks the same): so it passed with the operator's "deny from 192.168.1.0/24" before "allow from
 # 192.168.1.50 to any port 822 proto tcp", and phase B then deleted the temporary rule of the old port, the
 # admin's only SSH opening. Reads the rule files (ufw_tuples_now): nothing from ufw_shadowed when they
 # cannot be read. Read-only.
 ufw_ssh_refused() {
-    local spec c hspec hc v n rule out=""
+    local spec c hspec hc v n rule st out=""
     ufw_wanted_rules
     ufw_tuples_now
     while IFS=$'\t' read -r spec c hspec hc; do
         [[ -n $spec && ${c#"$UFW_TAG"} == ssh* ]] || continue
-        ufw_held_refuses "$spec" "$c" "$hspec" "$(ufw_held_state "$spec" "$hspec" "$c")" &&
+        st="$(ufw_held_state "$spec" "$hspec" "$c")"
+        ufw_held_refuses "$spec" "$c" "$hspec" "$st" || continue
+        # a rule for one IP version, in the words that add it for that one alone, as ufw_keep_held names it
+        v=""; [[ $st != 'other '* ]] || { v="${st#other }"; v="${v%% *}"; }
+        if [[ -n $v ]] && rule="$(ufw_half_spec "$hspec" "$v")"; then
+            out+="${out:+, }'${spec}' for IPv${v} (${rule})"
+        else
             out+="${out:+, }'${spec}' (${hspec})"
+        fi
     done <<<"$(ufw_added 2>/dev/null | ufw_held_rules)"
     while IFS=$'\t' read -r spec c v n rule _; do
         [[ -n $spec && ${c#"$UFW_TAG"} == ssh* ]] || continue
@@ -4707,7 +4715,7 @@ ssh_login_check() {
         elif ! ufw_allows_port "$SSH_PORT" <<<"$ufw_out"; then
             failed+=("UFW is active and no ALLOW or LIMIT rule lets port ${SSH_PORT} in, or a DENY or REJECT rule for it comes first (the firewall step adds the ALLOW or LIMIT rule)")
         elif [[ -n $(ports_except "$SSH_PORT" <<<"$SSH_OLD_PORTS") ]] && refused="$(ufw_ssh_refused)" && [[ -n $refused ]]; then
-            failed+=("UFW lets port ${SSH_PORT} in, but a UFW rule the firewall step does not manage refuses SSH rules the answers ask for there: ${refused} (the firewall step's warning and to-do name it)")
+            failed+=("UFW lets port ${SSH_PORT} in, but a UFW rule the firewall step does not manage refuses SSH rules the answers ask for there: ${refused} (the firewall step names it and gives the commands that apply the SSH rule: sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only firewall --dry-run)")
         else
             passed+=("UFW lets port ${SSH_PORT} in")
         fi
