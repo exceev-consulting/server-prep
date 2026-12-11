@@ -2402,8 +2402,9 @@ ufw_cleanup_split() {
 # ufw_ssh_ports_shown: UFW_SSH_PORTS for a message, ", " between the ports ("822, 2222")
 ufw_ssh_ports_shown() { local p="${UFW_SSH_PORTS% }"; printf '%s\n' "${p// /, }"; }
 
-# ufw_keep_why EXC: why ufw_cleanup_split keeps rules of earlier answers, for the plan: the wanted rules on
-# an SSH port that are not applied (UFW_SSH_HELD), then the exceptions (EXC, ufw_exceptions), "; " between them
+# ufw_keep_why EXC: why ufw_cleanup_split keeps rules of earlier answers, for the plan: the wanted SSH openings
+# that are not applied (UFW_SSH_HELD, ufw_ssh_opening), then the exceptions (EXC, ufw_exceptions), "; " between
+# them
 ufw_keep_why() {
     local why=""
     [[ -z $UFW_SSH_HELD ]] || why="a UFW rule the firewall step does not manage blocks ${UFW_SSH_HELD}"
@@ -2652,7 +2653,8 @@ ufw_prune_rules() {
     # The exceptions' warnings and to-dos name rules by their number in "ufw status numbered": after the
     # deletes above, which can move them up, read again (the rules kept stay, so the same exceptions). A dry
     # run deletes nothing: it reads the rule files as those deletes leave them (ufw_tuples_without), so it
-    # names the numbers the run names.
+    # names the numbers the run names, but for an IPv6 rule: "ufw status numbered" lists every IPv4 rule
+    # first, so each IPv4 rule the run adds moves it down one, and the dry run adds none.
     if [[ -n $exc && $DRY_RUN -eq 0 && $n -gt 0 ]]; then
         ufw_tuples_now
         exc="$(ufw_exceptions "$(ufw_added 2>/dev/null | ufw_stale_rules "$keep_temp")")"
@@ -2780,7 +2782,8 @@ ufw_tuples_now() {
 # UFW_DEL of ufw_cleanup_split), as the rule files are once the firewall step has deleted them: ufw deletes a
 # rule by its words and comment (ufw_tuple_command and its comment), its copy for the other IP version too.
 # For a dry run, which deletes nothing: the numbers its warnings and to-dos name (ufw_numbered) are then the
-# ones the run names after its deletes. A rule without a comment is never one of them, so a block list of the
+# ones the run names after its deletes, but for an IPv6 rule, which each IPv4 rule the run adds moves down one
+# ("ufw status numbered" lists every IPv4 rule first): the run's adds are not counted. A rule without a comment is never one of them, so a block list of the
 # operator's is not rewritten into commands.
 ufw_tuples_without() {
     local line ver act route log proto dport dst sport src dir fin fout dapp sapp c cmd out=""
@@ -4214,7 +4217,8 @@ step_firewall() {
     # the firewall step (later steps of the run can move them: the to-do says to check them there). Those
     # deletes can move the deny up, never change what it refuses: ufw_shadowed leaves the rules of earlier
     # answers out. A dry run deletes nothing: it reads the rule files as the deletes of the run leave them
-    # (ufw_tuples_without UFW_DEL), so it names the same numbers.
+    # (ufw_tuples_without UFW_DEL), so it names the same numbers, but for an IPv6 rule, which each IPv4
+    # rule the run adds moves down one ("ufw status numbered" lists every IPv4 rule first).
     if [[ -n $shadowed ]]; then
         ufw_tuples_now
         [[ $DRY_RUN -eq 1 ]] && ufw_tuples_without "$UFW_DEL"
