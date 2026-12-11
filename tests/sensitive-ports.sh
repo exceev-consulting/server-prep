@@ -95,9 +95,9 @@ declare -A XRANK=() XLABEL=()
 XPORTS=(822 8000 5432 3000 443)
 XRANK=([822]=2 [8000]=3 [5432]=1 [3000]=2 [443]=3)
 XLABEL=([822]=sshd [8000]=docker [5432]=postgres [3000]=docker [443]=docker)
-audit_case "8000 exposed by docker, 5432 firewalled, 3000 restricted" WARN "Internet-exposed: 8000 (Coolify's dashboard, docker)|"
+audit_case "8000 exposed by docker, 5432 firewalled, 3000 restricted" WARN "Internet-exposed: 8000 (usually Coolify's dashboard, docker)|"
 XRANK[5432]=3; XLABEL[5432]=""
-audit_case "8000 and 5432 exposed" WARN "Internet-exposed: 8000 (Coolify's dashboard, docker); 5432 (PostgreSQL)|"
+audit_case "8000 and 5432 exposed" WARN "Internet-exposed: 8000 (usually Coolify's dashboard, docker); 5432 (usually PostgreSQL)|"
 XRANK=([822]=2 [8000]=1 [5432]=1 [3000]=2 [443]=3)
 audit_case "only 443 exposed" PASS "None of 3000, 3306, 5432, 6001, 6002, 6379, 8000, 8086, 9200, 27017 is internet-exposed"
 XPORTS=()

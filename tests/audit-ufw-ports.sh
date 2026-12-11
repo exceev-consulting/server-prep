@@ -574,7 +574,7 @@ set_rules '22/tcp' 'ALLOW IN' 'Anywhere' '192.168.1.50 5432/tcp' 'ALLOW IN' 'Any
     '9100/tcp' 'ALLOW IN' '198.51.100.7'
 expect_exposure "public, restricted, LAN, firewalled and localhost ports" PASS \
     '2 exposed - internet-exposed: 22(sshd) 5432(postgres); firewalled: 9000(minio) 9100(node_exporter),restricted; tailnet/LAN only: 5432(postgres); localhost only: 631'
-expect_sensitive "PostgreSQL on all addresses" WARN 'Internet-exposed: 5432 (PostgreSQL, postgres)'
+expect_sensitive "PostgreSQL on all addresses" WARN 'Internet-exposed: 5432 (usually PostgreSQL, postgres)'
 # Docker ports keep their own labels and their place in the order of ss.
 DOCKER_ACTIVE=1; IS_ROOT=1; DOCKER_PROTECTED=0
 DOCKER_PS='0.0.0.0:8080->80/tcp, [::]:8080->80/tcp'

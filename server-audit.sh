@@ -1333,7 +1333,7 @@ if have ss; then
     for port in "${XPORTS[@]}"; do
         [[ ${XRANK[$port]} -eq 3 ]] && name="$(sensitive_port_name "$port")" || continue
         label="${XLABEL[$port]}"
-        SENSITIVE+=("$port ($name${label:+, $label})")
+        SENSITIVE+=("$port (usually $name${label:+, $label})")
     done
     # step: firewall
     if [[ ${#SENSITIVE[@]} -eq 0 ]]; then

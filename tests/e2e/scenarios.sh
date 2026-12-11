@@ -910,7 +910,7 @@ sc_panel_ports() {
     msg="$(audit_message net.sensitive_ports)"
     [[ "$(audit_status net.sensitive_ports)" == WARN ]]
     check "net.sensitive_ports warns once EXTRA_PORTS opens 8000" $? "$msg"
-    [[ "$msg" == *"8000 (Coolify's dashboard, docker)"* ]]
+    [[ "$msg" == *"8000 (usually Coolify's dashboard, docker)"* ]]
     check "net.sensitive_ports names 8000 and Coolify's dashboard" $? "$msg"
 
     # Back to the CI answers: the run deletes the 8000 rules
