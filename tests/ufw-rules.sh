@@ -230,6 +230,11 @@ for c in 'yes|allow 443/tcp|server-prep: https' 'yes|allow 2222/tcp|server-prep:
     got=no; ufw_ssh_opening "$spec" "$com" && got=yes
     [[ $got == "$w" ]] || fail "ufw_ssh_opening '$spec' # '$com': got $got, want $w"
 done
+# answers that take no temporary rule's place (no move of the SSH port) drop the marks of the last ones
+CURRENT_SSH_PORTS='822 '
+ufw_wanted_rules
+[[ ${#UFW_WANT_SWAP[@]} -eq 0 ]] || fail "ufw_wanted_rules: a new set of answers kept the marks of the last one: ${!UFW_WANT_SWAP[*]}"
+CURRENT_SSH_PORTS='443 2222 '
 # in either order: a temporary rule never takes the place of a permanent one
 UFW_WANT=(); UFW_WANT_KEYS=(); UFW_WANT_SWAP=()
 ufw_want ufw allow 2222/tcp comment 'server-prep: extra'
@@ -260,8 +265,6 @@ cd "$SCRIPT_DIR" || fail "cannot enter $SCRIPT_DIR"
 [[ $(wanted) == *$'\nallow */tcp#server-prep: extra\nroute allow */tcp#server-prep: docker extra' ]] ||
     fail "ufw_wanted_rules: EXTRA_PORTS='*' gave:"$'\n'"$(wanted)"
 EXTRA_PORTS=''
-ufw_wanted_rules
-[[ ${#UFW_WANT_SWAP[@]} -eq 0 ]] || fail "ufw_wanted_rules: a new set of answers kept the marks of the last one: ${!UFW_WANT_SWAP[*]}"
 pass 'ufw_wanted_rules: the temporary rules of the old port unless the answers open it (that rule is then its SSH opening), the limit rule without sources, nothing for the tunnel, no compare for a name or /0, no globbing'
 
 # --- ufw_stale_rules: the rules of earlier answers ---------------------------------------------------------
@@ -3149,6 +3152,28 @@ for ex in 2222 ''; do
 done
 CURRENT_SSH_PORTS='822 '; EXTRA_PORTS=''; PENDING=0; FAKE_UP=1
 pass "step_firewall: the rule in the place of an old SSH port's temporary rule counts as SSH's: a deny of the operator's keeps UFW off or the old rule, whatever EXPOSE_WEB and EXTRA_PORTS say"
+
+# A rule of the operator's with another key that comes before that https or extra rule (deny 443, a deny of a
+# range of ports): ufw_shadowed counts it as one that refuses that port's SSH opening (ufw_ssh_opening, not
+# the SSH comment alone), whatever EXPOSE_WEB says. With UFW off it keeps UFW off; with UFW on, an old SSH rule
+# of server-prep's on that port before it is its exception and stays (ufw_exceptions), and the step fails.
+SSH_PORT=822; ADMIN_IPS=''; PANEL_ACCESS=''; PANEL_IP=''; PENDING=1; DRY_RUN=0
+fake_v6 yes
+for c in 'yes|443|443||deny 443' 'yes|443|443||deny 400:500/tcp' 'no|2222|2222|2222|deny 2000:2300/tcp'; do
+    IFS='|' read -r web port cur ex r <<<"$c"
+    EXPOSE_WEB=$web; CURRENT_SSH_PORTS="$cur "; EXTRA_PORTS=$ex
+    FAKE4=("$r"); FAKE6=("$r"); fake_files; FAKE_UP=0
+    fw "moving SSH from $port, with UFW off and the operator's $r before the rule in the place of its temporary rule" 1
+    stays_off "moving SSH from $port, with UFW off and the operator's $r before the rule in the place of its temporary rule"
+    FAKE4=("allow from 192.168.1.50 to any port $port proto tcp comment 'server-prep: ssh admin'" "$r")
+    FAKE6=("$r"); fake_files; FAKE_UP=1
+    fw "moving SSH from $port, an old admin rule on $port before the operator's $r" 1
+    rules46 | grep -qxF "4 allow from 192.168.1.50 to any port $port proto tcp comment 'server-prep: ssh admin'" &&
+        [[ $STEP_NOTES == *'UFW rules of earlier answers kept'* ]] ||
+        fail "step_firewall moving SSH from $port, an old admin rule before the operator's $r: notes '$STEP_NOTES', rules:"$'\n'"$(rules46)"
+done
+CURRENT_SSH_PORTS='822 '; EXTRA_PORTS=''; EXPOSE_WEB=no; PENDING=0; FAKE_UP=1
+pass "step_firewall: the operator's rule with another key before the rule in the place of an old SSH port's temporary rule refuses that port's SSH opening: UFW stays off, or the old SSH rule on that port stays"
 
 # With UFW off during a move of the SSH port, the to-do that leaves UFW off never offers "sudo ufw enable"
 # because of a temporary rule of the old port: the SSH step of the same run moves SSH off that port, and
