@@ -4218,9 +4218,9 @@ step_firewall() {
     # deletes can move the deny up, never change what it refuses: ufw_shadowed leaves the rules of earlier
     # answers out. A dry run deletes nothing: it reads the rule files as the deletes of the run leave them
     # (ufw_tuples_without UFW_DEL), so it names the same numbers, but for an IPv6 rule, which each IPv4
-    # rule the run adds moves down one ("ufw status numbered" lists every IPv4 rule first).
-    if [[ -n $shadowed ]]; then
-        ufw_tuples_now
+    # rule the run adds moves down one ("ufw status numbered" lists every IPv4 rule first). When the files
+    # cannot be read again, the first result stays: it decides whether UFW is turned on below.
+    if [[ -n $shadowed ]] && ufw_tuples_now; then
         [[ $DRY_RUN -eq 1 ]] && ufw_tuples_without "$UFW_DEL"
         shadowed="$(ufw_shadowed)"
         [[ $DRY_RUN -eq 1 ]] && ufw_tuples_now

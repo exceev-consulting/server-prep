@@ -2716,6 +2716,16 @@ FAKE4=('deny from 192.168.1.0/24 to any port 822' "$LIMIT"); FAKE6=("$LIMIT"); f
 fw 'with UFW off, a deny that would refuse the admin and an old SSH rule after it' 1
 [[ $FAKE_UP -eq 0 ]] && rules46 | grep -qxF "4 $LIMIT" ||
     fail "step_firewall with UFW off and an old SSH rule after the deny: UFW up $FAKE_UP, rules:"$'\n'"$(rules46)"
+# The rule files are read again after ufw_prune_rules, for the numbers. When that read fails, the result of
+# the first read stays: UFW stays off.
+FAKE4=('deny from 192.168.1.0/24 to any port 822'); FAKE6=(); fake_files; FAKE_UP=0
+real_prune="$(declare -f ufw_prune_rules)"; real_defaults="$UFW_DEFAULTS"
+eval "real_${real_prune}"
+ufw_prune_rules() { local rc=0; real_ufw_prune_rules || rc=$?; UFW_DEFAULTS="$tmp/no-ufw/default-ufw"; return "$rc"; }
+fw 'with UFW off, a deny that would refuse the admin and rule files that cannot be read again' 1
+UFW_DEFAULTS="$real_defaults"; eval "$real_prune"; unset -f real_ufw_prune_rules
+[[ $FAKE_UP -eq 0 && " ${CALLS[*]} " != *' enable '* && $STEP_NOTES == *'UFW not enabled'* ]] ||
+    fail "step_firewall with UFW off and rule files that cannot be read again: turned UFW on, notes '$STEP_NOTES'"$'\n'"$(cat "$tmp/out")"
 FAKE_UP=1
 pass 'step_firewall: with UFW off, a deny that would refuse a wanted SSH rule keeps UFW off until the SSH rule is above it'
 
