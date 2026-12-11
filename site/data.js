@@ -36,7 +36,7 @@ window.SERVER_PREP_DATA = {
       "name": "docker",
       "title": "Docker CE",
       "gate": "INSTALL_DOCKER",
-      "details": "Docker CE from the official download.docker.com repo if missing (key fingerprint checked, pinned at 900; a Docker CE already installed from that repo gets the same check), container log rotation"
+      "details": "Docker CE from the official download.docker.com repo if missing (key fingerprint checked, pinned at 900; a Docker CE already installed from that repo gets the same check), container log rotation (10m x 3) added only for the `json-file` (default) and `local` log drivers; another driver (`journald`...) is left as it is"
     },
     {
       "name": "firewall",
