@@ -1819,6 +1819,13 @@ crowdsec_in_docker_user() {   # false when the CrowdSec bouncer should filter DO
     iptables -S DOCKER-USER 2>/dev/null | grep -qi crowdsec
 }
 
+# strip_rule_comments: reads `iptables -S` output on stdin and removes the quoted strings (rule
+# comments). Keep the sed the same as in docker_user_filtered (server-audit.sh), so the step and the
+# audit read the chain the same way.
+strip_rule_comments() {
+    sed -E 's/"([^"\\]|\\.)*"//g'
+}
+
 # ufw_docker_missing: prints the families (IPv4, IPv6) whose live DOCKER-USER chain does not jump to
 # ufw-docker's rules, nothing when they all do. ufw-docker's IPv6 block (after6.rules) uses other
 # names: ufw6-user-forward. IPv6 counts only when ip6tables has a DOCKER-USER chain: Docker creates
@@ -1828,10 +1835,10 @@ crowdsec_in_docker_user() {   # false when the CrowdSec bouncer should filter DO
 # first, so a comment that holds "-j ufw-user-forward" does not count, nor does a -custom chain.
 ufw_docker_missing() {
     local miss="" rules
-    rules=$(iptables -S DOCKER-USER 2>/dev/null | sed -E 's/"([^"\\]|\\.)*"//g')
+    rules=$(iptables -S DOCKER-USER 2>/dev/null | strip_rule_comments)
     grep -qE -- '^-A DOCKER-USER( .*)? -j ufw-user-forward( |$)' <<<"$rules" || miss="IPv4"
     if have ip6tables && rules=$(ip6tables -S DOCKER-USER 2>/dev/null); then
-        rules=$(sed -E 's/"([^"\\]|\\.)*"//g' <<<"$rules")
+        rules=$(strip_rule_comments <<<"$rules")
         grep -qE -- '^-A DOCKER-USER( .*)? -j ufw6-user-forward( |$)' <<<"$rules" || miss+="${miss:+ and }IPv6"
     fi
     printf '%s' "$miss"
