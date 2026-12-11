@@ -254,7 +254,7 @@ check_audit_clean() {   # 0 FAIL, and the checks a prepared server must pass
     for id in ssh.root_login ssh.password_auth ssh.port ssh.max_auth ssh.allow_users ssh.dropin_override fw.status \
         fw.docker_bypass net.exposure ips.fail2ban ips.crowdsec ips.crowdsec_bouncer ips.f2b_sshd_jail ips.f2b_ignoreip \
         upd.unattended upd.third_party upd.repo_keys acc.sudo_log acc.password_policy acc.password_dict kern.sysctl mon.auditd \
-        mon.rkhunter dock.log_rotation res.swap panel.root_key; do
+        mon.rkhunter mon.rkhunter_config dock.log_rotation res.swap panel.root_key; do
         st="$(audit_status "$id")"
         check_eq "$id passes" "$st" PASS
     done
@@ -509,6 +509,12 @@ sc_prep_run() {
             m=$(grep -cs "Start date" /var/log/rkhunter.log); echo $((${m:-0} - ${n:-0}))' < /dev/null 2>&1)"
         check_eq "server-prep-rkhunter.service runs one rkhunter scan (/var/log/rkhunter.log)" "$v" 1
     fi
+    # issue #257: the step's settings give no warning on a clean server. rkhunter reads PermitRootLogin only from
+    # /etc/ssh/sshd_config (here the panel's Match block), and systemd leaves hidden files in /etc.
+    v="$(SSH_LIMIT=900 as_root 'rkhunter --check --skip-keypress --report-warnings-only --nocolors 2>&1
+        echo "rkhunter exit $?"' < /dev/null 2>&1)"
+    [[ $v == *'rkhunter exit '* && $v != *'Hidden file found'* && $v != *PermitRootLogin* ]]
+    check "rkhunter --check gives no hidden-file or PermitRootLogin warning" $? "${v:0:400}"
     [[ $CHANNEL == root ]] && PREP_DONE=1
     [[ $PREP_DONE -eq 1 ]]; check "the panel key logs in as root on port 822" $?
     finish

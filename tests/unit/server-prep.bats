@@ -4,7 +4,8 @@
 # shellcheck disable=SC2034
 #
 # Unit tests of the server-prep.sh helpers: the source guard, --list-steps, yes_, step_selected,
-# valid_pubkey, write_file, set_kv, compute_root_sources, add_key, apt_update and the config loading. No root:
+# valid_pubkey, write_file, set_kv, compute_root_sources, add_key, apt_update, rkhunter_ssh_root_user and the
+# config loading. No root:
 # every file they write is under $BATS_TEST_TMPDIR, and nothing on the host changes (helpers.bash).
 #
 # Run: ./scripts/check.sh --only tests   (with the pinned bats-core), or bats tests/unit
@@ -234,6 +235,25 @@ reset_bookkeeping() {
     as_script set_kv "$f" A 2
     [[ $STEP_CHANGED -eq 0 && ${#CHANGED_FILES[@]} -eq 0 ]]
     [[ $(cat "$f") == 'A = 2' ]]
+}
+
+# --- rkhunter_ssh_root_user (rkhunter reads PermitRootLogin from the main sshd_config only) ----
+
+@test "rkhunter_ssh_root_user: the last PermitRootLogin line of sshd_config, unset without one or for yes" {
+    local f="$BATS_TEST_TMPDIR/sshd_config"
+    printf 'Include /etc/ssh/sshd_config.d/*.conf\n#PermitRootLogin prohibit-password\n' > "$f"
+    [[ $(rkhunter_ssh_root_user "$f") == unset ]]
+    # an image's own line
+    printf 'PermitRootLogin no\n' >> "$f"
+    [[ $(rkhunter_ssh_root_user "$f") == no ]]
+    # server-prep's root access block comes last
+    printf '\n# BEGIN server-prep root access\nMatch Address 203.0.113.10\n    PermitRootLogin prohibit-password\n# END server-prep root access\n' >> "$f"
+    [[ $(rkhunter_ssh_root_user "$f") == prohibit-password ]]
+    # yes: rkhunter must keep warning about it
+    printf 'PermitRootLogin yes\n' > "$f"
+    [[ $(rkhunter_ssh_root_user "$f") == unset ]]
+    # no sshd_config (no openssh-server): nothing for rkhunter to compare
+    [[ $(rkhunter_ssh_root_user "$BATS_TEST_TMPDIR/missing") == unset ]]
 }
 
 # --- compute_root_sources (the from= restriction of the panel's root key) ----------
