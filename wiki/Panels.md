@@ -62,6 +62,30 @@ sudo sshd -T -C user=root,host=x,addr=198.51.100.7 | grep permitrootlogin
 
 Expect `permitrootlogin no` (unless `198.51.100.7` is your `PANEL_IP`). For an allowed source, the answer is `permitrootlogin prohibit-password`, which means "keys only".
 
+## The server that runs the panel
+
+Prepare the panel's own server (the Coolify or Dokploy host) with server-prep too, **before** you install the panel. Its dashboard is the risk:
+
+- Whoever reaches a fresh panel's registration page first becomes its admin, with root on the server. Coolify's [installation docs](https://coolify.io/docs/get-started/installation) warn about it, and bots take over fresh Dokploy installs through their public port 3000 within minutes ([Dokploy#5156](https://github.com/Dokploy/dokploy/issues/5156)).
+- Docker publishes the dashboard on every address: Coolify on 8000 (plus 6001 for realtime and 6002 for the terminal), Dokploy on 3000. On a prepared server, ufw-docker keeps these ports closed to the internet.
+
+In this order:
+
+1. Prepare the server with server-prep. Keep these ports out of `EXTRA_PORTS`.
+2. Install the panel with its own installer.
+3. Register the first admin right away, through an SSH tunnel from your computer:
+
+   ```bash
+   ssh -p 822 -L 8000:127.0.0.1:8000 admin@web-01
+   ```
+
+   Keep that session open and browse to `http://localhost:8000`. For Dokploy, write `3000` in place of both `8000`. With Coolify, you can instead create the admin during the install with its `ROOT_USER_EMAIL` and `ROOT_USER_PASSWORD` variables (see "Root user" in its [installation docs](https://coolify.io/docs/get-started/installation)). The password then stays in your shell history: change it after the first login.
+4. Give the dashboard a domain on 443, such as `panel.example.com`, through the panel's proxy. Coolify's [Secure your server](https://coolify.io/docs/knowledge-base/how-to/secure-your-server) page and Dokploy's [production hardening guide](https://docs.dokploy.com/docs/core/guides/production-hardening) show how.
+
+Never open a dashboard or database port with `EXTRA_PORTS`: each entry is open to everyone, and its `route allow` rule lets it past ufw-docker to the containers. The run warns when `EXTRA_PORTS` holds one of their usual ports (3000, 3306, 5432, 6001, 6002, 6379, 8000, 8086, 9200, 27017), and the audit's `net.sensitive_ports` warns when one of them is internet-exposed.
+
+Two audit lines show the Dokploy takeover after the fact: `ssh.root_keys` (a key in `/root/.ssh/authorized_keys` without `from=`: the bot writes its own there) and `dock.privileged` (a privileged container: the bot deploys one that mounts `/`).
+
 ## Coolify
 
 What server-prep does for Coolify today (`PANEL=coolify`):

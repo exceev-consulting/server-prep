@@ -34,7 +34,9 @@ CLOUDFLARED_TOKEN=""                     # tunnel token (Zero Trust -> Networks 
 SSH_PORT="822"                           # < 1024 and != 22 passes the audit
 ADMIN_IPS=""                             # IPs/CIDRs allowed to SSH, e.g. "203.0.113.4 192.168.1.0/24"
 EXPOSE_WEB="no"                          # yes = open 80/443 to the internet (no when using the tunnel)
-EXTRA_PORTS=""                           # e.g. "8000/tcp 5432/tcp"
+# EXTRA_PORTS opens each port to everyone, Docker containers included: never a panel dashboard or a
+# database. Reach those through Tailscale, an SSH tunnel or a domain.
+EXTRA_PORTS=""                           # e.g. "51820/udp" (WireGuard)
 
 # --- Protection --------------------------------------------------------------
 INSTALL_FAIL2BAN="yes"

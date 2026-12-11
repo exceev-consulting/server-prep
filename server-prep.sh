@@ -49,7 +49,7 @@ CLOUDFLARED_TOKEN="${CLOUDFLARED_TOKEN:-}"
 SSH_PORT="${SSH_PORT:-822}"
 ADMIN_IPS="${ADMIN_IPS:-}"                    # IPs/CIDRs allowed to SSH (space/comma list)
 EXPOSE_WEB="${EXPOSE_WEB:-}"                  # yes/no: open 80/443 to the internet
-EXTRA_PORTS="${EXTRA_PORTS:-}"                # e.g. "8000/tcp 6001/tcp"
+EXTRA_PORTS="${EXTRA_PORTS:-}"                # open to everyone, e.g. "51820/udp" (WireGuard): never a panel dashboard or a database
 TIMEZONE="${TIMEZONE:-}"
 INSTALL_FAIL2BAN="${INSTALL_FAIL2BAN:-yes}"
 INSTALL_CROWDSEC="${INSTALL_CROWDSEC:-yes}"
@@ -284,6 +284,69 @@ valid_ip() {   # valid_ip ADDR[/PREFIX]: an IPv4 or IPv6 address or network
     return 0
 }
 
+# The usual ports of panel dashboards and databases (issue #262). Whoever reaches a fresh panel's
+# sign-up page first becomes its admin, with root on the server, and bots scan these ports all day.
+# The same list and function in server-audit.sh (net.sensitive_ports): tests/sensitive-ports.sh checks it.
+SENSITIVE_PORTS="3000 3306 5432 6001 6002 6379 8000 8086 9200 27017"
+sensitive_port_name() {   # sensitive_port_name PORT: what usually listens on a port of SENSITIVE_PORTS
+    case "$1" in
+        3000) echo "Dokploy's dashboard, or Grafana" ;;
+        3306) echo "MySQL or MariaDB" ;;
+        5432) echo "PostgreSQL" ;;
+        6001) echo "Coolify's realtime server" ;;
+        6002) echo "Coolify's terminal server" ;;
+        6379) echo "Redis" ;;
+        8000) echo "Coolify's dashboard" ;;
+        8086) echo "InfluxDB" ;;
+        9200) echo "Elasticsearch or OpenSearch" ;;
+        27017) echo "MongoDB" ;;
+        *) return 1 ;;
+    esac
+}
+
+# extra_ports_sensitive LIST: one line "ENTRY PORT NAME" for each port of SENSITIVE_PORTS that an entry
+# of LIST (EXTRA_PORTS) opens. A range counts when it holds one (7990:8010/tcp). A /udp entry never
+# does: every port of the list is TCP, and an entry without a protocol is TCP (ufw_wanted_rules).
+# An entry that is not a port or a range is left to --validate.
+extra_ports_sensitive() {
+    local item lo hi p
+    local -a list=()
+    read -rd '' -a list <<< "${1//,/ }"
+    for item in "${list[@]}"; do
+        [[ "$item" =~ ^([0-9]{1,5})(:([0-9]{1,5}))?(/(tcp|udp))?$ ]] || continue
+        [[ "${BASH_REMATCH[5]}" == udp ]] && continue
+        lo=$((10#${BASH_REMATCH[1]}))
+        hi=$((10#${BASH_REMATCH[3]:-${BASH_REMATCH[1]}}))
+        for p in $SENSITIVE_PORTS; do
+            (( p >= lo && p <= hi )) && printf '%s %s %s\n' "$item" "$p" "$(sensitive_port_name "$p")"
+        done
+    done
+    return 0
+}
+
+# extra_port_warning ENTRY PORT NAME: the warning for one line of extra_ports_sensitive, with the safe way
+# to reach the port. Only a warning: the firewall step still opens what EXTRA_PORTS asks for. An SSH_PORT or
+# ADMIN_USER that is not valid (--validate gives its own error) shows as a placeholder, never raw.
+extra_port_warning() {
+    local port="<ssh-port>" user="<admin>"
+    [[ "${SSH_PORT:-822}" =~ ^[1-9][0-9]{0,4}$ ]] && (( 10#${SSH_PORT:-822} <= 65535 )) && port="${SSH_PORT:-822}"
+    [[ "${ADMIN_USER:-admin}" =~ ^[A-Za-z_][A-Za-z0-9_.-]{0,31}$ ]] && user="${ADMIN_USER:-admin}"
+    printf 'EXTRA_PORTS has %s, which opens port %s (usually %s) to everyone, Docker containers included. Never open a panel dashboard or a database to everyone: remove it, and reach the port through Tailscale, an SSH tunnel (ssh -p %s -L %s:127.0.0.1:%s %s@<server>, then localhost:%s) or a domain on 443' \
+        "$1" "$2" "$3" "$port" "$2" "$2" "$user" "$2"
+}
+# warn_sensitive_extra: warn once for each port of SENSITIVE_PORTS that EXTRA_PORTS opens, and list them in
+# SENSITIVE_EXTRA ("8000 (Coolify's dashboard), 5432 (PostgreSQL)"). Returns 1 when there is none.
+SENSITIVE_EXTRA=""
+warn_sensitive_extra() {
+    local item port pname
+    SENSITIVE_EXTRA=""
+    while read -r item port pname; do
+        warn "$(extra_port_warning "$item" "$port" "$pname")"
+        SENSITIVE_EXTRA+="${SENSITIVE_EXTRA:+, }$port ($pname)"
+    done < <(extra_ports_sensitive "$EXTRA_PORTS")
+    [[ -n "$SENSITIVE_EXTRA" ]]
+}
+
 # validate_config FILE: check a config file in two phases and print one line per finding, then a total.
 # Phase 1 reads the text and runs nothing. Phase 2 loads the known settings in a subshell and checks them.
 validate_config() {
@@ -417,7 +480,7 @@ validate_config() {
 # validate_values: phase 2 of validate_config. A value goes into arithmetic only after it matched digits,
 # lists are split with read (no globbing) and ${!k} only reads fixed setting names.
 validate_values() {
-    local k v l item bad has_public=0 has_tunnel=0 unchecked=0 secret=0 mode
+    local k v l item bad has_public=0 has_tunnel=0 unchecked=0 secret=0 mode port pname
     local yesno="DOCKER_AUTO_UPDATE THIRD_PARTY_AUTO_UPDATE AUTO_REBOOT HEADLESS TELEGRAM_ENABLE EXPOSE_WEB"
     local -a access=() list=() bad_list=()
 
@@ -509,8 +572,12 @@ validate_values() {
     read -rd '' -a list <<< "${EXTRA_PORTS//,/ }"
     for item in "${list[@]}"; do
         [[ "$item" =~ ^([1-9][0-9]{0,4})(/(tcp|udp))?$ ]] && (( 10#${BASH_REMATCH[1]} <= 65535 )) && continue
-        vsay ERROR "$(vline EXTRA_PORTS)" "EXTRA_PORTS has $(vq "$item"): write port, port/tcp or port/udp with a port from 1 to 65535, e.g. 8000/tcp"
+        vsay ERROR "$(vline EXTRA_PORTS)" "EXTRA_PORTS has $(vq "$item"): write port, port/tcp or port/udp with a port from 1 to 65535, e.g. 51820/udp"
     done
+    # a panel dashboard or a database open to everyone: a warning, the run still opens it (issue #262)
+    while read -r item port pname; do
+        vsay WARN "$(vline EXTRA_PORTS)" "$(extra_port_warning "$item" "$port" "$pname")"
+    done < <(extra_ports_sensitive "$EXTRA_PORTS")
     [[ "$AUTO_REBOOT_TIME" =~ ^([01]?[0-9]|2[0-3]):[0-5][0-9]$ ]] ||
         vsay ERROR "$(vline AUTO_REBOOT_TIME)" "AUTO_REBOOT_TIME is $(vq "$AUTO_REBOOT_TIME"): write HH:MM, e.g. 04:00"
     [[ "$PTRACE_SCOPE" =~ ^[0-3]$ ]] ||
@@ -1368,10 +1435,17 @@ questions() {
             "  no  : apps are only reachable through the Cloudflare Tunnel (hostname -> http://localhost:80)." \
             "        Nothing is exposed on the internet - recommended behind a home box."
     ask_yn EXPOSE_WEB "Open 80/443 to the internet?" "${EXPOSE_WEB:-$def_web}"
-    explain "Other ports to open to everyone, e.g. a database you must reach from outside (5432/tcp)." \
+    explain "Other ports to open to everyone, Docker containers included, e.g. a WireGuard VPN (51820/udp)." \
+            "Never a panel dashboard or a database: reach those through Tailscale, an SSH tunnel or a domain." \
             "Format: port/proto separated by spaces. Most setups need none - keep it empty unless sure." \
             "On a re-run, the rules of ports removed here are deleted (the plan lists them)."
     ask EXTRA_PORTS "Extra ports (- = none)" "$EXTRA_PORTS" optional
+    # A panel dashboard or a database (issue #262): warn and ask once more. Enter keeps the answer, and
+    # the plan warns again.
+    if warn_sensitive_extra; then
+        explain "Change the list now (- = none), or press Enter to keep it."
+        ask EXTRA_PORTS "Extra ports (- = none)" "$EXTRA_PORTS" optional
+    fi
     # step_firewall deletes the rules server-prep added for an answer removed here, and the plan lists
     # them (#67). A run without that step leaves them open: name them (#74). cloudflared has no rule:
     # the tunnel arrives on loopback.
@@ -1528,6 +1602,10 @@ summary_and_confirm() {
   Steps ............. ${ONLY:-all}${SKIP:+ (skip: $SKIP)}
   Mode .............. $([[ $DRY_RUN == 1 ]] && echo "DRY-RUN (nothing will change)" || echo "APPLY")$([[ $ASSUME_YES -eq 1 ]] && { [[ $FORCE -eq 1 ]] && echo " | --yes --force: yes to every question" || echo " | --yes: each question's default"; })
 EOF
+    # A panel dashboard or a database in EXTRA_PORTS (issue #262): a warning and a to-do, the run goes on
+    if warn_sensitive_extra; then
+        todo "EXTRA_PORTS opens ${SENSITIVE_EXTRA} to everyone, Docker containers included. Remove these ports from EXTRA_PORTS in $CONF_DIR/server-prep.conf and re-run the firewall step, which deletes their rules: sudo ./server-prep.sh --config $CONF_DIR/server-prep.conf --only firewall --dry-run, then the same without --dry-run. Reach them through Tailscale, an SSH tunnel or a domain on 443"
+    fi
     # The rules the firewall step will delete, shown before the operator says yes (issue #67)
     if step_selected firewall && have ufw; then ufw_plan_cleanup; fi
     # --validate warns about this lockout, but the questions never run it: an answer of - at "Allowed SSH

@@ -41,7 +41,7 @@ good=(
     "SSH_PORT=822"
     "ADMIN_IPS=192.168.1.0/24 203.0.113.4 2001:db8::/32"
     "EXPOSE_WEB=yes"
-    "EXTRA_PORTS=8000/tcp 6001"
+    "EXTRA_PORTS=51820/udp 8443"
     "CROWDSEC_LAPI_PORT=8091"
     "AUTO_REBOOT=no"
     "AUTO_REBOOT_TIME=04:00"
@@ -301,6 +301,28 @@ check "$tmp/rootadmin.conf"
 [[ $status -eq 0 && $(count WARN) -eq 1 && "$out" == *"ADMIN_USER is root"* ]] ||
     fail "ADMIN_USER=root gives exit $status, want 0 and one warning"
 printf 'ok: ADMIN_USER=root gives a warning\n'
+
+# A panel dashboard or a database in EXTRA_PORTS: a warning on its line, with the port, what usually
+# listens there and the safe way, never an error (issue #262). A /udp entry and other ports give none.
+cp "$tmp/good.conf" "$tmp/panel-ports.conf"
+printf 'EXTRA_PORTS="8000/tcp 51820/udp 5432 3000/udp 8443"\n' >> "$tmp/panel-ports.conf"
+n="$(wc -l < "$tmp/panel-ports.conf")"
+check "$tmp/panel-ports.conf"
+[[ $status -eq 0 && $(count WARN) -eq 2 && $(count ERROR) -eq 0 &&
+   "$out" == *"WARN $tmp/panel-ports.conf:$n EXTRA_PORTS has 8000/tcp, which opens port 8000 (usually Coolify's dashboard) to everyone"* &&
+   "$out" == *"ssh -p 822 -L 8000:127.0.0.1:8000 admin@<server>"* &&
+   "$out" == *"WARN $tmp/panel-ports.conf:$n EXTRA_PORTS has 5432, which opens port 5432 (usually PostgreSQL)"* ]] ||
+    fail "EXTRA_PORTS with 8000/tcp and 5432 gives exit $status, want 0 and a warning for each on line $n"
+printf 'ok: a dashboard or database port in EXTRA_PORTS gives a warning on its line, not an error\n'
+# With an SSH_PORT and an ADMIN_USER that are errors, the warning's tunnel shows placeholders, not the values
+cp "$tmp/panel-ports.conf" "$tmp/panel-ports-bad.conf"
+printf 'SSH_PORT="99999"\nADMIN_USER="a@b"\n' >> "$tmp/panel-ports-bad.conf"
+check "$tmp/panel-ports-bad.conf"
+[[ $status -eq 1 && $(count ERROR) -eq 2 &&
+   "$out" == *"ssh -p <ssh-port> -L 8000:127.0.0.1:8000 <admin>@<server>"* &&
+   "$out" != *"ssh -p 99999"* && "$out" != *"a@b@<server>"* ]] ||
+    fail "EXTRA_PORTS with 8000/tcp, SSH_PORT=99999 and ADMIN_USER=a@b gives exit $status, want 1 and placeholders in the tunnel"
+printf 'ok: the tunnel of that warning never shows an SSH_PORT or ADMIN_USER that is not valid\n'
 
 # A value the file does not set has - for its line, and one line explains the -
 grep -v '^ADMIN_PUBKEY=' "$tmp/good.conf" > "$tmp/nokey.conf"

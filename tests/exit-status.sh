@@ -26,6 +26,18 @@ expect_usage_error "--config needs a value" --config
 expect_usage_error "--validate needs --config" --validate
 expect_usage_error "Cannot read" --config "$tmp" --validate   # a folder is not a config file
 
+# A panel dashboard in EXTRA_PORTS is a warning: --validate still exits 0 (issue #262)
+printf 'EXTRA_PORTS="8000/tcp"\n' > "$tmp/config"
+status=0
+out="$(env -i PATH="$PATH" HOME="${HOME:-/}" "$SCRIPT" --config "$tmp/config" --validate </dev/null 2>&1)" || status=$?
+if [[ "$status" -ne 0 || "$out" != *"WARN $tmp/config:1 EXTRA_PORTS has 8000/tcp, which opens port 8000 (usually Coolify's dashboard)"* ||
+      "$out" == *ERROR* ]]; then
+    printf 'not ok: --validate with EXTRA_PORTS="8000/tcp" exited %s, want 0 and a warning about port 8000\n' "$status"
+    printf '%s\n' "$out" >&2
+    exit 1
+fi
+printf 'ok: --validate with EXTRA_PORTS="8000/tcp" warns and exits 0\n'
+
 # A config file is read before step names are validated, so it cannot bypass the check.
 printf 'ONLY=firewal\n' > "$tmp/config"
 expect_usage_error "Unknown step: firewal" --config "$tmp/config"
@@ -704,6 +716,8 @@ bash "$SCRIPT_DIR/tests/preconfig-network.sh" || exit 1
 
 # ... and the --validate test on a good config and broken ones (issue #17).
 bash "$SCRIPT_DIR/tests/validate-config.sh" || exit 1
+# ... and the EXTRA_PORTS warnings and net.sensitive_ports (issue #262).
+bash "$SCRIPT_DIR/tests/sensitive-ports.sh" || exit 1
 # ... and the saved answers: a re-run from them repeats the first run, - empties an answer (issue #74).
 bash "$SCRIPT_DIR/tests/saved-answers.sh" || exit 1
 # ... and the audit's UFW port matcher test (issue #78).

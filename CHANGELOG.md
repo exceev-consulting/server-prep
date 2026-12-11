@@ -5,6 +5,16 @@ Highlights of each release. The full list of merged pull requests is in each
 
 ## [Unreleased]
 
+- Fix: the `EXTRA_PORTS` example (`"8000/tcp 5432/tcp"` in `server-prep.conf.example`, `8000/tcp` in the `--validate`
+  message) told people to open Coolify's dashboard and PostgreSQL to everyone, and each entry also lets the port past
+  ufw-docker to the containers. The example is now `"51820/udp"` (WireGuard), with a line that says never to open a
+  panel dashboard or a database. `--validate`, the `EXTRA_PORTS` question and the plan warn when `EXTRA_PORTS` holds a
+  usual dashboard or database port (3000, 3306, 5432, 6001, 6002, 6379, 8000, 8086, 9200, 27017, or a range that holds
+  one), name what usually listens there and give the safe way: Tailscale, an SSH tunnel or a domain on 443. It is only
+  a warning: a `--yes` run goes on and the rules stay as the answers ask. A new audit check, `net.sensitive_ports`,
+  warns when one of these ports is internet-exposed. The wiki's Panels page has a new part, "The server that runs the
+  panel": prepare it first, install the panel, register the first admin at once through an SSH tunnel, then give the
+  dashboard a domain.
 - Fix: on Debian 12 and 13 cloud servers, rkhunter never scanned: its package starts the daily scan from cron only,
   and those images have no cron. On a server without cron, the rkhunter step now adds `server-prep-rkhunter.timer`,
   which runs the same daily scan (skipped once cron is installed). The audit (`mon.rkhunter`) now passes only when a

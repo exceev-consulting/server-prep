@@ -17,6 +17,7 @@ prep-rerun|server-prep|Second run changes nothing
 dokploy-overrides|server-prep|The files of the Dokploy Security dialog: the audit and the SSH step warn, the ips step restores the whitelist
 firewall-rerun|firewall|Firewall re-run with other answers: only the rules they ask for stay
 docker-log-driver|server-prep|Docker log driver journald: the docker step adds no rotation and Docker keeps running; with max-size it fails
+panel-ports|firewall|A panel dashboard port in EXTRA_PORTS: the run and the audit warn
 openship-paths|server-prep|PANEL=openship: AIDE skips the deploy files, auditd watches the SSH keys
 reboot|reboot|Reboot: SSH comes back on 822 and the settings stay
 audit-rebooted|audit|Audit after the reboot: still 0 FAIL
@@ -254,7 +255,7 @@ check_audit_clean() {   # 0 FAIL, and the checks a prepared server must pass
     check_eq "0 FAIL" "$(jq .summary.fail "$AUDIT_JSON")" 0
     check_eq "the audit exits 0" "$1" 0
     for id in ssh.root_login ssh.password_auth ssh.port ssh.max_auth ssh.allow_users ssh.dropin_override fw.status \
-        fw.docker_bypass net.exposure ips.fail2ban ips.crowdsec ips.crowdsec_bouncer ips.f2b_sshd_jail ips.f2b_ignoreip \
+        fw.docker_bypass net.exposure net.sensitive_ports ips.fail2ban ips.crowdsec ips.crowdsec_bouncer ips.f2b_sshd_jail ips.f2b_ignoreip \
         upd.unattended upd.third_party upd.repo_keys acc.sudo_log acc.password_policy acc.password_dict kern.sysctl mon.auditd \
         mon.rkhunter mon.rkhunter_config dock.log_rotation res.swap panel.root_key; do
         st="$(audit_status "$id")"
@@ -1052,6 +1053,62 @@ sc_docker_log_driver() {
         as_root 'ip6tables -S DOCKER-USER | grep -q -- "-j ufw6-user-forward"' < /dev/null
         check "after Docker's restarts, the IPv6 DOCKER-USER chain still sends traffic through UFW" $?
     fi
+    finish
+}
+
+sc_panel_ports() {
+    begin panel-ports
+    local cfg=/var/tmp/e2e/panel-ports.cfg token="e2e-$RANDOM$RANDOM" lport=$((20000 + RANDOM % 20000)) rc msg got pid i
+    # A container published on 8000, as Coolify publishes its dashboard (issue #262). Shared runner IPs hit
+    # registry pull limits, so try a few registries in turn, as docker-firewall does.
+    SSH_LIMIT=600 as_root "for img in mirror.gcr.io/library/busybox:stable public.ecr.aws/docker/library/busybox:stable \
+            docker.io/library/busybox:stable; do docker pull -q \$img && docker tag \$img e2e-busybox && break; done
+        docker run -d --name e2e-panel -p 8000:80 e2e-busybox \
+        sh -c 'mkdir -p /w && echo $token > /w/index.html && exec httpd -f -p 80 -h /w'" < /dev/null 2>&1 | log_to > /dev/null
+    check "a container publishes 8000" "${PIPESTATUS[0]}"
+    # The SSH tunnel of the wiki's Panels page (ssh -p 822 -L 8000:127.0.0.1:8000 admin@web-01) reaches it
+    timeout -k 5 60 ssh "${SSH_OPTS[@]}" -i "$WORK/keys/admin" -p "$P822" -o ExitOnForwardFailure=yes \
+        -L "$lport:127.0.0.1:8000" admin@127.0.0.1 'sleep 30' < /dev/null >> "$OUT/$SC_ID.log" 2>&1 &
+    pid=$!   # timeout's: it passes the kill below on to ssh
+    got=""
+    for i in $(seq 1 15); do
+        got="$(curl -fsS --max-time 5 "http://127.0.0.1:$lport/" 2>/dev/null)" && break
+        sleep 1
+    done
+    kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+    check_eq "the admin's SSH tunnel reaches the dashboard port" "$got" "$token"
+    # Control: ufw-docker keeps the published port closed, so the audit passes
+    run_audit panel-closed
+    [[ "$(audit_status net.sensitive_ports)" == PASS ]]
+    check "net.sensitive_ports passes while ufw-docker keeps 8000 closed" $? "$(audit_message net.sensitive_ports)"
+
+    # The old example of EXTRA_PORTS: a warning and a to-do, never an error, and the rules are added
+    as_root "mkdir -p /var/tmp/e2e && sed 's|^EXTRA_PORTS=.*|EXTRA_PORTS=\"8000/tcp\"|' $VM_CFG > $cfg" < /dev/null
+    check "the answers with EXTRA_PORTS=8000/tcp are on the server" $?
+    run_prep panel-ports --config "$cfg" --yes --only firewall; rc=$?
+    check_eq "the firewall run with EXTRA_PORTS=8000/tcp exits 0" "$rc" 0
+    grep -qF "EXTRA_PORTS has 8000/tcp, which opens port 8000 (usually Coolify's dashboard) to everyone" "$OUT/$SC_ID.log"
+    check "the run warns that 8000 is usually Coolify's dashboard" $?
+    [[ -n "$PREP_REPORT" ]] && grep -qF "EXTRA_PORTS opens 8000 (Coolify's dashboard) to everyone" "$PREP_REPORT"
+    check "the report's to-do names 8000" $?
+    UFW_ADDED="$(as_root 'ufw show added' < /dev/null 2>&1)"
+    ufw_added_has "route allow 8000/tcp comment 'server-prep: docker extra'"
+    check "UFW lets 8000 through to the containers (route allow), as EXTRA_PORTS asks" $?
+
+    run_audit panel-open
+    msg="$(audit_message net.sensitive_ports)"
+    [[ "$(audit_status net.sensitive_ports)" == WARN ]]
+    check "net.sensitive_ports warns once EXTRA_PORTS opens 8000" $? "$msg"
+    [[ "$msg" == *"8000 (usually Coolify's dashboard, docker)"* ]]
+    check "net.sensitive_ports names 8000 and Coolify's dashboard" $? "$msg"
+
+    # Back to the CI answers: the run deletes the 8000 rules
+    as_root 'docker rm -f e2e-panel; docker image ls --format "{{.Repository}}:{{.Tag}}" | grep busybox | xargs -r docker image rm' \
+        < /dev/null 2>&1 | log_to > /dev/null
+    run_prep panel-ports-ci --config "$VM_CFG" --yes --only firewall; rc=$?
+    check_eq "the firewall run with the CI answers exits 0" "$rc" 0
+    UFW_ADDED="$(as_root 'ufw show added' < /dev/null 2>&1)"
+    ! grep -qF '8000/tcp' <<<"$UFW_ADDED"; check "with the CI answers again, UFW has no rule for 8000" $?
     finish
 }
 

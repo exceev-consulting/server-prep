@@ -15,13 +15,17 @@ trap 'rm -rf "$tmp"' EXIT
 
 # server-audit.sh runs its checks on load, so it cannot be sourced: load only the matcher and its helpers.
 for fn in ufw_rule_fields ufw_spec_match ufw_app_lookup ufw_cache_apps addr_hex hex_prefix_eq \
-    ufw_cache_addrs ufw_dst_open ufw_port_access classify_addr; do
+    ufw_cache_addrs ufw_dst_open ufw_port_access classify_addr sensitive_port_name; do
     eval "$(sed -n "/^${fn}() {/,/^}/p" "$SCRIPT_DIR/server-audit.sh")"
     if ! declare -F "$fn" >/dev/null; then
         printf 'not ok: %s not found in server-audit.sh\n' "$fn"
         exit 1
     fi
 done
+# The ports net.sensitive_ports reads at the end of the exposure block (issue #262)
+eval "$(grep -m1 '^SENSITIVE_PORTS=' "$SCRIPT_DIR/server-audit.sh")"
+[[ -n ${SENSITIVE_PORTS:-} ]] || { printf 'not ok: SENSITIVE_PORTS not found in server-audit.sh\n'; exit 1; }
+need_root_note() { :; }
 # The "Exposed TCP ports" block is not a function: load it as one, from `if have ss; then` to the
 # first `fi` at the start of a line.
 exposure_src=$(sed -n '/^if have ss; then$/,/^fi$/p' "$SCRIPT_DIR/server-audit.sh")
@@ -117,14 +121,22 @@ docker() {
     printf '%s\n' "$DOCKER_PS"
 }
 
-# result is server-audit.sh's report function: the exposure block calls it once, with its detail.
-result() { RESULT_STATUS="$2"; RESULT_DETAIL="$4"; }
+# result is server-audit.sh's report function: the exposure block calls it once for net.exposure, with
+# its detail, then for net.sensitive_ports (tests/sensitive-ports.sh checks that one).
+result() {
+    if [[ $1 == net.exposure ]]; then RESULT_STATUS="$2"; RESULT_DETAIL="$4"; else SENS_STATUS="$2"; SENS_DETAIL="$4"; fi
+}
+expect_sensitive() {   # expect_sensitive LABEL STATUS DETAIL: net.sensitive_ports of the last exposure run
+    [[ "$SENS_STATUS" == "$2" && "$SENS_DETAIL" == "$3" ]] ||
+        fail "net.sensitive_ports, $1: got $SENS_STATUS $SENS_DETAIL, want $2 $3"
+    printf 'ok: net.sensitive_ports, %s: %s %s\n' "$1" "$SENS_STATUS" "$SENS_DETAIL"
+}
 
 # expect_exposure LABEL STATUS DETAIL: runs the exposure block on the sockets in SS_SOCKETS and the
 # rules in UFW_STATUS, and checks the status and the detail it reports.
 EXPOSURE_RUNS=0
 expect_exposure() {
-    RESULT_STATUS=""; RESULT_DETAIL=""; EXPOSURE_RUNS=$((EXPOSURE_RUNS + 1))
+    RESULT_STATUS=""; RESULT_DETAIL=""; SENS_STATUS=""; SENS_DETAIL=""; EXPOSURE_RUNS=$((EXPOSURE_RUNS + 1))
     exposure_check 2>"$tmp/err"
     if [[ "$RESULT_STATUS" != "$2" || "$RESULT_DETAIL" != "$3" || -s "$tmp/err" ]]; then
         printf 'not ok: %s:\n  got  %s %s\n  want %s %s\n' "$1" "$RESULT_STATUS" "$RESULT_DETAIL" "$2" "$3"
@@ -562,6 +574,7 @@ set_rules '22/tcp' 'ALLOW IN' 'Anywhere' '192.168.1.50 5432/tcp' 'ALLOW IN' 'Any
     '9100/tcp' 'ALLOW IN' '198.51.100.7'
 expect_exposure "public, restricted, LAN, firewalled and localhost ports" PASS \
     '2 exposed - internet-exposed: 22(sshd) 5432(postgres); firewalled: 9000(minio) 9100(node_exporter),restricted; tailnet/LAN only: 5432(postgres); localhost only: 631'
+expect_sensitive "PostgreSQL on all addresses" WARN 'Internet-exposed: 5432 (usually PostgreSQL, postgres)'
 # Docker ports keep their own labels and their place in the order of ss.
 DOCKER_ACTIVE=1; IS_ROOT=1; DOCKER_PROTECTED=0
 DOCKER_PS='0.0.0.0:8080->80/tcp, [::]:8080->80/tcp'
@@ -573,6 +586,7 @@ expect_exposure "Docker port that bypasses the firewall" PASS \
 DOCKER_PROTECTED=1
 expect_exposure "Docker port behind ufw-docker" PASS \
     '1 exposed - internet-exposed: 22(sshd); firewalled: 8080(docker) 3000(node); tailnet/LAN only: none; localhost only: none'
+expect_sensitive "3000 firewalled" PASS 'None of 3000, 3306, 5432, 6001, 6002, 6379, 8000, 8086, 9200, 27017 is internet-exposed'
 set_rules '22/tcp' 'ALLOW IN' 'Anywhere' '8080/tcp' 'ALLOW FWD' 'Anywhere'
 expect_exposure "Docker port opened with a route rule" PASS \
     '2 exposed - internet-exposed: 22(sshd) 8080(docker); firewalled: 3000(node); tailnet/LAN only: none; localhost only: none'

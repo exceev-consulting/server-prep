@@ -221,6 +221,7 @@ not a FAIL. The id's prefix is not always its category: `net.exposure` is in `fi
 | `fw.status` | UFW (or nftables) is active and denies incoming traffic | PASS, WARN, FAIL | always |
 | `fw.docker_bypass` | published container ports go through UFW (ufw-docker rules in the IPv4 DOCKER-USER chain, and in the IPv6 one when ip6tables has it) | PASS, WARN, FAIL | Docker is running |
 | `net.exposure` | how many TCP ports the internet reaches (bind address and firewall) | PASS, WARN, FAIL | `ss` exists |
+| `net.sensitive_ports` | no usual port of a panel dashboard or a database (3000, 3306, 5432, 6001, 6002, 6379, 8000, 8086, 9200, 27017) is internet-exposed, with the same reading as `net.exposure` (bind address, UFW, Docker). An `EXTRA_PORTS` entry opens a port to containers too. The message names each port and what usually listens there | PASS, WARN | `ss` exists |
 
 #### ips
 
