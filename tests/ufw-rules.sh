@@ -2862,7 +2862,7 @@ re="or put the SSH rule above it: sudo ufw delete (.+), then sudo ufw insert ([0
 for t in "${MANUAL_TODO[@]}"; do [[ $t =~ $re ]] && break; done
 [[ ${BASH_REMATCH[2]:-} == "1 limit from 192.168.1.50 to any port 822 proto tcp comment 'bob'\\''s laptop'" ]] ||
     fail "the to-do that moves the operator's rule with a ' in its comment: $(printf '%s | ' "${MANUAL_TODO[@]}")"
-del="${BASH_REMATCH[1]}"; eval "words=(${BASH_REMATCH[2]})"
+del="${BASH_REMATCH[1]}"; words=(); eval "words=(${BASH_REMATCH[2]})"
 [[ ${words[*]: -2:1} == comment && ${words[*]: -1} == "bob's laptop" ]] || fail "the shell reads that comment as: ${words[*]}"
 read -ra w <<<"$del"; ufw delete "${w[@]}" > /dev/null; ufw insert "${words[@]}" > /dev/null
 [[ $(rules46) == "4 limit from 192.168.1.50 to any port 822 proto tcp comment 'bob's laptop'"$'\n4 deny from 192.168.1.0/24 to any port 822' ]] ||
