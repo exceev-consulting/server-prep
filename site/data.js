@@ -102,13 +102,13 @@ window.SERVER_PREP_DATA = {
       "name": "rkhunter",
       "title": "rkhunter",
       "gate": "INSTALL_RKHUNTER",
-      "details": "rootkit scan + file-integrity baseline, daily (rkhunter runs from cron, or from `server-prep-rkhunter.timer` on a server without cron, such as Debian's cloud images; its settings allow systemd's hidden files in `/etc` and match the panel's root access in `sshd_config`); with `PANEL=openship`, AIDE leaves out Openship's deploy files (`/var/lib/openship` except its SSH keys, the OpenResty configs, certbot's certificates)"
+      "details": "rootkit scan + file-integrity baseline, daily (rkhunter runs from cron, or from `server-prep-rkhunter.timer` on a server without cron, such as Debian's cloud images; its settings allow systemd's hidden files in `/etc` and match the `PermitRootLogin` line rkhunter reads in `sshd_config`); with `PANEL=openship`, AIDE leaves out Openship's deploy files (`/var/lib/openship` except its SSH keys, the OpenResty configs, certbot's certificates)"
     },
     {
       "name": "aide",
       "title": "AIDE",
       "gate": "INSTALL_AIDE",
-      "details": "rootkit scan + file-integrity baseline, daily (rkhunter runs from cron, or from `server-prep-rkhunter.timer` on a server without cron, such as Debian's cloud images; its settings allow systemd's hidden files in `/etc` and match the panel's root access in `sshd_config`); with `PANEL=openship`, AIDE leaves out Openship's deploy files (`/var/lib/openship` except its SSH keys, the OpenResty configs, certbot's certificates)"
+      "details": "rootkit scan + file-integrity baseline, daily (rkhunter runs from cron, or from `server-prep-rkhunter.timer` on a server without cron, such as Debian's cloud images; its settings allow systemd's hidden files in `/etc` and match the `PermitRootLogin` line rkhunter reads in `sshd_config`); with `PANEL=openship`, AIDE leaves out Openship's deploy files (`/var/lib/openship` except its SSH keys, the OpenResty configs, certbot's certificates)"
     },
     {
       "name": "endlessh",

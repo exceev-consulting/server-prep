@@ -1829,7 +1829,9 @@ rkhunter_daily() {
 # - PermitRootLogin: rkhunter compares the last PermitRootLogin line of the main sshd_config (never
 #   sshd_config.d/) with ALLOW_SSH_ROOT_USER (the last value in rkhunter.conf, rkhunter.conf.local and
 #   rkhunter.d/*.conf, "no" when empty). Without a line, it warns unless the value is "unset". The rkhunter
-#   step writes prohibit-password with server-prep's root access block, "unset" without (rkhunter_ssh_root_user).
+#   step writes the value of that last line (prohibit-password with server-prep's root access block), "unset"
+#   when there is none or when it is "yes" (rkhunter_ssh_root_user). Nothing strips a trailing comment from
+#   ALLOW_SSH_ROOT_USER: rkhunter's get_option does not either, so "no # x" is "no#x" for both.
 # - systemd's hidden files in /etc that no ALLOWHIDDENFILE names (rkhunter takes wildcards there).
 # Test: tests/rkhunter-noise.sh.
 rkhunter_noise() {

@@ -141,13 +141,24 @@ DRY_RUN=0
 INSTALL_RKHUNTER=yes
 ONLY=""; SKIP=""
 
-# rkhunter_ssh_root_user: prohibit-password only with server-prep's block
-printf '%s\n' "$STOCK" > "$tmp/sshd_config"
-[[ $(rkhunter_ssh_root_user "$tmp/sshd_config") == unset ]] || fail "step: no block does not give unset"
-printf '%s\n\n%s\n' "$STOCK" "$BLOCK" > "$tmp/sshd_config"
-[[ $(rkhunter_ssh_root_user "$tmp/sshd_config") == prohibit-password ]] || fail "step: the block does not give prohibit-password"
+# rkhunter_ssh_root_user: the value of the last PermitRootLogin line, as rkhunter reads it; "unset" for
+# none, for "yes" (rkhunter must keep warning about it) and for a value sshd does not take
+# expect_root_user LABEL SSHD_CONFIG_TEXT WANT
+expect_root_user() {
+    printf '%s\n' "$2" > "$tmp/sshd_config"
+    [[ $(rkhunter_ssh_root_user "$tmp/sshd_config") == "$3" ]] ||
+        fail "step: $1 gives $(rkhunter_ssh_root_user "$tmp/sshd_config"), want $3"
+}
+expect_root_user 'no line (the stock file)' "$STOCK" unset
+expect_root_user 'the block' "$STOCK"$'\n\n'"$BLOCK" prohibit-password
+expect_root_user "the image's own PermitRootLogin no" "$STOCK"$'\nPermitRootLogin no' no
+expect_root_user 'PermitRootLogin no, then the block' "$STOCK"$'\nPermitRootLogin no\n\n'"$BLOCK" prohibit-password
+expect_root_user '"  permitrootlogin=Without-Password # x" (case, =, comment)' \
+    "$STOCK"$'\n  permitrootlogin=Without-Password # x' without-password
+expect_root_user 'PermitRootLogin yes' "$STOCK"$'\nPermitRootLogin yes' unset
+expect_root_user 'a value sshd does not take' "$STOCK"$'\nPermitRootLogin $(id)' unset
 [[ $(rkhunter_ssh_root_user "$tmp/missing") == unset ]] || fail "step: no sshd_config does not give unset"
-printf 'ok: step: rkhunter_ssh_root_user reads the root access block of sshd_config\n'
+printf 'ok: step: rkhunter_ssh_root_user reads the last PermitRootLogin line of sshd_config\n'
 
 # Fake host: write_file writes under $ROOT; the step reads the sample sshd_config instead of /etc/ssh's.
 ROOT="$tmp/root"
@@ -190,5 +201,9 @@ expect_step 'no panel, re-run' "$STOCK" unset "OK (already)"
 # a panel added later, then --only rkhunter: the file follows the block
 expect_step 'a panel (the block)' "$STOCK"$'\n\n'"$BLOCK" prohibit-password CHANGED
 expect_step 'the panel removed' "$STOCK" unset CHANGED
+# an image's or operator's own line in the main file, which write_sshd_config keeps
+expect_step "the image's own PermitRootLogin no" "$STOCK"$'\nPermitRootLogin no' no CHANGED
+expect_step "the image's own PermitRootLogin no, then a panel" "$STOCK"$'\nPermitRootLogin no\n\n'"$BLOCK" \
+    prohibit-password CHANGED
 
 printf 'ok: rkhunter warning tests passed\n'

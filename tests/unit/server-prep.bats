@@ -239,12 +239,19 @@ reset_bookkeeping() {
 
 # --- rkhunter_ssh_root_user (rkhunter reads PermitRootLogin from the main sshd_config only) ----
 
-@test "rkhunter_ssh_root_user: prohibit-password with server-prep's root access block, unset without" {
+@test "rkhunter_ssh_root_user: the last PermitRootLogin line of sshd_config, unset without one or for yes" {
     local f="$BATS_TEST_TMPDIR/sshd_config"
     printf 'Include /etc/ssh/sshd_config.d/*.conf\n#PermitRootLogin prohibit-password\n' > "$f"
     [[ $(rkhunter_ssh_root_user "$f") == unset ]]
+    # an image's own line
+    printf 'PermitRootLogin no\n' >> "$f"
+    [[ $(rkhunter_ssh_root_user "$f") == no ]]
+    # server-prep's root access block comes last
     printf '\n# BEGIN server-prep root access\nMatch Address 203.0.113.10\n    PermitRootLogin prohibit-password\n# END server-prep root access\n' >> "$f"
     [[ $(rkhunter_ssh_root_user "$f") == prohibit-password ]]
+    # yes: rkhunter must keep warning about it
+    printf 'PermitRootLogin yes\n' > "$f"
+    [[ $(rkhunter_ssh_root_user "$f") == unset ]]
     # no sshd_config (no openssh-server): nothing for rkhunter to compare
     [[ $(rkhunter_ssh_root_user "$BATS_TEST_TMPDIR/missing") == unset ]]
 }

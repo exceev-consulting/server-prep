@@ -3868,16 +3868,23 @@ cron_daemon() {   # cron_daemon: true when a cron daemon of CRON_DAEMONS is inst
 # rkhunter_ssh_root_user [SSHD_CONFIG]: the ALLOW_SSH_ROOT_USER value for rkhunter.conf.local. rkhunter 1.4.6
 # reads PermitRootLogin only from the main sshd_config, never from sshd_config.d/, and warns on every scan when
 # its last line there differs from ALLOW_SSH_ROOT_USER, or when there is none and the value is not "unset".
-# server-prep writes a PermitRootLogin line in that file only in the panel's root access block
-# (write_sshd_config): prohibit-password with the block, "unset" without it (issue #257). It reads the file,
-# not ROOT_SOURCES: the ssh step may be skipped, and --only rkhunter does not call compute_root_sources.
-# server-audit.sh (mon.rkhunter_config) checks what rkhunter will see.
+# So the value is the one of that last line, read as rkhunter reads it (issue #257): prohibit-password with
+# the panel's root access block (write_sshd_config puts it at the end of the file), the image's or the
+# operator's own value without it (a stock "PermitRootLogin no"), "unset" when there is no line. A "yes"
+# line, or a value sshd does not take, gives "unset" too, so rkhunter keeps warning about it (the audit's fix
+# hint says to comment it out). It reads the file, not ROOT_SOURCES: the ssh step may be skipped, and
+# --only rkhunter does not call compute_root_sources. server-audit.sh (mon.rkhunter_config) checks what
+# rkhunter will see.
 rkhunter_ssh_root_user() {
-    if grep -qs '^# BEGIN server-prep root access' "${1:-/etc/ssh/sshd_config}"; then
-        printf 'prohibit-password\n'
-    else
-        printf 'unset\n'
-    fi
+    local v
+    v=$(grep -is '^[[:space:]]*PermitRootLogin[[:space:]=]' "${1:-/etc/ssh/sshd_config}" | tail -n 1 |
+        sed -E 's/^[[:space:]]*[^[:space:]=]*[[:space:]]*=*[[:space:]]*([^[:space:]#]*).*$/\1/' |
+        tr '[:upper:]' '[:lower:]')
+    case $v in
+        no | prohibit-password | without-password | forced-commands-only) ;;
+        *) v=unset ;;
+    esac
+    printf '%s\n' "$v"
 }
 
 step_rkhunter() {
