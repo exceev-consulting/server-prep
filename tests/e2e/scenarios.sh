@@ -357,6 +357,11 @@ inst_moves() {   # inst_moves: "name old -> new, ..." from Inst lines on stdin (
 # after the last update step began, they may be new: it upgrades those packages only, with the same
 # lists, and names them in a note. Otherwise the update step saw them: the check fails and the audit
 # keeps its FAIL. The scenario log keeps both lists either way.
+# Two limits. The time is the whole security index's, not each package's: once the suite publishes
+# anything after the update step began, every pending security update counts as new, even one the
+# update step failed to upgrade, and the scenario passes with a note naming it. And if a mirror gave
+# the update step an older index than the one a later apt-get update got, published before the step
+# began, the scenario fails although the step never saw the update; a second run passes.
 catch_up_security() {
     local pending index since="$UPDATE_SINCE" rc after
     wait_apt_idle   # an apt-daily run may be refreshing the lists or installing the same updates
