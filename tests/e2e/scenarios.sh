@@ -376,7 +376,7 @@ catch_up_security() {
         return 1
     fi
     check "every security update pending before the audit came out after the update step began" 0
-    SSH_LIMIT=1200 as_root "DEBIAN_FRONTEND=noninteractive apt-get -y -q -o DPkg::Lock::Timeout=600 \
+    SSH_LIMIT=1200 as_root "DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a apt-get -y -q -o DPkg::Lock::Timeout=600 \
         -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
         install --only-upgrade $(awk '{print $2}' <<<"$pending" | paste -sd' ')" < /dev/null 2>&1 | log_to > /dev/null
     rc=${PIPESTATUS[0]}
