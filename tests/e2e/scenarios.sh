@@ -943,7 +943,7 @@ sc_docker_log_driver() {
     else
         check "the audit writes a JSON report" 1
     fi
-    # The to-do's command, run as the operator would: max-size goes, Docker restarts with journald
+    # The to-do's command, run as root (its sudo calls do nothing more): max-size goes, Docker restarts with journald
     SSH_LIMIT=300 as_root "$fix" < /dev/null 2>&1 | log_to > /dev/null
     check "the to-do's command runs" "${PIPESTATUS[0]}"
     got="$(as_root 'grep -cE "max-(size|file)" /etc/docker/daemon.json; systemctl is-active docker
