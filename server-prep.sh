@@ -2783,8 +2783,8 @@ ufw_tuples_now() {
 # rule by its words and comment (ufw_tuple_command and its comment), its copy for the other IP version too.
 # For a dry run, which deletes nothing: the numbers its warnings and to-dos name (ufw_numbered) are then the
 # ones the run names after its deletes, but for an IPv6 rule, which each IPv4 rule the run adds moves down one
-# ("ufw status numbered" lists every IPv4 rule first): the run's adds are not counted. A rule without a comment is never one of them, so a block list of the
-# operator's is not rewritten into commands.
+# ("ufw status numbered" lists every IPv4 rule first): the run's adds are not counted. A rule without a
+# comment is never one of them, so a block list of the operator's is not rewritten into commands.
 ufw_tuples_without() {
     local line ver act route log proto dport dst sport src dir fin fout dapp sapp c cmd out=""
     local -A del=()
