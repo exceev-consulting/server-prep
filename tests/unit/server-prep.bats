@@ -5,7 +5,7 @@
 #
 # Unit tests of the server-prep.sh helpers: the source guard, --list-steps, yes_, step_selected,
 # valid_pubkey, extra_ports_sensitive, write_file, set_kv, compute_root_sources, add_key, apt_update,
-# rkhunter_ssh_root_user and the config loading. No root:
+# apt_get (pkg_install), rkhunter_ssh_root_user and the config loading. No root:
 # every file they write is under $BATS_TEST_TMPDIR, and nothing on the host changes (helpers.bash).
 #
 # Run: ./scripts/check.sh --only tests   (with the pinned bats-core), or bats tests/unit
@@ -398,19 +398,22 @@ reset_bookkeeping() {
 
 # --- apt_update ---------------------------------------------------------------
 # apt-get is a function here: call N prints APT_SAYS[N] and returns APT_RCS[N] (the last entry repeats),
-# and records the LC_ALL it got. sleep records its argument and waits for nothing.
+# and records its arguments and the LC_ALL it got. sleep records its argument and waits for nothing.
 
 MIRROR_SYNC='E: Failed to fetch https://apt.example.com/dists/stable/main/binary-amd64/Packages.gz  File has unexpected size (34093 != 33985). Mirror sync in progress? [IP: 203.0.113.10 443]'
 HASH_SUM='E: Failed to fetch https://apt.example.com/dists/stable/main/binary-amd64/by-hash/SHA256/0a1b  Hash Sum mismatch'
 NO_RELEASE="E: The repository 'https://apt.example.com stable Release' does not have a Release file."
+UPDATED='Hit:1 https://apt.example.com stable InRelease'
 
 fake_apt() {
     APT_CALLS=0
+    APT_ARGS=()
     APT_LOCALES=()
     SLEPT=()
     apt-get() {
         local i=$((APT_CALLS < ${#APT_RCS[@]} ? APT_CALLS : ${#APT_RCS[@]} - 1))
         APT_CALLS=$((APT_CALLS + 1))
+        APT_ARGS+=("$*")
         APT_LOCALES+=("${LC_ALL:-}")
         printf '%s\n' "${APT_SAYS[i]}"
         return "${APT_RCS[i]}"
@@ -486,6 +489,118 @@ fake_apt() {
     as_script apt_update >"$BATS_TEST_TMPDIR/out"
     [[ $APT_CALLS -eq 0 && ${#SLEPT[@]} -eq 0 ]]
     grep -qF '[dry-run] apt-get -o DPkg::Lock::Timeout=600 update -q' "$BATS_TEST_TMPDIR/out"
+}
+
+# --- apt_get ------------------------------------------------------------------
+# Same fake apt-get. A download that fails ends as in issue #240: the lists name a version that the mirror
+# no longer serves (or does not serve yet).
+
+FETCH_404='Err:1 https://apt.example.com stable/main amd64 libtiff6 amd64 4.5.1-2
+  404  Not Found [IP: 203.0.113.10 443]
+E: Failed to fetch https://apt.example.com/pool/main/t/tiff/libtiff6_4.5.1-2_amd64.deb  404  Not Found [IP: 203.0.113.10 443]
+E: Unable to fetch some archives, maybe run apt-get update or try with --fix-missing?'
+UPGRADED='Setting up libtiff6:amd64 (4.5.1-3) ...'
+DPKG_ERROR='E: Sub-process /usr/bin/dpkg returned an error code (1)'
+APT_OPTS_LINE='-y -q -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold'
+
+@test "apt_get: one try when apt-get passes, with APT_OPTS and in the C locale" {
+    fake_apt
+    APT_SAYS=("$UPGRADED") APT_RCS=(0)
+    LC_ALL=fr_FR.UTF-8
+    as_script apt_get full-upgrade >"$BATS_TEST_TMPDIR/out"
+    [[ $APT_CALLS -eq 1 && ${#SLEPT[@]} -eq 0 ]]
+    [[ ${APT_ARGS[0]} == "full-upgrade $APT_OPTS_LINE" ]]
+    [[ ${APT_LOCALES[*]} == C && $LC_ALL == fr_FR.UTF-8 ]]
+    [[ -z $STEP_NOTES ]]
+}
+
+@test "apt_get: a package the mirror answers 404 for is tried again after apt-get update, and passes" {
+    fake_apt
+    APT_SAYS=("$FETCH_404" "$UPDATED" "$UPGRADED") APT_RCS=(100 0 0)
+    as_script apt_get full-upgrade >"$BATS_TEST_TMPDIR/out"
+    [[ $APT_CALLS -eq 3 && ${SLEPT[*]} == 30 ]]
+    [[ ${APT_ARGS[0]} == "full-upgrade $APT_OPTS_LINE" ]]
+    [[ ${APT_ARGS[1]} == '-o DPkg::Lock::Timeout=600 update -q' ]]
+    [[ ${APT_ARGS[2]} == "${APT_ARGS[0]}" ]]
+    [[ ${APT_LOCALES[*]} == 'C C C' ]]
+    grep -qF 'reading the package lists again in 30 s' "$BATS_TEST_TMPDIR/out"
+    grep -qF 'apt-get full-upgrade passed on try 2' "$BATS_TEST_TMPDIR/out"
+    [[ -z $STEP_NOTES ]]
+}
+
+@test "apt_get: a 404 on both tries fails after one retry, never with --fix-missing, and names the re-run" {
+    local rc=0
+    fake_apt
+    APT_SAYS=("$FETCH_404" "$UPDATED" "$FETCH_404") APT_RCS=(100 0 100)
+    CURRENT_STEP=update
+    as_script apt_get full-upgrade >"$BATS_TEST_TMPDIR/out" || rc=$?
+    [[ $rc -eq 100 ]]
+    [[ $APT_CALLS -eq 3 && ${SLEPT[*]} == 30 ]]
+    [[ ${APT_ARGS[*]} != *--fix-missing* ]]
+    grep -qF 'still could not be downloaded after the lists were read again' "$BATS_TEST_TMPDIR/out"
+    grep -qF "re-run this step later: sudo ./server-prep.sh --config $CONF_DIR/server-prep.conf --only update" \
+        "$BATS_TEST_TMPDIR/out"
+    # a warning only: the caller adds the step note
+    [[ -z $STEP_NOTES ]]
+}
+
+@test "apt_get: apt's Error: prefix (apt 3's apt) counts like E:" {
+    fake_apt
+    APT_SAYS=("${FETCH_404//$'\n'E: /$'\n'Error: }" "$UPDATED" "$UPGRADED") APT_RCS=(100 0 0)
+    as_script apt_get full-upgrade >"$BATS_TEST_TMPDIR/out"
+    [[ ${APT_SAYS[0]} == *$'\n''Error: Unable to fetch some archives'* && ${APT_SAYS[0]} != *$'\n''E: '* ]]
+    [[ $APT_CALLS -eq 3 && ${SLEPT[*]} == 30 ]]
+    grep -qF 'apt-get full-upgrade passed on try 2' "$BATS_TEST_TMPDIR/out"
+}
+
+@test "apt_get: another error fails at once, with no update, no wait and no note" {
+    local rc=0
+    fake_apt
+    # a 404 that a package's own script prints is not apt's: only apt's E: lines count
+    APT_SAYS=("postinst: curl: (22) The requested URL returned error: 404  Not Found
+$DPKG_ERROR") APT_RCS=(100)
+    as_script apt_get full-upgrade >"$BATS_TEST_TMPDIR/out" || rc=$?
+    [[ $rc -eq 100 ]]
+    [[ $APT_CALLS -eq 1 && ${#SLEPT[@]} -eq 0 ]]
+    [[ -z $STEP_NOTES ]]
+}
+
+@test "apt_get: a 404 an earlier command left in the log does not count" {
+    local rc=0
+    fake_apt
+    printf '%s\n' "$FETCH_404" >"$LOG_FILE"
+    APT_SAYS=("$DPKG_ERROR") APT_RCS=(100)
+    as_script apt_get full-upgrade >"$BATS_TEST_TMPDIR/out" || rc=$?
+    [[ $rc -eq 100 && $APT_CALLS -eq 1 && ${#SLEPT[@]} -eq 0 ]]
+}
+
+@test "apt_get: when apt-get update fails between the tries, the second try uses the lists already there" {
+    fake_apt
+    APT_SAYS=("$FETCH_404" "$NO_RELEASE" "$UPGRADED") APT_RCS=(100 100 0)
+    as_script apt_get full-upgrade >"$BATS_TEST_TMPDIR/out"
+    [[ $APT_CALLS -eq 3 && ${SLEPT[*]} == 30 ]]
+    grep -qF 'trying again with the lists already on the server' "$BATS_TEST_TMPDIR/out"
+    grep -qF 'apt-get full-upgrade passed on try 2' "$BATS_TEST_TMPDIR/out"
+}
+
+@test "pkg_install: a 404 is tried again through apt_get, and the step is CHANGED" {
+    fake_apt
+    pkg_installed() { [[ $1 != vim ]]; }
+    APT_SAYS=("$FETCH_404" "$UPDATED" "$UPGRADED") APT_RCS=(100 0 0)
+    reset_bookkeeping
+    as_script pkg_install curl vim >"$BATS_TEST_TMPDIR/out"
+    [[ $APT_CALLS -eq 3 && $STEP_CHANGED -eq 1 ]]
+    [[ ${APT_ARGS[0]} == "install $APT_OPTS_LINE --no-install-recommends vim" ]]
+    [[ ${APT_ARGS[2]} == "${APT_ARGS[0]}" ]]
+}
+
+@test "apt_get with DRY_RUN=1 runs nothing and shows the command" {
+    fake_apt
+    APT_SAYS=("$FETCH_404") APT_RCS=(100)
+    DRY_RUN=1
+    as_script apt_get full-upgrade >"$BATS_TEST_TMPDIR/out"
+    [[ $APT_CALLS -eq 0 && ${#SLEPT[@]} -eq 0 ]]
+    grep -qF "[dry-run] apt-get full-upgrade $APT_OPTS_LINE" "$BATS_TEST_TMPDIR/out"
 }
 
 # --- Config loading -----------------------------------------------------------
