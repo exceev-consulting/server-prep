@@ -833,7 +833,8 @@ sc_firewall_rerun() {
     # deletes the rules of earlier answers (the tailscale0 SSH rule, B's extra port). The harness keeps its
     # own rule for 198.51.100.2 (comment 'e2e harness', so not server-prep's), above the new rate-limited
     # one: SSH stays open to it, and ufw's limit never counts its many connections, with or without the
-    # fix. With IPv6 off in ufw, there is no IPv6 rule to plant: the check is skipped.
+    # fix. With IPv6 off in ufw, there is no IPv6 rule to plant: the check is skipped, with a note in the
+    # report, so an image with IPv6 off in ufw does not lose this check unseen.
     if as_root "grep -qiE '^IPV6=\"?yes\"?[[:space:]]*$' /etc/default/ufw" < /dev/null; then
         c_ran=1
         as_root "sed -e 's|^ADMIN_IPS=.*|ADMIN_IPS=\"\"|' -e 's|^PANEL_ACCESS=.*|PANEL_ACCESS=\"\"|' \
@@ -892,7 +893,7 @@ sc_firewall_rerun() {
             < /dev/null 2>&1 | log_to > /dev/null
         check "the admin rule has its comment back" "${PIPESTATUS[0]}"
     else
-        printf 'IPV6 is not yes in /etc/default/ufw: the check of rules for one IP version (issue #248) is skipped\n' >> "$OUT/$SC_ID.log"
+        note "IPV6 is not yes in /etc/default/ufw: the check of rules for one IP version (issue #248) was skipped"
     fi
 
     # Back to the CI answers: the planted rules go by hand, the extra port of B (or C) with the run
