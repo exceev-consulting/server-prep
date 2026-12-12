@@ -3,7 +3,7 @@ window.SERVER_PREP_DATA = {
   "generated_by": "scripts/gen-data.sh",
   "project_url": "https://github.com/exceev-consulting/server-prep",
   "versions": {
-    "server_prep": "1.1.1",
+    "server_prep": "1.1.2",
     "server_audit": "1.0.0"
   },
   "tested_targets": "Ubuntu 22.04 / 24.04 / 26.04, Debian 12 / 13",

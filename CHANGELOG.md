@@ -5,6 +5,8 @@ Highlights of each release. The full list of merged pull requests is in each
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-12-12
+
 - Fix: the `EXTRA_PORTS` example (`"8000/tcp 5432/tcp"` in `server-prep.conf.example`, `8000/tcp` in the `--validate`
   message) told people to open Coolify's dashboard and PostgreSQL to everyone, and each entry also lets the port past
   ufw-docker to the containers. The example is now `"51820/udp"` (WireGuard), with a line that says never to open a

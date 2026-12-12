@@ -17,7 +17,7 @@
 set -u   # no pipefail: "cmd | grep -q" would turn SIGPIPE into false negatives
 shopt -s lastpipe   # "... | write_file" must run in this shell to record changes
 
-PREP_VERSION="1.1.1"
+PREP_VERSION="1.1.2"
 # Only look for a sibling audit when running from a file, not stdin or bash -c.
 SCRIPT_DIR=""
 if [[ -n "${BASH_SOURCE[0]:-}" ]]; then
