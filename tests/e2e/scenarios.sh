@@ -849,11 +849,20 @@ sc_dokploy_overrides() {
 
 # Issue #67: a firewall re-run with other answers deletes the UFW rules server-prep added for the old
 # ones, and only those: the operator's rule and a look-alike (a server-prep comment on another shape)
-# stay. Both sets of answers keep 198.51.100.2, the harness's SSH route, and the CI answers come back
-# at the end for the scenarios after this one.
+# stay. Answers A and B keep 198.51.100.2, the harness's SSH route (answers C drop it: the harness then
+# keeps its own rule for it), and the CI answers come back at the end for the scenarios after this one.
+# Issue #249, right after B: the operator's deny 8080/tcp in the place of B's extra port holds nothing back,
+# so the SSH rule of an admin address B does not have goes. Issue #247, with a deny of the operator's on the
+# SSH port: answers D (the deny comes before the new SSH rule: the old rules on the SSH port stay, an old
+# extra port 9200/tcp goes (issue #249), and the to-do's commands move the new rule above the deny), E (the
+# deny comes after the old tailnet rule: its delete warns once, the to-do's insert keeps those sources in)
+# and F (the deny comes after an old SSH rule, which lets an address F lets in before it: that rule stays,
+# 9200/tcp goes, and the to-do's command makes the old SSH rule the operator's, in its place).
 sc_firewall_rerun() {
     begin firewall-rerun
-    local a=/var/tmp/e2e/fw-a.cfg b=/var/tmp/e2e/fw-b.cfg c=/var/tmp/e2e/fw-c.cfg rc sum rule
+    local a=/var/tmp/e2e/fw-a.cfg b=/var/tmp/e2e/fw-b.cfg c=/var/tmp/e2e/fw-c.cfg d=/var/tmp/e2e/fw-d.cfg e=/var/tmp/e2e/fw-e.cfg
+    local f=/var/tmp/e2e/fw-f.cfg kept_at
+    local rc sum rule tuples c_ran=0 n out deny_at new_at pair re
     local gone=() kept=()
     # A: a second admin address, 80/443 and two extra ports. B: the CI answers plus one extra port.
     as_root "mkdir -p /var/tmp/e2e && sed -e 's|^ADMIN_IPS=.*|ADMIN_IPS=\"198.51.100.2 192.0.2.4\"|' \
@@ -912,44 +921,317 @@ sc_firewall_rerun() {
     rule="$(as_root 'ufw status' < /dev/null 2>&1 | grep -E '^(80|443|51820)/(tcp|udp)')"
     [[ -z $rule ]]; check "after B, ufw status has no IPv4 or IPv6 rule for 80, 443 or 51820" $? "$(paste -sd';' <<<"$rule")"
 
-    # C: the operator's IPv4-only rule on the port the answers then ask for. ufw show added prints it like
-    # a rule for IPv4 and IPv6, so the run reads ufw's rule files: it keeps B's extra port (a rule of
-    # earlier answers) and fails. Once the to-do's command made the rule server-prep's for both, the
-    # next run deletes B's port.
-    as_root "sed 's|^EXTRA_PORTS=.*|EXTRA_PORTS=\"9443/tcp\"|' $VM_CFG > $c &&
-        ufw allow from 0.0.0.0/0 to any port 9443 proto tcp" < /dev/null 2>&1 | log_to > /dev/null
-    check "the answers C and the operator's IPv4-only rule for 9443/tcp are on the server" "${PIPESTATUS[0]}"
+    # Issue #249: a rule of the operator's in the place of a rule the answers ask for on another port than
+    # SSH's (deny 8080/tcp, which takes the place of B's extra port: ufw keeps one rule per key) no longer
+    # holds back the cleanup. The SSH rule of an admin address B does not have goes, the deny stays, and the
+    # run warns and exits 0. The deny is not on 822. Then B's extra port is put back by hand, as B left it.
+    as_root "ufw allow from 192.0.2.4 to any port 822 proto tcp comment 'server-prep: ssh admin' && ufw deny 8080/tcp" \
+        < /dev/null 2>&1 | log_to > /dev/null
+    check "an SSH rule of earlier answers and the operator's deny 8080/tcp are in UFW" "${PIPESTATUS[0]}"
+    n="$(wc -l < "$OUT/$SC_ID.log")"
+    run_prep fw-b-deny --config "$b" --yes --only firewall; rc=$?
+    out="$(tail -n +"$((n + 1))" "$OUT/$SC_ID.log")"
+    check_eq "with the operator's deny 8080/tcp, the firewall run with answers B exits 0" "$rc" 0
     UFW_ADDED="$(as_root 'ufw show added' < /dev/null 2>&1)"
-    rule="$(as_root 'ufw status' < /dev/null 2>&1 | grep -E '^9443/tcp( \(v6\))? +ALLOW +Anywhere')"
-    ufw_added_has 'allow 9443/tcp' && [[ $(grep -c . <<<"$rule") -eq 1 ]]
-    check "ufw show added prints the IPv4-only rule as 'allow 9443/tcp', and ufw status has no IPv6 copy" $? \
-        "$(paste -sd';' <<<"$rule")"
-    run_prep fw-c --config "$c" --yes --only firewall; rc=$?
-    check_eq "the firewall run with answers C exits 1 (the operator's 9443/tcp rule is for IPv4 only)" "$rc" 1
-    grep -qF "is in its place for IPv4 only and stays: allow 9443/tcp" "$OUT/$SC_ID.log"
-    check "the run says the operator's 9443/tcp rule is for IPv4 only" $?
-    UFW_ADDED="$(as_root 'ufw show added' < /dev/null 2>&1)"
-    printf 'ufw show added after C:\n%s\n' "$UFW_ADDED" >> "$OUT/$SC_ID.log"
-    ufw_added_has "allow 8080/tcp comment 'server-prep: extra'"
-    check "after C, B's extra port (a rule of earlier answers) is still there" $?
-    as_root "ufw allow 9443/tcp comment 'server-prep: extra'" < /dev/null 2>&1 | log_to > /dev/null
-    run_prep fw-c2 --config "$c" --yes --only firewall; rc=$?
-    check_eq "after the to-do's command, the firewall run with answers C exits 0" "$rc" 0
-    UFW_ADDED="$(as_root 'ufw show added' < /dev/null 2>&1)"
-    printf 'ufw show added after the second run with C:\n%s\n' "$UFW_ADDED" >> "$OUT/$SC_ID.log"
-    ! grep -qF '8080/tcp' <<<"$UFW_ADDED"; check "after the second run with C, B's extra port is gone" $?
-    rule="$(as_root 'ufw status' < /dev/null 2>&1 | grep -E '^9443/tcp( \(v6\))? +ALLOW +Anywhere')"
-    [[ $(grep -c . <<<"$rule") -eq 2 ]]
-    check "after the second run with C, ufw status allows 9443/tcp for IPv4 and IPv6" $? "$(paste -sd';' <<<"$rule")"
+    printf 'ufw show added after B with the deny 8080/tcp:\n%s\n' "$UFW_ADDED" >> "$OUT/$SC_ID.log"
+    ! grep -qF '192.0.2.4' <<<"$UFW_ADDED"
+    check "with the operator's deny 8080/tcp, the SSH rule of an admin address B does not have is gone" $?
+    ufw_added_has 'deny 8080/tcp'; check "the operator's deny 8080/tcp stays" $?
+    grep -qF "the answers ask for 'allow 8080/tcp', but a UFW rule without the server-prep tag is in its place" <<<"$out"
+    check "the run warns that the operator's deny 8080/tcp is in the place of B's extra port" $?
+    as_root "ufw delete deny 8080/tcp && ufw allow 8080/tcp comment 'server-prep: extra'" < /dev/null 2>&1 | log_to > /dev/null
+    check "the operator's deny 8080/tcp is deleted and B's extra port is back" "${PIPESTATUS[0]}"
 
-    # Back to the CI answers: the planted rules go by hand, C's extra port with the run
+    # Issue #248: rules of the operator for one IP version, which ufw show added prints like rules for both
+    # ("limit from ::/0 to any port 822 proto tcp" as "limit 822/tcp", "allow from 0.0.0.0/0 to any port
+    # 9443 proto tcp" as "allow 9443/tcp"), in the place of rules that answers C ask for: B's answers
+    # without SSH sources (so limit 822/tcp), with 9443/tcp in place of 8080/tcp. The run adds each wanted
+    # rule for the IP version the operator's rule leaves out, leaves the operator's rules as they are, then
+    # deletes the rules of earlier answers (the tailscale0 SSH rule, B's extra port). The harness keeps its
+    # own rule for 198.51.100.2 (comment 'e2e harness', so not server-prep's), above the new rate-limited
+    # one: SSH stays open to it, and ufw's limit never counts its many connections, with or without the
+    # fix. With IPv6 off in ufw, there is no IPv6 rule to plant: the check is skipped, with a note in the
+    # report, so an image with IPv6 off in ufw does not lose this check unseen.
+    if as_root "grep -qiE '^IPV6=\"?yes\"?[[:space:]]*$' /etc/default/ufw" < /dev/null; then
+        c_ran=1
+        as_root "sed -e 's|^ADMIN_IPS=.*|ADMIN_IPS=\"\"|' -e 's|^PANEL_ACCESS=.*|PANEL_ACCESS=\"\"|' \
+            -e 's|^PANEL_IP=.*|PANEL_IP=\"\"|' -e 's|^EXTRA_PORTS=.*|EXTRA_PORTS=\"9443/tcp\"|' $b > $c &&
+            ufw allow from 198.51.100.2 to any port 822 proto tcp comment 'e2e harness' &&
+            ufw limit from ::/0 to any port 822 proto tcp &&
+            ufw allow from 0.0.0.0/0 to any port 9443 proto tcp" < /dev/null 2>&1 | log_to > /dev/null
+        check "the answers C, the harness rule and the operator's rules for one IP version are in place" "${PIPESTATUS[0]}"
+        UFW_ADDED="$(as_root 'ufw show added' < /dev/null 2>&1)"
+        rule="$(as_root 'ufw status' < /dev/null 2>&1 | grep -E '^9443/tcp( \(v6\))? +ALLOW +Anywhere')"
+        ufw_added_has 'limit 822/tcp' && ufw_added_has 'allow 9443/tcp' && [[ $(grep -c . <<<"$rule") -eq 1 ]]
+        check "ufw show added prints the operator's rules as 'limit 822/tcp' and 'allow 9443/tcp', and ufw status has no IPv6 copy of 9443/tcp" $? \
+            "$(paste -sd';' <<<"$rule")"
+        run_prep fw-c-dry --config "$c" --yes --only firewall --dry-run; rc=$?
+        check_eq "a dry run with answers C exits 0" "$rc" 0
+        grep -qF '[dry-run] ufw limit from 0.0.0.0/0 to any port 822 proto tcp comment server-prep: ssh' "$OUT/$SC_ID.log"
+        check "the dry run adds limit 822/tcp for IPv4 alone" $?
+        grep -qF '[dry-run] ufw allow from ::/0 to any port 9443 proto tcp comment server-prep: extra' "$OUT/$SC_ID.log"
+        check "the dry run adds 9443/tcp for IPv6 alone" $?
+        grep -qF '[dry-run] ufw --force delete allow 8080/tcp comment server-prep: extra' "$OUT/$SC_ID.log"
+        check "the dry run prints the delete of B's extra port" $?
+        run_prep fw-c --config "$c" --yes --only firewall; rc=$?
+        check_eq "the firewall run with answers C exits 0" "$rc" 0
+        check_eq "the admin still logs in on 822" "$(ssh_as admin admin "$P822" 'id -un' 2>&1)" admin
+        rule="$(jq -r '.steps[] | select(.name == "firewall") | .details' "$PREP_JSON" 2>/dev/null)"
+        [[ $rule == *'it covers IPv6 only: limit from ::/0 to any port 822 proto tcp.'* &&
+            $rule == *'it covers IPv4 only: allow from 0.0.0.0/0 to any port 9443 proto tcp.'* && $rule != *'not applied'* ]]
+        check "the firewall step notes that each rule of the operator covers one IP version" $? "$rule"
+        tuples="$(as_root "grep -h '^### tuple ###' /etc/ufw/user.rules; echo '-- user6.rules'; grep -h '^### tuple ###' /etc/ufw/user6.rules" < /dev/null 2>&1)"
+        printf 'tuples after C:\n%s\n' "$tuples" >> "$OUT/$SC_ID.log"
+        rule="### tuple ### limit tcp 822 0.0.0.0/0 any 0.0.0.0/0 in comment=$(printf 'server-prep: ssh' | od -An -v -tx1 | tr -d ' \n')"
+        grep -qxF -- "$rule" <<<"${tuples%%-- user6.rules*}"
+        check "after C, user.rules has server-prep's limit 822/tcp for IPv4" $?
+        grep -qxF '### tuple ### limit tcp 822 ::/0 any ::/0 in' <<<"${tuples#*-- user6.rules}"
+        check "after C, user6.rules still has the operator's limit rule, without a comment" $?
+        rule="### tuple ### allow tcp 9443 ::/0 any ::/0 in comment=$(printf 'server-prep: extra' | od -An -v -tx1 | tr -d ' \n')"
+        grep -qxF -- "$rule" <<<"${tuples#*-- user6.rules}"
+        check "after C, user6.rules has server-prep's 9443/tcp for IPv6" $?
+        grep -qxF '### tuple ### allow tcp 9443 0.0.0.0/0 any 0.0.0.0/0 in' <<<"${tuples%%-- user6.rules*}"
+        check "after C, user.rules still has the operator's 9443/tcp rule, without a comment" $?
+        ! grep -qF 'in_tailscale0' <<<"$tuples"; check "after C, the tailscale0 SSH rule of the CI answers is gone" $?
+        ! grep -qF ' 8080 ' <<<"$tuples"; check "after C, B's extra port 8080/tcp is gone" $?
+        rule="$(as_root 'ufw status' < /dev/null 2>&1 | grep -E '^9443/tcp( \(v6\))? +ALLOW +Anywhere')"
+        [[ $(grep -c . <<<"$rule") -eq 2 ]]
+        check "after C, ufw status allows 9443/tcp for IPv4 and IPv6" $? "$(paste -sd';' <<<"$rule")"
+        # the next run reads the step's halves as its own: it adds and deletes nothing
+        sum="$(as_root 'cat /etc/ufw/user.rules /etc/ufw/user6.rules | sha256sum' < /dev/null)"
+        run_prep fw-c2 --config "$c" --yes --only firewall; rc=$?
+        check_eq "a second firewall run with answers C exits 0" "$rc" 0
+        check_eq "the second run with answers C changes no UFW rule" \
+            "$(as_root 'cat /etc/ufw/user.rules /etc/ufw/user6.rules | sha256sum' < /dev/null)" "$sum"
+        # back: the harness rule gets server-prep's comment again. The operator's rules for one IP version stay
+        # for the run with the CI answers, whose deletes of server-prep's halves (by their words and comment,
+        # for both IP versions) must leave them.
+        as_root "ufw allow from 198.51.100.2 to any port 822 proto tcp comment 'server-prep: ssh admin'" \
+            < /dev/null 2>&1 | log_to > /dev/null
+        check "the admin rule has its comment back" "${PIPESTATUS[0]}"
+    else
+        note "IPV6 is not yes in /etc/default/ufw: the check of rules for one IP version (issue #248) was skipped"
+    fi
+
+    # Back to the CI answers: the planted rules go by hand, the extra port of B (or C) with the run
     as_root "ufw delete allow from 192.0.2.10 to any port 9100 proto tcp && ufw delete allow 8443/tcp" \
         < /dev/null 2>&1 | log_to > /dev/null
     run_prep fw-ci --config "$VM_CFG" --yes --only firewall; rc=$?
     check_eq "the firewall run with the CI answers exits 0" "$rc" 0
     UFW_ADDED="$(as_root 'ufw show added' < /dev/null 2>&1)"
     printf 'ufw show added after the CI answers:\n%s\n' "$UFW_ADDED" >> "$OUT/$SC_ID.log"
-    ! grep -qE '(8080|9443)/tcp' <<<"$UFW_ADDED"; check "with the CI answers again, the extra ports of B and C are gone" $?
+    ! grep -qF '8080/tcp' <<<"$UFW_ADDED"; check "with the CI answers again, B's extra port is gone" $?
+    if [[ $c_ran -eq 1 ]]; then
+        ! grep -qE "^ufw (limit 822/tcp|allow 9443/tcp|route allow 9443/tcp) comment 'server-prep: " <<<"$UFW_ADDED"
+        check "with the CI answers again, the rules of answers C are gone" $?
+        tuples="$(as_root "grep -h '^### tuple ###' /etc/ufw/user.rules; echo '-- user6.rules'; grep -h '^### tuple ###' /etc/ufw/user6.rules" < /dev/null 2>&1)"
+        printf 'tuples after the CI answers:\n%s\n' "$tuples" >> "$OUT/$SC_ID.log"
+        ! grep -qF '### tuple ### limit tcp 822 ' <<<"${tuples%%-- user6.rules*}"
+        check "with the CI answers again, user.rules has no limit rule for 822" $?
+        grep -qxF '### tuple ### limit tcp 822 ::/0 any ::/0 in' <<<"${tuples#*-- user6.rules}"
+        check "with the CI answers again, user6.rules still has the operator's limit rule (no comment)" $?
+        ! grep -qF ' 9443 ' <<<"${tuples#*-- user6.rules}"
+        check "with the CI answers again, user6.rules has no rule for 9443" $?
+        grep -qxF '### tuple ### allow tcp 9443 0.0.0.0/0 any 0.0.0.0/0 in' <<<"${tuples%%-- user6.rules*}"
+        check "with the CI answers again, user.rules still has the operator's 9443/tcp rule (no comment)" $?
+        as_root "ufw delete limit from ::/0 to any port 822 proto tcp &&
+            ufw delete allow from 0.0.0.0/0 to any port 9443 proto tcp" < /dev/null 2>&1 | log_to > /dev/null
+        check "the operator's rules for one IP version are deleted" "${PIPESTATUS[0]}"
+        UFW_ADDED="$(as_root 'ufw show added' < /dev/null 2>&1)"
+        ! grep -qE '(9443/tcp|limit 822/tcp)' <<<"$UFW_ADDED"; check "no rule for 9443/tcp or limit 822/tcp is left" $?
+    fi
+
+    # Issue #247: the operator's deny of a network on the SSH port, which ufw appends after the SSH rules
+    # of the CI answers, and answers D (the CI answers with a second admin address in that network, and
+    # without the tailnet), whose new SSH rule ufw appends after the deny. The harness comes from
+    # 198.51.100.2, outside 192.0.2.0/24: the deny never refuses it, with or without the fix. The plan,
+    # the dry run and the run keep the tailscale0 SSH rule of the CI answers, and the run fails with the
+    # to-do. An old extra port of earlier answers (9200/tcp, before the deny) is on another port than SSH's:
+    # the plan, the dry run and the run delete it (issue #249). That delete moves the deny up by one, so the
+    # to-do names the deny's number after it. The to-do's own commands then put the new rule above the deny
+    # on the real ufw, and a run with D deletes the tailscale0 rule. Once the deny is gone, a run with the CI
+    # answers deletes D's new rule.
+    as_root "sed -e 's|^ADMIN_IPS=.*|ADMIN_IPS=\"198.51.100.2 192.0.2.4\"|' -e 's|^PANEL_ACCESS=.*|PANEL_ACCESS=\"public\"|' \
+        $VM_CFG > $d && ufw allow 9200/tcp comment 'server-prep: extra' && ufw deny from 192.0.2.0/24 to any port 822" \
+        < /dev/null 2>&1 | log_to > /dev/null
+    check "the answers D, an old extra port and the operator's deny of 192.0.2.0/24 on 822 are in place" "${PIPESTATUS[0]}"
+    sum="$(as_root 'cat /etc/ufw/user.rules /etc/ufw/user6.rules | sha256sum' < /dev/null)"
+    n="$(wc -l < "$OUT/$SC_ID.log")"
+    run_prep fw-d-dry --config "$d" --yes --only firewall --dry-run; rc=$?
+    out="$(tail -n +"$((n + 1))" "$OUT/$SC_ID.log")"
+    check_eq "a dry run with answers D exits 1 (the firewall cleanup on the SSH port is held back)" "$rc" 1
+    grep -qF 'Firewall cleanup .. keeps the rules of earlier answers on the SSH port(s) 822: a UFW rule the firewall step does not manage blocks allow from 192.0.2.4 to any port 822 proto tcp' <<<"$out" &&
+        grep -qF "allow 9200/tcp  # server-prep: extra" <<<"$out"
+    check "the plan with answers D holds back the cleanup on the SSH port and deletes the old extra port" $?
+    grep -qF '[dry-run] ufw --force delete allow 9200/tcp comment server-prep: extra' <<<"$out" &&
+        ! grep -qF '[dry-run] ufw --force delete allow in on tailscale0' <<<"$out"
+    check "the dry run with answers D prints the delete of the old extra port alone" $?
+    # the tailscale0 rule stays, so the deny of 192.0.2.0/24 refuses nothing that came in on tailscale0
+    ! grep -qF 'come in on tailscale0 from' <<<"$out"
+    check "the plan and the dry run with answers D say nothing of logins that come in on tailscale0 (the rule is kept)" $?
+    check_eq "the dry run with answers D changes no UFW rule" "$(as_root 'cat /etc/ufw/user.rules /etc/ufw/user6.rules | sha256sum' < /dev/null)" "$sum"
+    n="$(wc -l < "$OUT/$SC_ID.log")"
+    run_prep fw-d --config "$d" --yes --only firewall; rc=$?
+    out="$(tail -n +"$((n + 1))" "$OUT/$SC_ID.log")"
+    check_eq "the firewall run with answers D exits 1 (the operator's deny comes first)" "$rc" 1
+    grep -qF 'but a UFW rule without the server-prep tag comes first for IPv4 and refuses it: deny from 192.0.2.0/24 to any port 822' <<<"$out"
+    check "the run with answers D warns that the operator's deny comes first" $?
+    grep -qF "then sudo ufw insert " <<<"$out"; check "the to-do of the run with answers D gives the ufw insert command" $?
+    ! grep -qF 'come in on tailscale0 from' <<<"$out"
+    check "the run with answers D says nothing of logins that come in on tailscale0 (the rule is kept)" $?
+    check_eq "the admin still logs in on 822" "$(ssh_as admin admin "$P822" 'id -un' 2>&1)" admin
+    UFW_ADDED="$(as_root 'ufw show added' < /dev/null 2>&1)"
+    printf 'ufw show added after D:\n%s\n' "$UFW_ADDED" >> "$OUT/$SC_ID.log"
+    ufw_added_has "allow in on tailscale0 to any port 822 proto tcp comment 'server-prep: ssh tailscale'"
+    check "after D, the tailscale0 SSH rule of the CI answers is kept" $?
+    ! grep -qF '9200/tcp' <<<"$UFW_ADDED"; check "after D, the old extra port 9200/tcp is gone" $?
+    ufw_added_has "allow from 192.0.2.4 to any port 822 proto tcp comment 'server-prep: ssh admin'"
+    check "after D, UFW has the new SSH rule for 192.0.2.4" $?
+    tuples="$(as_root "grep -h '^### tuple ###' /etc/ufw/user.rules" < /dev/null 2>&1)"
+    printf 'user.rules tuples after D:\n%s\n' "$tuples" >> "$OUT/$SC_ID.log"
+    deny_at="$(grep -nxF '### tuple ### deny any 822 0.0.0.0/0 any 192.0.2.0/24 in' <<<"$tuples" | cut -d: -f1)"
+    new_at="$(grep -nF ' 192.0.2.4 in comment=' <<<"$tuples" | cut -d: -f1)"
+    [[ -n $deny_at && -n $new_at && $deny_at -lt $new_at ]]
+    check "after D, the deny comes before the new SSH rule in user.rules (as the warning says)" $? "deny at ${deny_at:-?}, new rule at ${new_at:-?}"
+    # the to-do's delete and insert, as the operator runs them (root here, so without sudo)
+    pair="$(grep -o 'or put the SSH rule above it: sudo ufw delete .*' <<<"$out" | head -1)"
+    re="^or put the SSH rule above it: sudo ufw (delete allow from 192\.0\.2\.4 to any port 822 proto tcp), then sudo ufw (insert [0-9]+ allow from 192\.0\.2\.4 to any port 822 proto tcp comment 'server-prep: ssh admin')$"
+    rc=1
+    if [[ $pair =~ $re ]]; then
+        as_root "ufw ${BASH_REMATCH[1]} && ufw ${BASH_REMATCH[2]}" < /dev/null 2>&1 | log_to > /dev/null
+        rc=${PIPESTATUS[0]}
+    fi
+    check "the to-do's ufw delete and ufw insert of the run with answers D work" "$rc" "${pair:-no such to-do}"
+    tuples="$(as_root "grep -h '^### tuple ###' /etc/ufw/user.rules" < /dev/null 2>&1)"
+    printf 'user.rules tuples after the to-do of D:\n%s\n' "$tuples" >> "$OUT/$SC_ID.log"
+    deny_at="$(grep -nxF '### tuple ### deny any 822 0.0.0.0/0 any 192.0.2.0/24 in' <<<"$tuples" | cut -d: -f1)"
+    new_at="$(grep -nF ' 192.0.2.4 in comment=' <<<"$tuples" | cut -d: -f1)"
+    [[ -n $deny_at && -n $new_at && $new_at -lt $deny_at ]]
+    check "after the to-do of D, the new SSH rule comes before the deny in user.rules" $? "deny at ${deny_at:-?}, new rule at ${new_at:-?}"
+    run_prep fw-d-todo --config "$d" --yes --only firewall; rc=$?
+    check_eq "the firewall run with answers D after the to-do exits 0" "$rc" 0
+    check_eq "the admin still logs in on 822" "$(ssh_as admin admin "$P822" 'id -un' 2>&1)" admin
+    UFW_ADDED="$(as_root 'ufw show added' < /dev/null 2>&1)"
+    printf 'ufw show added after the to-do of D:\n%s\n' "$UFW_ADDED" >> "$OUT/$SC_ID.log"
+    ! grep -qF 'in on tailscale0' <<<"$UFW_ADDED"; check "after the to-do of D, the tailscale0 SSH rule of the CI answers is gone" $?
+    as_root "ufw delete deny from 192.0.2.0/24 to any port 822" < /dev/null 2>&1 | log_to > /dev/null
+    check "the operator's deny of 192.0.2.0/24 is deleted" "${PIPESTATUS[0]}"
+    run_prep fw-ci-again --config "$VM_CFG" --yes --only firewall; rc=$?
+    check_eq "the firewall run with the CI answers after D exits 0" "$rc" 0
+    UFW_ADDED="$(as_root 'ufw show added' < /dev/null 2>&1)"
+    printf 'ufw show added after the CI answers again:\n%s\n' "$UFW_ADDED" >> "$OUT/$SC_ID.log"
+    ! grep -qF '192.0.2.' <<<"$UFW_ADDED"; check "with the CI answers again, no rule for 192.0.2.4 or 192.0.2.0/24 is left" $?
+    ufw_added_has "allow in on tailscale0 to any port 822 proto tcp comment 'server-prep: ssh tailscale'"
+    check "with the CI answers again, the tailscale0 SSH rule is there" $?
+
+    # The tailscale0 SSH rule of the CI answers lets in whatever comes in on tailscale0, from any address (a
+    # subnet router that keeps the devices' own addresses). Answers E: the CI answers with an admin network
+    # that holds the harness's address, without the tailnet; the operator denies a part of that network on
+    # 822, after the tailscale0 rule. The cleanup does not wait for that deny (the tailscale0 rule counts as
+    # the tailnet's range), so the run exits 0 and deletes the tailscale0 rule, but warns that what comes in
+    # on tailscale0 from that part is refused from now on, with the insert that keeps it in above the deny.
+    # The harness (198.51.100.2) is outside the denied part. Then the CI answers again.
+    as_root "sed -e 's|^ADMIN_IPS=.*|ADMIN_IPS=\"198.51.100.0/24\"|' -e 's|^PANEL_ACCESS=.*|PANEL_ACCESS=\"public\"|' \
+        $VM_CFG > $e && ufw deny from 198.51.100.128/25 to any port 822" < /dev/null 2>&1 | log_to > /dev/null
+    check "the answers E and the operator's deny of 198.51.100.128/25 on 822 are in place" "${PIPESTATUS[0]}"
+    n="$(wc -l < "$OUT/$SC_ID.log")"
+    run_prep fw-e --config "$e" --yes --only firewall; rc=$?
+    out="$(tail -n +"$((n + 1))" "$OUT/$SC_ID.log")"
+    check_eq "the firewall run with answers E exits 0 (the tailscale0 rule is no exception of the deny)" "$rc" 0
+    check_eq "the admin still logs in on 822" "$(ssh_as admin admin "$P822" 'id -un' 2>&1)" admin
+    grep -qF "deleted the UFW rule server-prep added for earlier answers 'allow in on tailscale0 to any port 822 proto tcp'" <<<"$out" &&
+        grep -qF 'now refuses those from 198.51.100.128/25 (IPv4) first: deny from 198.51.100.128/25 to any port 822' <<<"$out"
+    check "the run with answers E warns that what comes in on tailscale0 from 198.51.100.128/25 is refused from now on" $?
+    UFW_ADDED="$(as_root 'ufw show added' < /dev/null 2>&1)"
+    printf 'ufw show added after E:\n%s\n' "$UFW_ADDED" >> "$OUT/$SC_ID.log"
+    ! grep -qF "in on tailscale0 to any port 822 proto tcp comment 'server-prep: " <<<"$UFW_ADDED"
+    check "after E, the tailscale0 SSH rule of the CI answers is gone" $?
+    # the to-do's insert, as the operator runs it (root here, so without sudo)
+    rule="$(grep -o 'keep them in with a rule of your own above it: sudo ufw insert [0-9]* allow in on tailscale0 from 198\.51\.100\.128/25 to any port 822 proto tcp' <<<"$out" | head -1)"
+    rc=1
+    if [[ -n $rule ]]; then
+        as_root "ufw ${rule#*: sudo ufw }" < /dev/null 2>&1 | log_to > /dev/null
+        rc=${PIPESTATUS[0]}
+    fi
+    check "the to-do's insert of the run with answers E works" "$rc" "${rule:-no such to-do}"
+    tuples="$(as_root "grep -h '^### tuple ###' /etc/ufw/user.rules" < /dev/null 2>&1)"
+    printf 'user.rules tuples after the to-do of E:\n%s\n' "$tuples" >> "$OUT/$SC_ID.log"
+    new_at="$(grep -nxF '### tuple ### allow tcp 822 0.0.0.0/0 any 198.51.100.128/25 in_tailscale0' <<<"$tuples" | cut -d: -f1)"
+    deny_at="$(grep -nxF '### tuple ### deny any 822 0.0.0.0/0 any 198.51.100.128/25 in' <<<"$tuples" | cut -d: -f1)"
+    [[ -n $deny_at && -n $new_at && $new_at -lt $deny_at ]]
+    check "after the to-do of E, the operator's tailscale0 rule for 198.51.100.128/25 comes before the deny" $? "rule at ${new_at:-?}, deny at ${deny_at:-?}"
+    as_root "ufw delete allow in on tailscale0 from 198.51.100.128/25 to any port 822 proto tcp &&
+        ufw delete deny from 198.51.100.128/25 to any port 822" < /dev/null 2>&1 | log_to > /dev/null
+    check "the operator's rules for 198.51.100.128/25 are deleted" "${PIPESTATUS[0]}"
+    run_prep fw-ci-e --config "$VM_CFG" --yes --only firewall; rc=$?
+    check_eq "the firewall run with the CI answers after E exits 0" "$rc" 0
+    UFW_ADDED="$(as_root 'ufw show added' < /dev/null 2>&1)"
+    printf 'ufw show added after the CI answers, after E:\n%s\n' "$UFW_ADDED" >> "$OUT/$SC_ID.log"
+    ! grep -qF '198.51.100.0/24' <<<"$UFW_ADDED" && ufw_added_has "allow in on tailscale0 to any port 822 proto tcp comment 'server-prep: ssh tailscale'"
+    check "with the CI answers after E, the rule of E is gone and the tailscale0 SSH rule is back" $?
+
+    # Answers F: the CI answers without SSH sources (so limit 822/tcp, which ufw appends) and without the
+    # tailnet. Before the run: an old extra port of earlier answers (9200/tcp), an SSH rule of earlier answers
+    # for 192.0.2.4, then the operator's deny of 192.0.2.0/24 on 822 after it. The deny only narrows limit
+    # 822/tcp, but the old rule is its exception: deleting it would refuse 192.0.2.4, which F lets in. So the
+    # run keeps the rules of earlier answers on the SSH port (the tailscale0 one too), deletes the old extra
+    # port (issue #249) and exits 1. The to-do's command re-adds that rule with a comment of the operator's,
+    # which ufw puts in its place; the next run with F exits 0 and leaves it. The harness keeps SSH through its
+    # own rule for 198.51.100.2 (comment 'e2e harness', as for C), whatever the run does. Then the CI answers
+    # again.
+    as_root "sed -e 's|^ADMIN_IPS=.*|ADMIN_IPS=\"\"|' -e 's|^PANEL_ACCESS=.*|PANEL_ACCESS=\"\"|' -e 's|^PANEL_IP=.*|PANEL_IP=\"\"|' \
+        $VM_CFG > $f && ufw allow from 198.51.100.2 to any port 822 proto tcp comment 'e2e harness' &&
+        ufw allow 9200/tcp comment 'server-prep: extra' &&
+        ufw allow from 192.0.2.4 to any port 822 proto tcp comment 'server-prep: ssh admin' &&
+        ufw deny from 192.0.2.0/24 to any port 822" < /dev/null 2>&1 | log_to > /dev/null
+    check "the answers F, the harness rule, an old extra port, an old SSH rule for 192.0.2.4 and the operator's deny of 192.0.2.0/24 are in place" "${PIPESTATUS[0]}"
+    n="$(wc -l < "$OUT/$SC_ID.log")"
+    run_prep fw-f --config "$f" --yes --only firewall; rc=$?
+    out="$(tail -n +"$((n + 1))" "$OUT/$SC_ID.log")"
+    check_eq "the firewall run with answers F exits 1 (the old SSH rule for 192.0.2.4 is the deny's exception)" "$rc" 1
+    check_eq "the admin still logs in on 822" "$(ssh_as admin admin "$P822" 'id -un' 2>&1)" admin
+    grep -qF "the UFW rule server-prep added for earlier answers 'allow from 192.0.2.4 to any port 822 proto tcp' lets 192.0.2.4 in on port 822 before a UFW rule without the server-prep tag, which refuses them for IPv4: deny from 192.0.2.0/24 to any port 822" <<<"$out"
+    check "the run with answers F warns that deleting the old SSH rule would refuse 192.0.2.4" $?
+    UFW_ADDED="$(as_root 'ufw show added' < /dev/null 2>&1)"
+    printf 'ufw show added after F:\n%s\n' "$UFW_ADDED" >> "$OUT/$SC_ID.log"
+    ufw_added_has "allow from 192.0.2.4 to any port 822 proto tcp comment 'server-prep: ssh admin'" &&
+        ufw_added_has "allow in on tailscale0 to any port 822 proto tcp comment 'server-prep: ssh tailscale'"
+    check "after F, the rules of earlier answers on the SSH port are kept" $?
+    ! grep -qF '9200/tcp' <<<"$UFW_ADDED"; check "after F, the old extra port 9200/tcp is gone" $?
+    # the to-do's command, as the operator runs it (root here, so without sudo)
+    rule="$(grep -o "keep them in with a rule of your own above it: sudo ufw allow from 192\.0\.2\.4 to any port 822 proto tcp comment 'kept: ssh admin'" <<<"$out" | head -1)"
+    rc=1
+    if [[ -n $rule ]]; then
+        as_root "ufw ${rule#*: sudo ufw }" < /dev/null 2>&1 | log_to > /dev/null
+        rc=${PIPESTATUS[0]}
+    fi
+    check "the to-do's command of the run with answers F works" "$rc" "${rule:-no such to-do}"
+    tuples="$(as_root "grep -h '^### tuple ###' /etc/ufw/user.rules" < /dev/null 2>&1)"
+    printf 'user.rules tuples after the to-do of F:\n%s\n' "$tuples" >> "$OUT/$SC_ID.log"
+    kept_at="$(grep -nxF "### tuple ### allow tcp 822 0.0.0.0/0 any 192.0.2.4 in comment=$(printf 'kept: ssh admin' | od -An -v -tx1 | tr -d ' \n')" <<<"$tuples" | cut -d: -f1)"
+    deny_at="$(grep -nxF '### tuple ### deny any 822 0.0.0.0/0 any 192.0.2.0/24 in' <<<"$tuples" | cut -d: -f1)"
+    [[ -n $kept_at && -n $deny_at && $kept_at -lt $deny_at && $(grep -c '^### tuple ### allow tcp 822 0\.0\.0\.0/0 any 192\.0\.2\.4 in' <<<"$tuples") -eq 1 ]]
+    check "after the to-do of F, the rule for 192.0.2.4 has the operator's comment, in its place before the deny" $? "rule at ${kept_at:-?}, deny at ${deny_at:-?}"
+    run_prep fw-f-todo --config "$f" --yes --only firewall; rc=$?
+    check_eq "the firewall run with answers F after the to-do exits 0" "$rc" 0
+    check_eq "the admin still logs in on 822" "$(ssh_as admin admin "$P822" 'id -un' 2>&1)" admin
+    UFW_ADDED="$(as_root 'ufw show added' < /dev/null 2>&1)"
+    printf 'ufw show added after the to-do of F:\n%s\n' "$UFW_ADDED" >> "$OUT/$SC_ID.log"
+    ufw_added_has "allow from 192.0.2.4 to any port 822 proto tcp comment 'kept: ssh admin'" &&
+        ! grep -qF 'in on tailscale0' <<<"$UFW_ADDED"
+    check "after the to-do of F, the run leaves the operator's rule for 192.0.2.4 and deletes the tailscale0 SSH rule" $?
+    as_root "ufw delete deny from 192.0.2.0/24 to any port 822 &&
+        ufw delete allow from 192.0.2.4 to any port 822 proto tcp comment 'kept: ssh admin' &&
+        ufw allow from 198.51.100.2 to any port 822 proto tcp comment 'server-prep: ssh admin'" < /dev/null 2>&1 | log_to > /dev/null
+    check "the operator's rules for 192.0.2.0/24 are deleted and the admin rule has its comment back" "${PIPESTATUS[0]}"
+    run_prep fw-ci-f --config "$VM_CFG" --yes --only firewall; rc=$?
+    check_eq "the firewall run with the CI answers after F exits 0" "$rc" 0
+    UFW_ADDED="$(as_root 'ufw show added' < /dev/null 2>&1)"
+    printf 'ufw show added after the CI answers, after F:\n%s\n' "$UFW_ADDED" >> "$OUT/$SC_ID.log"
+    ! grep -qE '^ufw limit 822/tcp comment' <<<"$UFW_ADDED" && ! grep -qF '192.0.2.' <<<"$UFW_ADDED" &&
+        ufw_added_has "allow in on tailscale0 to any port 822 proto tcp comment 'server-prep: ssh tailscale'" &&
+        ufw_added_has "allow from 198.51.100.2 to any port 822 proto tcp comment 'server-prep: ssh admin'"
+    check "with the CI answers after F, the rules of F are gone and the CI answers' SSH rules are back" $?
     finish
 }
 

@@ -369,6 +369,8 @@ crowdsec_in_docker_user() { return "$CROWDSEC_RC"; }   # the real one reads syst
 real_backup_file="$(declare -f backup_file)"
 backup_file() { :; }                               # the real one copies /etc/ufw/user*.rules
 ssh_move_pending() { return 1; }                   # the real one reads sshd's ports and systemctl
+# never the host's UFW rule files (ufw_tuples): missing, so the step goes by "ufw show added" alone
+UFW_DIR="$tmp/no-ufw"; UFW_DEFAULTS="$tmp/no-ufw/default-ufw"; UFW_PROC_IPV6="$tmp/no-ufw/ipv6"
 
 expect_firewall() {   # expect_firewall LABEL HAS_DOCKER STATE_AFTER UFW_DOCKER_RC WANT(ok|fail) WANT_CHANGED [WANT_NOTE]
     local label="$1" want="$5" want_changed="$6" want_note="${7:-}" status=0 got=ok
