@@ -6142,7 +6142,13 @@ step_cloudflared() {
     if systemctl is-active --quiet cloudflared 2>/dev/null; then
         note "cloudflared tunnel service already running"
     elif [[ -z "$CLOUDFLARED_TOKEN" ]]; then
-        todo "Install the Cloudflare Tunnel: create a tunnel in Zero Trust and run 'sudo cloudflared service install <TOKEN>'"
+        # Never put the token on a command line: sudo, the journal and the shell history keep the whole command,
+        # token included. The step takes the token at a hidden prompt instead.
+        if [[ -f /etc/systemd/system/cloudflared.service || "$(systemctl show -p LoadState --value cloudflared 2>/dev/null)" == loaded ]]; then
+            todo "Start the Cloudflare Tunnel: run 'sudo systemctl enable --now cloudflared', then check 'journalctl -u cloudflared' if it stops again"
+        else
+            todo "Install the Cloudflare Tunnel: create a tunnel in Cloudflare Zero Trust, then re-run this step and type its token at the hidden prompt: sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only cloudflared (keep cloudflared in the access methods)"
+        fi
         note "no tunnel token given"; return $SKIP_RC
     else
         if ! have cloudflared; then
