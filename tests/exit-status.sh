@@ -42,6 +42,31 @@ printf 'ok: --validate with EXTRA_PORTS="8000/tcp" warns and exits 0\n'
 printf 'ONLY=firewal\n' > "$tmp/config"
 expect_usage_error "Unknown step: firewal" --config "$tmp/config"
 
+# Issue #276: --only replaces ONLY from the config, and --skip adds to its SKIP, so a step the
+# operator skipped on the command line never runs.
+cat > "$tmp/selected-steps" <<'EOF'
+# shellcheck disable=SC1090
+. "$1" "${@:2}"
+for step in ssh endlessh update telegram; do
+    if step_selected "$step"; then printf '%s=run ' "$step"; else printf '%s=skip ' "$step"; fi
+done
+printf '\n'
+EOF
+printf 'ONLY="update users"\nSKIP="endlessh"\n' > "$tmp/config"
+out="$(bash "$tmp/selected-steps" "$SCRIPT" --yes --config "$tmp/config" --only telegram --skip ssh 2>/dev/null)"
+if [[ "$out" != 'ssh=skip endlessh=skip update=skip telegram=run ' ]]; then
+    printf 'not ok: --only and --skip lost to the config, got "%s"\n' "$out"
+    exit 1
+fi
+printf 'ok: --only replaces the config ONLY and --skip adds to its SKIP\n'
+printf 'SSH_PORT="822"\n' > "$tmp/config"
+out="$(bash "$tmp/selected-steps" "$SCRIPT" --yes --config "$tmp/config" --only ssh 2>/dev/null)"
+if [[ "$out" != 'ssh=run endlessh=skip update=skip telegram=skip ' ]]; then
+    printf 'not ok: --only with a config without ONLY selected "%s"\n' "$out"
+    exit 1
+fi
+printf 'ok: --only with a config without ONLY still selects only that step\n'
+
 # A glob in a step name is reported literally, not expanded to local filenames.
 expect_usage_error "Unknown step: *" --only '*'
 
