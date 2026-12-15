@@ -178,7 +178,7 @@ The `labels` workflow (`.github/workflows/labels.yml`) syncs the file to GitHub 
 pull request that changes the file, its `check` job runs `tests/labels.sh` and prints what the sync would add or
 update, without changing anything. After the merge, its `sync` job adds each label that is missing on GitHub and
 updates each one whose color or description differs there, with
-`gh label create "<name>" --color <hex> --description "<text>" --force`, then prints `N added, M updated`.
+`gh label create --color <hex> --description "<text>" --force -- "<name>"`, then prints `N added, M updated`.
 A maintainer can run that sync again from **Actions → labels → Run workflow** on `main`:
 
 ```bash
