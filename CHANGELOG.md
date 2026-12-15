@@ -5,6 +5,12 @@ Highlights of each release. The full list of merged pull requests is in each
 
 ## [Unreleased]
 
+- **Security fix:** the audit's `kern.world_writable` now reports world-writable directories under `/etc` that lack
+  the sticky bit, such as `/etc/dokploy` at 0777 on hosts installed with Dokploy's installer before 2026-11-12
+  (GHSA-qxjv-6cvh-32c6, CVE-2026-129315): any local user can rename its entries, and Dokploy runs the scripts there
+  as root. The result is now titled "World-writable files and directories in /etc", with `sudo chmod 755 <dir>` as
+  the fix for a directory. A world-writable directory with the sticky bit (as in `/tmp`) is not reported.
+
 ## [1.1.2] - 2026-12-12
 
 - Fix: the `EXTRA_PORTS` example (`"8000/tcp 5432/tcp"` in `server-prep.conf.example`, `8000/tcp` in the `--validate`

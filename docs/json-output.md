@@ -252,7 +252,7 @@ not a FAIL. The id's prefix is not always its category: `net.exposure` is in `fi
 |---|---|---|---|
 | `kern.sysctl` | the kernel security parameters have their safe value | PASS, WARN, FAIL | always |
 | `kern.apparmor` | AppArmor is on | PASS, WARN | always |
-| `kern.world_writable` | no file in `/etc` is writable by every user | PASS, FAIL | root only |
+| `kern.world_writable` | no file or directory in `/etc` is writable by every user; a directory with the sticky bit is allowed | PASS, FAIL | root only |
 | `kern.suid` | SUID files outside the standard paths belong to a package | PASS, WARN | root only |
 
 #### monitoring
