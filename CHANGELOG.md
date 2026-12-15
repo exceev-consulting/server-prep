@@ -5,6 +5,11 @@ Highlights of each release. The full list of merged pull requests is in each
 
 ## [Unreleased]
 
+- Fix: `--only` and `--skip` on the command line lost to `ONLY` and `SKIP` in a `--config` file, which is sourced
+  after the arguments, so a run that asked for `--skip ssh` could run the SSH step unattended when the file held
+  another `SKIP`. The command line now wins: `--only` replaces `ONLY` (with one warning when the file named another
+  set) and `--skip` adds to the file's `SKIP`, so a step skipped in either place never runs.
+
 ## [1.1.2] - 2026-12-12
 
 - Fix: the `EXTRA_PORTS` example (`"8000/tcp 5432/tcp"` in `server-prep.conf.example`, `8000/tcp` in the `--validate`

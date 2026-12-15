@@ -631,3 +631,31 @@ $DPKG_ERROR") APT_RCS=(100)
     [[ $PANEL_ACCESS == cloudflared ]]
     [[ $PANEL_IP == 203.0.113.20 ]]
 }
+
+@test "the command line --only replaces ONLY from the config (issue #276)" {
+    local conf="$BATS_TEST_TMPDIR/only.conf"
+    write_conf "$conf" "ONLY=update users"
+    load_prep --config "$conf" --only telegram
+    [[ $ONLY == telegram ]]
+    step_selected telegram
+    refute step_selected update
+}
+
+@test "the command line --skip adds to SKIP from the config (issue #276)" {
+    local conf="$BATS_TEST_TMPDIR/skip.conf"
+    write_conf "$conf" SKIP=endlessh
+    load_prep --config "$conf" --skip ssh
+    [[ $SKIP == "endlessh ssh" ]]
+    refute step_selected ssh
+    refute step_selected endlessh
+    step_selected update
+}
+
+@test "a config without ONLY or SKIP still follows --only (issue #276)" {
+    local conf="$BATS_TEST_TMPDIR/plain.conf"
+    write_conf "$conf" SSH_PORT=822
+    load_prep --config "$conf" --only ssh
+    [[ $ONLY == ssh && -z $SKIP ]]
+    step_selected ssh
+    refute step_selected update
+}
