@@ -389,6 +389,8 @@ else
 fi
 for f in "$GUARD" "$LINT"; do
     [[ -x $f ]] && ok "${f#"$SCRIPT_DIR"/} is executable" || not_ok "${f#"$SCRIPT_DIR"/} is not executable"
+    # lint.yml does not list .claude/hooks/*.sh: until it runs scripts/check.sh (#34), this is CI's syntax check of them.
+    bash -n "$f" && ok "${f#"$SCRIPT_DIR"/}: bash -n" || not_ok "${f#"$SCRIPT_DIR"/}: bash -n fails"
 done
 
 if [[ $fails -gt 0 ]]; then
