@@ -220,12 +220,12 @@ case "$*" in
     'label list --limit 200 --json name,color,description')
         cat "$FAKE_GH_LABELS" ;;
     'label create '*)
-        if [[ $# -ne 8 || $4 != --color || $6 != --description || $8 != --force ]]; then
+        if [[ $# -ne 9 || $3 != --color || $5 != --description || $7 != --force || $8 != -- ]]; then
             printf 'fake gh: unexpected call: gh %s\n' "$*" >&2
             exit 3
         fi
-        printf '%s\t%s\t%s\n' "$3" "$5" "$7" >> "$FAKE_GH_LOG"
-        [[ "$3" != "${FAKE_GH_FAIL:-}" ]] || { printf 'HTTP 422: Validation Failed\n' >&2; exit 1; } ;;
+        printf '%s\t%s\t%s\n' "$9" "$4" "$6" >> "$FAKE_GH_LOG"
+        [[ "$9" != "${FAKE_GH_FAIL:-}" ]] || { printf 'HTTP 422: Validation Failed\n' >&2; exit 1; } ;;
     *)
         printf 'fake gh: unexpected call: gh %s\n' "$*" >&2
         exit 3 ;;

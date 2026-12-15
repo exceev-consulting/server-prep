@@ -6,7 +6,7 @@
 #
 # A label is added when GitHub has none with its name, and updated when its color or description differs
 # there (colors compare ignoring case: GitHub stores them in lower case). Both run
-#   gh label create "<name>" --color <hex> --description "<text>" --force
+#   gh label create --color <hex> --description "<text>" --force -- "<name>"
 # and --apply ends with "N added, M updated". It never deletes a label: one on GitHub that the file does not
 # list is only named, and there is no option to delete it (.github/AGENTS.md). GitHub matches label names
 # ignoring case, and so does this script: a name whose case differs there is a rename, which it only names,
@@ -114,7 +114,8 @@ while IFS=$'\x1f' read -r action name color desc gh_name gh_color gh_desc; do
     # GitHub's own name, so the update reaches that label whatever the case of the file's name.
     target="$name"
     [[ "$action" == update ]] && target="$gh_name"
-    if gh label create "$target" --color "$color" --description "$desc" --force >/dev/null; then
+    # -- ends the options, so a name that starts with - is still read as the name.
+    if gh label create --color "$color" --description "$desc" --force -- "$target" >/dev/null; then
         if [[ "$action" == add ]]; then added=$((added + 1)); else updated=$((updated + 1)); fi
     else
         printf 'error: gh label create "%s" failed (see above)\n' "$target"
