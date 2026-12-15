@@ -133,8 +133,10 @@ CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/server-prep"
 # The Lint step of .github/workflows/release.yml checks a part of them. Keep the three lists in
 # sync until both workflows run this script. No nullglob, as in lint.yml: when a folder is gone,
 # its pattern stays as written and the syntax and lint sections fail on it, instead of checking
-# fewer files without a word.
-FILES=(server-prep.sh server-audit.sh server-preconfig.sh extras/github-runners/*.sh scripts/*.sh tests/*.sh tests/e2e/*.sh tests/e2e/lib/*.sh)
+# fewer files without a word. The agent hooks (.claude/hooks/*.sh, issue #36) come last: lint.yml
+# does not list them, so only this script runs ShellCheck on them until lint.yml runs it (#34). In
+# CI meanwhile, tests/claude-hooks.sh (run by tests/exit-status.sh) runs bash -n on them.
+FILES=(server-prep.sh server-audit.sh server-preconfig.sh extras/github-runners/*.sh scripts/*.sh tests/*.sh tests/e2e/*.sh tests/e2e/lib/*.sh .claude/hooks/*.sh)
 HELP_SCRIPTS=(server-prep.sh server-preconfig.sh server-audit.sh)
 
 # One line per section, in run order: name|gate|tools|description
