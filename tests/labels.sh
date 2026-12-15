@@ -33,7 +33,9 @@ end_label() {   # end_label: checks the label parse_labels has just read (its lo
         printf 'not ok: label "%s": empty description\n' "$name"
         bad=1
     elif (( ${#desc} > 100 )); then
-        # GitHub refuses it, so the sync of scripts/sync-labels.sh would fail after the merge
+        # GitHub refuses it, so the sync of scripts/sync-labels.sh would fail after the merge.
+        # ${#desc} counts characters in a UTF-8 locale but bytes in the C locale: all descriptions are
+        # ASCII today, so keep them ASCII or a check could pass on one machine and fail on another.
         printf 'not ok: label "%s": description of %d characters, GitHub takes 100 at most\n' "$name" "${#desc}"
         bad=1
     fi
