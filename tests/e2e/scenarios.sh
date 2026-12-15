@@ -257,7 +257,7 @@ check_audit_clean() {   # 0 FAIL, and the checks a prepared server must pass
     for id in ssh.root_login ssh.password_auth ssh.port ssh.max_auth ssh.allow_users ssh.dropin_override fw.status \
         fw.docker_bypass net.exposure net.sensitive_ports ips.fail2ban ips.crowdsec ips.crowdsec_bouncer ips.f2b_sshd_jail ips.f2b_ignoreip \
         upd.unattended upd.third_party upd.repo_keys acc.sudo_log acc.password_policy acc.password_dict kern.sysctl mon.auditd \
-        mon.rkhunter mon.rkhunter_config dock.log_rotation res.swap panel.root_key; do
+        mon.rkhunter mon.rkhunter_config mon.rkhunter_download dock.log_rotation res.swap panel.root_key; do
         st="$(audit_status "$id")"
         check_eq "$id passes" "$st" PASS
     done
@@ -594,6 +594,9 @@ sc_prep_run() {
         echo "rkhunter exit $?"' < /dev/null 2>&1)"
     [[ $v == *'rkhunter exit '* && $v != *'Hidden file found'* && $v != *PermitRootLogin* ]]
     check "rkhunter --check gives no hidden-file or PermitRootLogin warning" $? "${v:0:400}"
+    # CVE-2026-141142 (issue #281): the last WEB_CMD wins; an empty one lets --update download with wget or curl
+    v="$(as_root 'grep -hs "^WEB_CMD=" /etc/rkhunter.conf /etc/rkhunter.conf.local /etc/rkhunter.d/*.conf 2>/dev/null | tail -n 1' < /dev/null)"
+    check_eq "rkhunter's effective WEB_CMD is /bin/false (CVE-2026-141142)" "$v" 'WEB_CMD=/bin/false'
     [[ $CHANNEL == root ]] && PREP_DONE=1
     [[ $PREP_DONE -eq 1 ]]; check "the panel key logs in as root on port 822" $?
     finish

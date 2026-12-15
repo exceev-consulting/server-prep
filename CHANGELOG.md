@@ -5,6 +5,14 @@ Highlights of each release. The full list of merged pull requests is in each
 
 ## [Unreleased]
 
+- **Security fix:** rkhunter's settings now set `WEB_CMD=/bin/false`, so `rkhunter --update` cannot download its
+  language files as root while CVE-2026-141142 is unfixed (they come over plain HTTP, with only a version check, and
+  rkhunter loads them as shell code on every scan). The step already turns its weekly database update off and allows
+  local mirrors only; an empty `WEB_CMD` removed the lock rkhunter's package sets. The new audit check
+  `mon.rkhunter_download` warns when the effective `WEB_CMD` is not `/bin/false` or when `CRON_DB_UPDATE` is on. On a
+  server prepared earlier, run `sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only rkhunter --yes`.
+  Do not run `rkhunter --update`, and do not set `MIRRORS_MODE=0` to silence update errors, until a fixed package ships.
+
 ## [1.1.2] - 2026-12-12
 
 - Fix: the `EXTRA_PORTS` example (`"8000/tcp 5432/tcp"` in `server-prep.conf.example`, `8000/tcp` in the `--validate`
