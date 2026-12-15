@@ -148,7 +148,10 @@ You should see `active (running)` and `enabled`.
 These three tools don't block anything. They help you see what happened.
 
 - **auditd** writes a log entry when someone changes a sensitive file: users and passwords, sudoers, SSH config, `/root/.ssh`, Docker config, cron, the firewall. It also logs commands that admins run as root. Search by key, for example `sudo ausearch -k sshd`.
-- **rkhunter** looks for known rootkits (hidden malware) and changed system programs, every day.
+- **rkhunter** looks for known rootkits (hidden malware) and changed system programs, every day. Its settings set
+  `WEB_CMD=/bin/false`, so `rkhunter --update` cannot download its language files as root while CVE-2026-141142 is
+  unfixed. Do not run it, and do not set `MIRRORS_MODE=0` to silence update errors, until a fixed package ships: the
+  weekly database update is already off, and the scan does not need it.
 - **AIDE** takes a fingerprint of the system files once (the baseline), then checks every day which files changed. Fast-changing folders like `/var/lib/docker` and `/data/coolify` are left out. The first baseline is built in the background and takes a few minutes.
 
 ```bash
@@ -159,7 +162,7 @@ You should see the rules, each ending with a key such as `-k identity` or `-k ss
 
 ## What the audit score means
 
-`server-audit.sh` has 68 checks (some run only where they apply) and gives each one a status:
+`server-audit.sh` has 69 checks (some run only where they apply) and gives each one a status:
 
 - **PASS**: good.
 - **WARN**: worth a look, not always a problem.

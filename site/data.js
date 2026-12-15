@@ -102,13 +102,13 @@ window.SERVER_PREP_DATA = {
       "name": "rkhunter",
       "title": "rkhunter",
       "gate": "INSTALL_RKHUNTER",
-      "details": "rootkit scan + file-integrity baseline, daily (rkhunter runs from cron, or from `server-prep-rkhunter.timer` on a server without cron, such as Debian's cloud images; its settings allow systemd's hidden files in `/etc` and match the `PermitRootLogin` line rkhunter reads in `sshd_config`); with `PANEL=openship`, AIDE leaves out Openship's deploy files (`/var/lib/openship` except its SSH keys, the OpenResty configs, certbot's certificates)"
+      "details": "rootkit scan + file-integrity baseline, daily (rkhunter runs from cron, or from `server-prep-rkhunter.timer` on a server without cron, such as Debian's cloud images; its settings allow systemd's hidden files in `/etc` and match the `PermitRootLogin` line rkhunter reads in `sshd_config`; `WEB_CMD=/bin/false` stops `rkhunter --update`, which downloads as root, while CVE-2026-141142 is unfixed: leave it, and do not set `MIRRORS_MODE=0`, until a fixed package ships); with `PANEL=openship`, AIDE leaves out Openship's deploy files (`/var/lib/openship` except its SSH keys, the OpenResty configs, certbot's certificates)"
     },
     {
       "name": "aide",
       "title": "AIDE",
       "gate": "INSTALL_AIDE",
-      "details": "rootkit scan + file-integrity baseline, daily (rkhunter runs from cron, or from `server-prep-rkhunter.timer` on a server without cron, such as Debian's cloud images; its settings allow systemd's hidden files in `/etc` and match the `PermitRootLogin` line rkhunter reads in `sshd_config`); with `PANEL=openship`, AIDE leaves out Openship's deploy files (`/var/lib/openship` except its SSH keys, the OpenResty configs, certbot's certificates)"
+      "details": "rootkit scan + file-integrity baseline, daily (rkhunter runs from cron, or from `server-prep-rkhunter.timer` on a server without cron, such as Debian's cloud images; its settings allow systemd's hidden files in `/etc` and match the `PermitRootLogin` line rkhunter reads in `sshd_config`; `WEB_CMD=/bin/false` stops `rkhunter --update`, which downloads as root, while CVE-2026-141142 is unfixed: leave it, and do not set `MIRRORS_MODE=0`, until a fixed package ships); with `PANEL=openship`, AIDE leaves out Openship's deploy files (`/var/lib/openship` except its SSH keys, the OpenResty configs, certbot's certificates)"
     },
     {
       "name": "endlessh",
@@ -733,7 +733,7 @@ window.SERVER_PREP_DATA = {
     }
   ],
   "audit": {
-    "checks": 68,
+    "checks": 69,
     "sections": [
       {
         "key": "system",
@@ -1141,6 +1141,14 @@ window.SERVER_PREP_DATA = {
           {
             "id": "mon.rkhunter_config",
             "title": "rkhunter settings",
+            "statuses": [
+              "PASS",
+              "WARN"
+            ]
+          },
+          {
+            "id": "mon.rkhunter_download",
+            "title": "rkhunter downloads",
             "statuses": [
               "PASS",
               "WARN"
