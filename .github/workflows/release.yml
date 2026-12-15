@@ -1,61 +1,155 @@
 name: release
 
-# One button: Actions → release → Run workflow → patch / minor / major
-# (or: gh workflow run release -f bump=patch).
-#  1. bumps PREP_VERSION in server-prep.sh and moves the CHANGELOG.md [Unreleased] notes under
-#     the new version, in one commit put straight on main. main only takes approved pull requests:
-#     the release GitHub App is its one exception (bypass list), and the app's key lives in the
-#     "release" environment (RELEASE_APP_CLIENT_ID, RELEASE_APP_PRIVATE_KEY), which only main can use;
-#  2. tags that commit and publishes the release: the CHANGELOG notes, the merged pull
-#     requests grouped by label (.github/release.yml), the scripts, the Telegraf template and SHA256SUMS.
-# The commit and the tag go through the GitHub API, so GitHub signs them (Verified).
+# The weekly release train, and the release button (docs/decisions/0004-weekly-release-train.md).
+# Every Friday from 14:00 Paris time, the first scheduled run that finds main ready releases it:
+#  - plan (read only): scripts/release-plan.sh decides release, done, wait, skip or idle, the bump
+#    (from the labels of the pull requests merged since the last tag) and the version;
+#  - release: bumps PREP_VERSION in server-prep.sh and moves the CHANGELOG.md [Unreleased] notes under
+#    the new version, in one commit put straight on main. main only takes approved pull requests:
+#    the release GitHub App is its one exception (bypass list), and the app's key lives in the
+#    "release" environment (RELEASE_APP_CLIENT_ID, RELEASE_APP_PRIVATE_KEY), which only main can use.
+#    Then it tags that commit and publishes the release: the CHANGELOG notes, the merged pull
+#    requests grouped by label (.github/release.yml), the scripts, the Telegraf template and SHA256SUMS.
+#    The commit and the tag go through the GitHub API, so GitHub signs them (Verified);
+#  - milestones: scripts/release-milestones.sh closes the week's "Release YYYY-MM-DD" milestone with
+#    its result, moves what is still open to the next one, and keeps the milestones of the next two
+#    shipping Fridays in place. It is the only job that may write issues and pull requests.
+# GitHub starts this repository's scheduled runs hours late (the Monday 04:17 UTC e2e run started 8 to
+# 16 hours late in November and December 2026), so the schedule knocks every hour from Thursday evening
+# to Saturday noon (UTC) and the plan job is the clock: a run outside the window ends in seconds.
+# Friday 14:00 Paris time is 13:00 UTC in winter and 12:00 UTC in summer. From Saturday 12:00 Paris
+# time (the last call), a week that still waits gets no release; the window ends at 14:00.
+#
+# By hand, a maintainer of RELEASE_MAINTAINERS, any day: gh workflow run release -f bump=auto
+#   (or patch, minor, major); -f force=true also ignores a hold, a release-blocker, a red e2e run and
+#   "nothing user-visible", never lint. A dispatch or a re-run by anyone else, the routines' app
+#   included, counts as a scheduled run: its inputs are ignored and it releases only in the window.
+# Hold the train:  gh variable set RELEASE_HOLD -b "<reason>"   (release it: gh variable delete RELEASE_HOLD)
+# Block the train: the label release-blocker on an open issue or pull request.
+# Holidays:        RELEASE_SKIP_FRIDAYS below; the repository variable of the same name replaces it.
 
 on:
+  schedule:
+    - cron: "41 18-23 * * 4"
+    - cron: "41 * * * 5"
+    - cron: "41 0-12 * * 6"
   workflow_dispatch:
     inputs:
       bump:
-        description: "patch = fixes, minor = new features, major = breaking changes"
+        description: "auto = from the merged pull requests' labels; patch = fixes, minor = new features, major = breaking changes"
         type: choice
-        options: [patch, minor, major]
-        default: patch
+        options: [auto, patch, minor, major]
+        default: auto
+      force:
+        description: "Release even when held, blocked, e2e is red or nothing is user-visible (never when lint fails)"
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
-  checks: write
+  contents: read
 
 concurrency:
   group: release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # The logins whose dispatch is a manual release (the maintainers of .github/CODEOWNERS).
+  RELEASE_MAINTAINERS: "hamza-lem soufiane-lem"
+  # The Fridays with no release (holidays), YYYY-MM-DD separated by spaces. The repository variable
+  # RELEASE_SKIP_FRIDAYS replaces this list ("none": no holiday). The two scripts read this line when
+  # the variable is not in their environment (the release captain's preview): keep it on one line.
+  RELEASE_SKIP_FRIDAYS: ${{ vars.RELEASE_SKIP_FRIDAYS || '2026-12-25 2027-01-01' }}
 
 jobs:
-  release:
+  plan:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: read          # the release-blocker label
+      pull-requests: read   # the pull requests merged since the last tag
+      checks: read          # lint on the planned commit
+      actions: read         # the e2e runs and this workflow's failed runs
+    outputs:
+      decision: ${{ steps.plan.outputs.decision }}
+      reason: ${{ steps.plan.outputs.reason }}
+      mode: ${{ steps.plan.outputs.mode }}
+      sha: ${{ steps.plan.outputs.sha }}
+      version: ${{ steps.plan.outputs.version }}
+      resume: ${{ steps.plan.outputs.resume }}
+      friday: ${{ steps.plan.outputs.friday }}
+      close_until: ${{ steps.plan.outputs.close_until }}
+      ensure: ${{ steps.plan.outputs.ensure }}
+      milestone_url: ${{ steps.plan.outputs.milestone_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Plan
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          ACTOR: ${{ github.triggering_actor }}
+          BUMP: ${{ inputs.bump }}
+          FORCE: ${{ inputs.force }}
+          RELEASE_HOLD: ${{ vars.RELEASE_HOLD }}
+        run: |
+          plan=$(scripts/release-plan.sh --event "$EVENT" --actor "$ACTOR" --bump "${BUMP:-auto}" \
+                   --force "${FORCE:-false}" --ref main)
+          printf '%s\n' "$plan" | tee -a "$GITHUB_OUTPUT"
+          decision=$(sed -n 's/^decision=//p' <<<"$plan")
+          if [ "$EVENT" = workflow_dispatch ] && [ "$decision" != release ]; then
+            echo "::warning::No release: $(sed -n 's/^reason=//p' <<<"$plan")"
+          fi
+
+  release:
+    needs: plan
+    if: needs.plan.outputs.decision == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     environment: release
+    permissions:
+      contents: write   # the tag and the release, through the API (the release app moves main)
+      checks: write     # the required lint check-run on the release commit
+    outputs:
+      released: ${{ steps.publish.outputs.released }}
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
-      BUMP: ${{ inputs.bump }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      RESUME: ${{ needs.plan.outputs.resume }}
+      MODE: ${{ needs.plan.outputs.mode }}
+      PLAN_SHA: ${{ needs.plan.outputs.sha }}
+      FRIDAY: ${{ needs.plan.outputs.friday }}
+      MILESTONE_URL: ${{ needs.plan.outputs.milestone_url }}
     steps:
-      - uses: actions/checkout@v7
+      # "Re-run failed jobs" runs this job again with the plan of the first attempt, whoever starts
+      # it: only a maintainer may do that. Anyone else gets a new plan at the next scheduled run.
+      - name: Who runs it
+        env:
+          ACTOR: ${{ github.triggering_actor }}
+          ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          [ "$ATTEMPT" = 1 ] && exit 0
+          for m in $RELEASE_MAINTAINERS; do [ "$ACTOR" = "$m" ] && exit 0; done
+          echo "::error::$ACTOR re-ran a release with an old plan: only a maintainer may do that"
+          exit 1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.plan.outputs.sha }}
           fetch-depth: 0
 
-      - name: Next version
-        run: |
-          cur=$(sed -n 's/^PREP_VERSION="\(.*\)"/\1/p' server-prep.sh)
-          IFS=. read -r major minor patch <<<"$cur"
-          case "$BUMP" in
-            major) new="$((major + 1)).0.0" ;;
-            minor) new="$major.$((minor + 1)).0" ;;
-            *)     new="$major.$minor.$((patch + 1))" ;;
-          esac
-          if git rev-parse -q --verify "refs/tags/v$new" >/dev/null; then
-            echo "::error::tag v$new already exists"; exit 1
-          fi
-          echo "VERSION=$new" >> "$GITHUB_ENV"
-          echo "Release: $cur -> $new"
-
       - name: Update server-prep.sh, CHANGELOG.md and the site data
+        if: env.RESUME != '1'
         run: |
           grep -q '^## \[Unreleased\]' CHANGELOG.md || { echo "::error::no '## [Unreleased]' section in CHANGELOG.md"; exit 1; }
           awk '/^## \[/ { if (found) exit; found = ($0 ~ /^## \[Unreleased\]/); next } found' CHANGELOG.md > notes.md
@@ -82,6 +176,7 @@ jobs:
 
       - name: Token of the release app
         id: release-app
+        if: env.RESUME != '1'
         # Pinned to a commit, not a tag: this step handles the app's private key. Dependabot updates it.
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -90,10 +185,12 @@ jobs:
           permission-contents: write   # only to move main; this repository only
 
       - name: Put the version bump on main
+        if: env.RESUME != '1'
         env:
           RELEASE_TOKEN: ${{ steps.release-app.outputs.token }}
         run: |
           base=$(git rev-parse HEAD)
+          [ "$base" = "$PLAN_SHA" ] || { echo "::error::the checkout is $base, the plan is $PLAN_SHA"; exit 1; }
           # every file the steps above write: gen-data.sh also writes the audit check count into the
           # docs of its DOC_COUNTS list (tests/gen-data-counts.sh checks that each one is here)
           tree=$(jq -n --arg base "$(git rev-parse 'HEAD^{tree}')" \
@@ -120,22 +217,74 @@ jobs:
           # fast-forward: if main moved during the run, this fails and nothing changes.
           if ! GH_TOKEN="$RELEASE_TOKEN" gh api -X PATCH "repos/$REPO/git/refs/heads/main" \
                  -f sha="$commit" -F force=false >/dev/null; then
-            echo "::error::main did not take the release commit: main changed during the run (run the workflow again), or the release app is not on main's bypass list"
+            now=$(gh api "repos/$REPO/git/ref/heads/main" --jq .object.sha)
+            if [ "$now" != "$base" ]; then
+              # a merge since the plan: no release in this run, the next one plans with the new main
+              echo "::warning::main moved during the run (now $now): no release in this run; the next scheduled run plans again (by hand: run the workflow again)"
+              echo "MOVED=1" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            echo "::error::main did not take the release commit, and main did not move: is the release app still on main's bypass list, and its key valid?"
             exit 1
           fi
           echo "RELEASE_COMMIT=$commit" >> "$GITHUB_ENV"
 
       - name: Tag and publish the release
+        id: publish
+        if: env.MOVED != '1'
         run: |
-          git fetch -q origin main && git reset -q --hard "$RELEASE_COMMIT"
+          commit=${RELEASE_COMMIT:-$PLAN_SHA}   # a resumed release: the "release: vX" commit of the plan
+          git fetch -q origin main && git reset -q --hard "$commit"
+          if [ "$RESUME" = 1 ]; then   # the notes of the version, from the CHANGELOG of that commit
+            awk -v h="## [$VERSION]" 'index($0, h) == 1 { f = 1; next } /^## \[/ { if (f) exit } f' CHANGELOG.md > notes.md
+          fi
+          if [ "$MODE" = train ] && [ -n "$MILESTONE_URL" ]; then
+            printf '\nPlanned in the [Release %s](%s) milestone.\n' "$FRIDAY" "$MILESTONE_URL" >> notes.md
+          fi
           mkdir dist
           cp server-prep.sh server-preconfig.sh server-audit.sh server-prep.conf.example \
              extras/telegraf/telegraf.conf.example dist/
           (cd dist && sha256sum -- * > SHA256SUMS)
-          # annotated tag made through the API: signed by GitHub
-          tag=$(gh api "repos/$REPO/git/tags" -f tag="v$VERSION" -f message="server-prep $VERSION" \
-                  -f object="$RELEASE_COMMIT" -f type=commit --jq .sha)
-          gh api "repos/$REPO/git/refs" -f ref="refs/tags/v$VERSION" -f sha="$tag" >/dev/null
-          args=(--verify-tag --title "server-prep v$VERSION" --generate-notes)
-          if grep -q '[^[:space:]]' notes.md; then args+=(--notes-file notes.md); fi
-          gh release create "v$VERSION" "${args[@]}" dist/*
+          # annotated tag made through the API: signed by GitHub. A resumed release skips what exists.
+          if ! gh api "repos/$REPO/git/ref/tags/v$VERSION" >/dev/null 2>&1; then
+            tag=$(gh api "repos/$REPO/git/tags" -f tag="v$VERSION" -f message="server-prep $VERSION" \
+                    -f object="$commit" -f type=commit --jq .sha)
+            gh api "repos/$REPO/git/refs" -f ref="refs/tags/v$VERSION" -f sha="$tag" >/dev/null
+          fi
+          if ! gh release view "v$VERSION" >/dev/null 2>&1; then
+            args=(--verify-tag --title "server-prep v$VERSION" --generate-notes)
+            if grep -q '[^[:space:]]' notes.md; then args+=(--notes-file notes.md); fi
+            gh release create "v$VERSION" "${args[@]}" dist/*
+          fi
+          echo "released=1" >> "$GITHUB_OUTPUT"
+
+  milestones:
+    needs: [plan, release]
+    # always(): it also runs when the release job is skipped (no release) or fails (then it only
+    # creates the missing milestones: a week whose release did not finish stays open)
+    if: >-
+      always() && needs.plan.result == 'success' && (
+        needs.plan.outputs.ensure == '1' ||
+        (needs.plan.outputs.close_until != '' &&
+          (needs.plan.outputs.decision != 'release' || needs.release.outputs.released == '1')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write          # create, close and describe milestones; move issues
+      pull-requests: write   # move pull requests: they have milestones too
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Close the week, move what is open, keep the next two weeks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          FRIDAY: ${{ needs.plan.outputs.friday }}
+          DECISION: ${{ needs.plan.outputs.decision }}
+          REASON: ${{ needs.plan.outputs.reason }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          CLOSE_UNTIL: ${{ (needs.plan.outputs.decision != 'release' || needs.release.outputs.released == '1') && needs.plan.outputs.close_until || '' }}
+        run: scripts/release-milestones.sh | tee -a "$GITHUB_STEP_SUMMARY"
