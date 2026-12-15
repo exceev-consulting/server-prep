@@ -90,6 +90,13 @@ w=$(world default)
 printf '[]\n' > "$w/milestones.json"
 (unset RELEASE_SKIP_FRIDAYS; run "$w" FRIDAY=2026-12-25 -- --now '2026-12-21 10:00'; [[ $(titles "$w") == "Release 2027-01-08,Release 2027-01-15" ]])
 check 'RELEASE_SKIP_FRIDAYS unset: the default list of release.yml skips 2026-12-25 and 2027-01-01' test $? -eq 0
+mkdir -p "$tmp/lone-copy"
+cp "$MS" "$tmp/lone-copy/release-milestones.sh"
+w=$(world lone)
+printf '[]\n' > "$w/milestones.json"
+(unset RELEASE_SKIP_FRIDAYS; MS="$tmp/lone-copy/release-milestones.sh"; run "$w" FRIDAY=2026-12-25 -- --now '2026-12-21 10:00'
+ [[ $rc == 1 && $(titles "$w") == "" ]] && grep -q 'no default RELEASE_SKIP_FRIDAYS list in .*run it from a checkout' "$tmp/stderr")
+check 'a copy of the script outside a checkout, no holiday list: it stops, and makes no milestone for 2026-12-25' test $? -eq 0
 w=$(world holiday-friday)
 edit "$w" milestones.json 'map(if .number == 8 then .state = "closed" else . end)'
 run "$w" FRIDAY=2026-12-25 -- --now '2026-12-25 14:41'

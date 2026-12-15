@@ -29,8 +29,9 @@
 #
 # Environment: REPO, FRIDAY, CLOSE_UNTIL, DECISION, VERSION, REASON (above) and RELEASE_SKIP_FRIDAYS
 # (YYYY-MM-DD separated by spaces, "none": no holiday; unset: the default list of
-# .github/workflows/release.yml). Needs bash 4+, GNU date, jq and gh. Exit status: 0 when done,
-# 1 when GitHub cannot be read or written (the next run tries again), 2 on a wrong argument.
+# .github/workflows/release.yml next to this script, so run it from a checkout). Needs bash 4+, GNU
+# date, jq and gh. Exit status: 0 when done, 1 when GitHub cannot be read or written (the next run
+# tries again) or the default list of holidays cannot be read, 2 on a wrong argument.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -64,10 +65,13 @@ if [[ -n $CLOSE_UNTIL && $DECISION =~ ^(release|done)$ ]]; then
 fi
 
 # --- the holidays (the same code is in scripts/release-plan.sh) -----------------------------------
-# Unset: the default list, from the RELEASE_SKIP_FRIDAYS line of the release workflow.
+# Unset: the default list, from the RELEASE_SKIP_FRIDAYS line of the release workflow. Without that
+# line (a copy of the script outside a checkout), stop: it would make a milestone for a holiday.
 if [[ -z ${RELEASE_SKIP_FRIDAYS+set} ]]; then
-    RELEASE_SKIP_FRIDAYS=$(sed -n "s/^ *RELEASE_SKIP_FRIDAYS: .*|| '\([^']*\)' }}.*/\1/p" \
-        "$ROOT/.github/workflows/release.yml" 2>/dev/null || true)
+    wf="$ROOT/.github/workflows/release.yml"
+    line=$(grep -m 1 "^ *RELEASE_SKIP_FRIDAYS: .*|| '[^']*' }}" "$wf" 2>/dev/null) \
+        || die "no default RELEASE_SKIP_FRIDAYS list in $wf: run it from a checkout of the repository, or set RELEASE_SKIP_FRIDAYS (none: no holiday)"
+    RELEASE_SKIP_FRIDAYS=$(sed -n "s/^ *RELEASE_SKIP_FRIDAYS: .*|| '\([^']*\)' }}.*/\1/p" <<<"$line")
 fi
 SKIP=' '
 read -ra days <<<"$RELEASE_SKIP_FRIDAYS"

@@ -33,14 +33,18 @@ Until now a release happened when a maintainer ran the release workflow by hand
 3. **Gates.** No release that week when nothing user-visible was merged, when two release runs failed in the window,
    or when the train still waits at the last call. It waits while lint has not passed on the commit it would release,
    while the e2e tests run on `main` or their last run there failed, while a maintainer holds it (the repository
-   variable `RELEASE_HOLD`), and while an open issue or pull request has the label `release-blocker`.
+   variable `RELEASE_HOLD`), and while an open issue or pull request has the label `release-blocker`. A release whose
+   run stopped after its commit reached `main` is finished by a later run, unless two failed runs, a hold, a blocker
+   or lint on that commit stops it as it stops any release.
 4. **Holidays.** No release and no milestone on the Fridays of `RELEASE_SKIP_FRIDAYS`: a default list in the workflow
    (2026-12-25 and 2027-01-01), replaced by a repository variable of the same name when it is set.
 5. **Who starts a run decides what it may do.** A manual run by a maintainer listed in `RELEASE_MAINTAINERS`
-   (`github.triggering_actor`) releases any day, with the bump of their choice (`auto`, `patch`, `minor`, `major`)
-   and `force`, which also releases past a hold, a blocker, a red e2e run or "nothing user-visible", never past lint.
-   Any other run, a manual run by the routines' app included, is the train: its inputs are ignored and it releases
-   only in the window. The release job refuses a re-run (which reuses an old plan) by anyone but a maintainer.
+   releases any day, with the bump of their choice (`auto`, `patch`, `minor`, `major`) and `force`, which also
+   releases past a hold, a blocker, the e2e tests (running or red) or "nothing user-visible", never past lint. Both
+   the one who started the run (`github.actor`) and the one who started this attempt (`github.triggering_actor`)
+   must be maintainers, since a re-run keeps the inputs of the first attempt. Any other run, a manual run by the
+   routines' app or a maintainer's re-run of it included, is the train: its inputs are ignored and it releases only
+   in the window. The release job refuses a re-run (which reuses an old plan) by anyone but a maintainer.
 6. **Weekly milestones.** Each shipping Friday has a `Release YYYY-MM-DD` milestone, due that day, and the next two
    are always open. Bug, security and documentation fixes go in the current one (after Thursday 18:00 Paris time, the
    next one), and so does every open pull request that is not a draft, while its issue keeps its phase. Features and
@@ -64,12 +68,13 @@ Until now a release happened when a maintainer ran the release workflow by hand
 - The maintainers keep the last word: hold, block, skip a week, force, or release by hand any day.
 - The schedule starts 43 runs a week. Outside the window each one ends in seconds, in the `plan` job.
 - A merge while a release runs moves `main`: that run releases nothing, and the next one plans again on the new
-  `main`. A run that stopped after its commit reached `main` is finished by the next one (tag and release).
+  `main`. A run that stopped after its commit reached `main` is finished by the next one (tag and release, or the
+  draft release it left), unless a maintainer holds or blocks the train meanwhile.
 - GitHub turns off the schedule of a public repository after 60 days without activity:
   `gh workflow enable release` turns it on again.
 - The labels `breaking` and `release-blocker` must exist on GitHub (`.github/labels.yml`).
-- Follow-up: the audit check `upd.server_prep` reads the last 20 releases to find a newer security fix. With one
-  release a week, a server more than 20 releases behind can miss that WARN: read more of the list.
+- The audit check `upd.server_prep` reads the newest 100 releases (it read 20) to find a newer security fix: with one
+  release a week, that covers about two years.
 
 ## Alternatives considered
 

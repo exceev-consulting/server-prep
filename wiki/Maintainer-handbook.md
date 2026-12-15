@@ -48,9 +48,9 @@ To rotate the release app's private key (for example when it may have leaked, or
 
 ### Hold, block or skip a week
 
-- **Hold** the train while you wait for something: `gh variable set RELEASE_HOLD -b "waiting for #<n>"`. Release it with `gh variable delete RELEASE_HOLD`. If it is still held on Saturday at 12:00 Paris time, that week has no release.
+- **Hold** the train while you wait for something: `gh variable set RELEASE_HOLD -b "waiting for #<n>"`. Release it with `gh variable delete RELEASE_HOLD`. If it is still held on Saturday at 12:00 Paris time, that week has no release. A hold also stops a release whose `release: vX.Y.Z` commit is on `main` but whose run stopped before the release was published: the train finishes it only once the hold is gone.
 - **Block** it on one issue or pull request: add the `release-blocker` label. The train waits while one is open, and skips the week if one is still open at the last call.
-- **Force** a release past a hold, a blocker, a red e2e run or "nothing user-visible" (never past lint): `gh workflow run release -f bump=auto -f force=true`.
+- **Force** a release past a hold, a blocker, the e2e tests (running or red) or "nothing user-visible" (never past lint): `gh workflow run release -f bump=auto -f force=true`.
 - **Holidays:** no release and no milestone on the Fridays of `RELEASE_SKIP_FRIDAYS` (in `.github/workflows/release.yml`; today 2026-12-25 and 2027-01-01). To change the list without a pull request, set the repository variable: `gh variable set RELEASE_SKIP_FRIDAYS -b "2027-12-24 2027-12-31"`.
 - **What would Friday do?** `REPO=exceev-consulting/server-prep scripts/release-plan.sh --event preview` prints the decision, the version and the reason, without changing anything.
 - **The week's milestone:** the workflow closes it on Friday with its result and moves what is still open to the next `Release` milestone. Do not move them by hand.
@@ -72,10 +72,14 @@ When you are told about a critical issue:
    before every milestone, on a `claude/hotfix-<n>-...` branch. Without the label nothing is developed: the label is
    your go-ahead. You can also fix it yourself on a `hotfix/<topic>` branch.
 3. Review the pull request. It goes first in the review, fix and conflict routines.
-4. Merge it, then release at once (wait for the `lint` check of the merge commit first: the release waits for it):
+4. Merge it, then release. Without `force`, the release waits for the `lint` check of the merge commit and, when the
+   fix changes a script, for the e2e run that the merge starts on `main` (about 30 minutes): the run says so, so start
+   it again once they pass. To release at once, without waiting for the e2e tests, force it. `force` never skips
+   lint, so wait for the `lint` check first:
 
    ```bash
-   gh workflow run release -f bump=auto
+   gh workflow run release -f bump=auto                  # after lint and the e2e run on main
+   gh workflow run release -f bump=auto -f force=true    # at once: an exploitable security defect
    ```
 
 5. For a security fix, start the CHANGELOG line with `**Security fix:**` and say which step to re-run. The audit check

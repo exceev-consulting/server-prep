@@ -250,11 +250,12 @@ gh variable set RELEASE_SKIP_FRIDAYS -b "2027-12-24 2027-12-31"
 
 ```bash
 gh workflow run release -f bump=auto                  # or patch, minor, major
-gh workflow run release -f bump=auto -f force=true    # also past a hold, a release-blocker, a red e2e run or "nothing user-visible"
+gh workflow run release -f bump=auto -f force=true    # also past a hold, a release-blocker, the e2e tests (running or red) or "nothing user-visible"
 ```
 
 Or **Actions → release → Run workflow**. `force` never skips lint. When someone else starts the workflow, the
-routines' app included, the run is the train: its inputs are ignored and it releases only in the window.
+routines' app included, the run is the train: its inputs are ignored and it releases only in the window. A re-run
+keeps the inputs of the run it repeats, so a maintainer's re-run of someone else's run is the train too.
 
 The workflow has three jobs:
 
@@ -266,7 +267,8 @@ The workflow has three jobs:
    during the run, it releases nothing and the next run plans again. Then it tags that commit and publishes the
    GitHub release: the changelog notes, the merged pull requests grouped by label, the scripts, the Telegraf
    template (`telegraf.conf.example`) and a `SHA256SUMS` file. When a run stops after the commit, the next one
-   tags and publishes that commit.
+   tags and publishes that commit (or the draft release that run left), unless a hold, a `release-blocker` or a
+   failed lint on that commit stops it: hold the train when you find the release bad, and fix forward.
 3. `milestones` (`scripts/release-milestones.sh`) closes the week's `Release YYYY-MM-DD` milestone with its result,
    moves what is still open to the next one, and keeps the milestones of the next two shipping Fridays. It is the
    only job that may write issues and pull requests.

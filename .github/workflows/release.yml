@@ -21,9 +21,10 @@ name: release
 # time (the last call), a week that still waits gets no release; the window ends at 14:00.
 #
 # By hand, a maintainer of RELEASE_MAINTAINERS, any day: gh workflow run release -f bump=auto
-#   (or patch, minor, major); -f force=true also ignores a hold, a release-blocker, a red e2e run and
-#   "nothing user-visible", never lint. A dispatch or a re-run by anyone else, the routines' app
-#   included, counts as a scheduled run: its inputs are ignored and it releases only in the window.
+#   (or patch, minor, major); -f force=true also ignores a hold, a release-blocker, the e2e tests
+#   (running or red) and "nothing user-visible", never lint. A dispatch or a re-run by anyone else, the
+#   routines' app included, counts as a scheduled run: its inputs are ignored and it releases only in
+#   the window. So does a maintainer's re-run of someone else's dispatch (it keeps that dispatch's inputs).
 # Hold the train:  gh variable set RELEASE_HOLD -b "<reason>"   (release it: gh variable delete RELEASE_HOLD)
 # Block the train: the label release-blocker on an open issue or pull request.
 # Holidays:        RELEASE_SKIP_FRIDAYS below; the repository variable of the same name replaces it.
@@ -41,7 +42,7 @@ on:
         options: [auto, patch, minor, major]
         default: auto
       force:
-        description: "Release even when held, blocked, e2e is red or nothing is user-visible (never when lint fails)"
+        description: "Release even when held, blocked, e2e is running or red, or nothing is user-visible (never when lint fails)"
         type: boolean
         default: false
 
@@ -97,13 +98,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           EVENT: ${{ github.event_name }}
+          # who started this attempt, and who started the run: a re-run keeps the first one's inputs
           ACTOR: ${{ github.triggering_actor }}
+          FIRST_ACTOR: ${{ github.actor }}
           BUMP: ${{ inputs.bump }}
           FORCE: ${{ inputs.force }}
           RELEASE_HOLD: ${{ vars.RELEASE_HOLD }}
         run: |
-          plan=$(scripts/release-plan.sh --event "$EVENT" --actor "$ACTOR" --bump "${BUMP:-auto}" \
-                   --force "${FORCE:-false}" --ref main)
+          plan=$(scripts/release-plan.sh --event "$EVENT" --actor "$ACTOR" --first-actor "$FIRST_ACTOR" \
+                   --bump "${BUMP:-auto}" --force "${FORCE:-false}" --ref main)
           printf '%s\n' "$plan" | tee -a "$GITHUB_OUTPUT"
           decision=$(sed -n 's/^decision=//p' <<<"$plan")
           if [ "$EVENT" = workflow_dispatch ] && [ "$decision" != release ]; then
@@ -218,6 +221,10 @@ jobs:
           if ! GH_TOKEN="$RELEASE_TOKEN" gh api -X PATCH "repos/$REPO/git/refs/heads/main" \
                  -f sha="$commit" -F force=false >/dev/null; then
             now=$(gh api "repos/$REPO/git/ref/heads/main" --jq .object.sha)
+            if [ "$now" = "$commit" ]; then   # GitHub moved main, then answered with an error
+              echo "RELEASE_COMMIT=$commit" >> "$GITHUB_ENV"
+              exit 0
+            fi
             if [ "$now" != "$base" ]; then
               # a merge since the plan: no release in this run, the next one plans with the new main
               echo "::warning::main moved during the run (now $now): no release in this run; the next scheduled run plans again (by hand: run the workflow again)"
@@ -251,11 +258,19 @@ jobs:
                     -f object="$commit" -f type=commit --jq .sha)
             gh api "repos/$REPO/git/refs" -f ref="refs/tags/v$VERSION" -f sha="$tag" >/dev/null
           fi
-          if ! gh release view "v$VERSION" >/dev/null 2>&1; then
+          # gh release create keeps the release a draft while it uploads the files: a run that stopped
+          # there left a draft, which the plan does not count as published. Finish it.
+          state=$(gh release view "v$VERSION" --json isDraft --jq 'if .isDraft then "draft" else "published" end' 2>/dev/null) || state=none
+          if [ "$state" = none ]; then
             args=(--verify-tag --title "server-prep v$VERSION" --generate-notes)
             if grep -q '[^[:space:]]' notes.md; then args+=(--notes-file notes.md); fi
             gh release create "v$VERSION" "${args[@]}" dist/*
+          elif [ "$state" = draft ]; then
+            gh release upload "v$VERSION" --clobber dist/*
+            gh release edit "v$VERSION" --draft=false >/dev/null
           fi
+          [ "$(gh release view "v$VERSION" --json isDraft --jq .isDraft)" = false ] \
+            || { echo "::error::the release v$VERSION is still a draft"; exit 1; }
           echo "released=1" >> "$GITHUB_OUTPUT"
 
   milestones:

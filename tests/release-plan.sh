@@ -5,8 +5,9 @@
 # from the labels, the gates (nothing user-visible, breaking, hold, release-blocker, lint, e2e, failed
 # runs, a tag that exists), the last call, the holidays, a week released, closed or left open, a release
 # that stopped halfway, a maintainer's manual release and anyone else's dispatch, which is the train.
-# Then it runs three steps of .github/workflows/release.yml as GitHub runs them (bash -eo pipefail):
-# the plan, the re-run check and the move of main, with a main that moved during the run.
+# Then it runs four steps of .github/workflows/release.yml as GitHub runs them (bash -eo pipefail):
+# the plan, the re-run check, the move of main (a main that moved during the run, a 502 after the move)
+# and the tag and release (a draft left by a run that stopped during the upload).
 # A fake gh answers from JSON files made here (tests/release-milestones.sh uses it too). No network, no
 # root, nothing on the host changes. Needs jq and GNU date with the Europe/Paris time zone.
 set -u
@@ -29,12 +30,49 @@ fail=0
 write_fake_gh() {   # write_fake_gh DIR: DIR/gh answers `gh api` from the files of the world $FAKE_GH
     cat > "$1/gh" <<'EOF'
 #!/usr/bin/env bash
-# Fake gh: answers `gh api` from the JSON files of $FAKE_GH and changes its milestones, issues and
-# main as GitHub would. Each call goes to $FAKE_GH/calls.log (the first line of each field). A call
-# whose "METHOD path" matches a regex of $FAKE_GH/fail fails with HTTP 502.
+# Fake gh: answers `gh api` from the JSON files of $FAKE_GH and changes its milestones, issues, tags,
+# releases and main as GitHub would; `gh release view|create|upload|edit` too. Each call goes to
+# $FAKE_GH/calls.log (the first line of each field). A call whose "METHOD path" (or "release SUB TAG")
+# matches a regex of $FAKE_GH/fail fails with HTTP 502.
 set -u
 w=${FAKE_GH:?}
-[[ ${1:-} == api ]] || { echo "fake gh: only gh api, not: $*" >&2; exit 2; }
+if [[ ${1:-} == release ]]; then
+    sub=${2:-} tag=${3:-} rfilter='' undraft=0
+    shift 3
+    printf 'release %s %s\n' "$sub" "$tag" >> "$w/calls.log"
+    if [[ -s $w/fail ]] && grep -qE -f "$w/fail" <<<"release $sub $tag"; then
+        echo "gh: Server Error (HTTP 502)" >&2
+        exit 1
+    fi
+    while (($#)); do
+        case $1 in
+            --jq) rfilter=$2; shift 2 ;;
+            --draft=false) undraft=1; shift ;;
+            *) shift ;;
+        esac
+    done
+    rel=$(jq --arg t "$tag" '[.[] | select(.tag_name == $t)][0] // empty' "$w/releases.json")
+    keep() { jq "$@" "$w/releases.json" > "$w/releases.json.tmp" && mv "$w/releases.json.tmp" "$w/releases.json"; }
+    case $sub in
+        view)   # drafts too, as gh finds them by their tag
+            [[ -n $rel ]] || { echo "release not found" >&2; exit 1; }
+            rel=$(jq '{isDraft: .draft, tagName: .tag_name}' <<<"$rel")
+            if [[ -n $rfilter ]]; then jq -r "$rfilter" <<<"$rel"; else printf '%s\n' "$rel"; fi ;;
+        create)   # a draft while it uploads; $FAKE_GH/upload-stops: the run stops there
+            [[ -z $rel ]] || { echo "a release with the same tag name already exists" >&2; exit 1; }
+            keep --arg t "$tag" '[{tag_name: $t, published_at: "2026-12-18T13:50:00Z", draft: true}] + .'
+            if [[ -f $w/upload-stops ]]; then echo "fake gh: the upload stopped" >&2; exit 1; fi
+            keep --arg t "$tag" 'map(if .tag_name == $t then .draft = false else . end)' ;;
+        upload)
+            [[ -n $rel ]] || { echo "release not found" >&2; exit 1; } ;;
+        edit)
+            [[ -n $rel ]] || { echo "release not found" >&2; exit 1; }
+            if ((undraft)); then keep --arg t "$tag" 'map(if .tag_name == $t then .draft = false else . end)'; fi ;;
+        *) echo "fake gh: no answer for release $sub" >&2; exit 3 ;;
+    esac
+    exit 0
+fi
+[[ ${1:-} == api ]] || { echo "fake gh: only gh api and gh release, not: $*" >&2; exit 2; }
 shift
 method='' path='' filter='' silent=0 input=0 fields=()
 while (($#)); do
@@ -137,6 +175,13 @@ case "$method $route" in
     "PATCH git/refs/heads/main")
         if [[ -f $w/main-refuses ]]; then echo "gh: Update is not a fast forward (HTTP 422)" >&2; exit 1; fi
         save refs.json --arg s "$(field sha)" '.main = $s'
+        if [[ -f $w/main-answers-502 ]]; then echo "gh: Server Error (HTTP 502)" >&2; exit 1; fi   # moved all the same
+        out '{}' ;;
+    "POST git/tags")
+        save tagobjs.json --arg o "$(field object)" '. + {"7a9feed": $o}'
+        out '{"sha": "7a9feed"}' ;;
+    "POST git/refs")
+        save tags.json --arg r "$(field ref)" --arg s "$(field sha)" '. + {($r | ltrimstr("refs/tags/")): {type: "tag", sha: $s}}'
         out '{}' ;;
     "POST git/trees") out '{"sha": "7ee0002"}' ;;
     "POST git/commits") out '{"sha": "c0ffeeb"}' ;;
@@ -374,8 +419,13 @@ expect 'the last e2e run of main failed: the train waits' decision=wait 'reason~
 plan "$w" "${MANUAL[@]}" --force true --now '2026-12-16 10:00'
 expect 'a red e2e run, a maintainer forces: release' decision=release
 edit "$w" e2e.json '.workflow_runs = [{"event": "push", "head_branch": "main", "status": "in_progress", "conclusion": null}] + .workflow_runs'
+plan "$w" "${FRI[@]}"
+expect 'e2e running on main: the train waits' decision=wait 'reason=the e2e tests are running on main'
+plan "$w" "${MANUAL[@]}" --now '2026-12-16 10:00'
+expect 'e2e running on main: a maintainer without force waits too' decision=wait 'reason=the e2e tests are running on main'
 plan "$w" "${MANUAL[@]}" --force true --now '2026-12-16 10:00'
-expect 'e2e running on main: wait, even forced' decision=wait 'reason=the e2e tests are running on main'
+expect 'e2e running on main (the hotfix merge started it): a maintainer forces, release at once' decision=release \
+    'reason~forced by a maintainer'
 w=$(world e2e-other)
 edit "$w" e2e.json '.workflow_runs = [{"event": "pull_request", "head_branch": "main", "status": "completed", "conclusion": "failure"},
     {"event": "schedule", "head_branch": "main", "status": "completed", "conclusion": "cancelled"}] + .workflow_runs'
@@ -434,6 +484,18 @@ check 'holiday: the next two milestones skip 2027-01-01' \
     jq -e '.holiday == true and .nextMilestones == ["2027-01-08", "2027-01-15"]' <<<"$out"
 (unset RELEASE_SKIP_FRIDAYS; plan "$w" --event schedule --now '2026-12-25 14:41'; [[ $(val decision) == skip && $(val reason) == holiday* ]])
 check 'RELEASE_SKIP_FRIDAYS unset: the default list of release.yml has 2026-12-25' test $? -eq 0
+(unset RELEASE_SKIP_FRIDAYS; plan "$w" --event preview --now '2026-12-24 18:23' --json
+ jq -e '.decision == "skip" and .skipFridaysSource == "workflow" and .nextMilestones == ["2027-01-08", "2027-01-15"]' <<<"$out" >/dev/null)
+check 'the JSON says the holidays came from release.yml' test $? -eq 0
+mkdir -p "$tmp/lone"
+cp "$PLAN" "$tmp/lone/release-plan.sh"
+(unset RELEASE_SKIP_FRIDAYS; PLAN="$tmp/lone/release-plan.sh"; plan "$w" --event preview --now '2026-12-24 18:23' --json
+ [[ $rc == 1 && -z $out ]] && grep -q 'no default RELEASE_SKIP_FRIDAYS list in .*run it from a checkout' "$tmp/stderr")
+check 'a copy of the script outside a checkout, no holiday list: it stops instead of planning a release on 2026-12-25' \
+    test $? -eq 0
+(PLAN="$tmp/lone/release-plan.sh"; plan "$w" --event preview --now '2026-12-24 18:23' --json
+ jq -e '.decision == "skip" and .skipFridaysSource == "environment"' <<<"$out" >/dev/null)
+check 'the same copy with RELEASE_SKIP_FRIDAYS set: it plans' test $? -eq 0
 RELEASE_SKIP_FRIDAYS=none plan "$w" --event schedule --now '2026-12-25 14:41'
 expect 'RELEASE_SKIP_FRIDAYS=none: no holiday' decision=release
 RELEASE_SKIP_FRIDAYS='2026-12-24 2026-12-25 not-a-date' plan "$w" --event schedule --now '2026-12-25 14:41'
@@ -450,6 +512,7 @@ w=$(world resume)
 printf 'PREP_VERSION="1.2.0"\n' > "$w/files/server-prep.sh"
 printf '%s\n' '[{"sha": "c0ffee9", "commit": {"message": "docs: merged after the release commit (#305)"}},
     {"sha": "d00d001", "commit": {"message": "release: v1.2.0"}}]' > "$w/history.json"
+set_lint "$w" d00d001 success   # the release job posts it before main takes the commit
 plan "$w" "${FRI[@]}"
 expect 'release: v1.2.0 on main, no tag: finish it on that commit (main moved since)' decision=release resume=1 \
     sha=d00d001 version=1.2.0 bump=resume 'reason~not tagged or published' close_until=2026-12-18
@@ -457,10 +520,46 @@ plan "$w" --event schedule --now '2026-12-16 10:00'
 expect 'the train finishes it only in the window' decision=idle
 plan "$w" "${MANUAL[@]}" --now '2026-12-16 10:00'
 expect 'a maintainer can finish it at once' decision=release resume=1 sha=d00d001
+# The maintainer found the release bad after its commit reached main: a hold or a blocker stops the
+# end of it as it stops a release; lint on main (c0ffee9) does not count, lint on the release commit does.
+set_lint "$w" c0ffee9 failure
+RELEASE_HOLD='v1.2.0 breaks Debian 12' plan "$w" "${FRI[@]}"
+expect 'release: v1.2.0 on main, held: the train waits, it does not publish' decision=wait resume=0 version= \
+    'reason=held by a maintainer: v1.2.0 breaks Debian 12 (v1.2.0 is on main but not tagged or published)' close_until=
+RELEASE_HOLD='v1.2.0 breaks Debian 12' plan "$w" --event schedule --now '2026-12-19 12:41'
+expect 'release: v1.2.0 on main, still held at the last call: no release this week' decision=skip resume=0 \
+    'reason~held by a maintainer: v1.2.0 breaks Debian 12' close_until=2026-12-18
+RELEASE_HOLD='v1.2.0 breaks Debian 12' plan "$w" "${MANUAL[@]}" --now '2026-12-16 10:00'
+expect 'release: v1.2.0 on main, held: a maintainer without force waits' decision=wait 'reason~held by a maintainer'
+RELEASE_HOLD='v1.2.0 breaks Debian 12' plan "$w" "${MANUAL[@]}" --force true --now '2026-12-16 10:00'
+expect 'release: v1.2.0 on main, held: a maintainer forces, it is finished' decision=release resume=1 sha=d00d001 \
+    'reason~forced by a maintainer'
+edit "$w" issues.json '. + [{"number": 290, "state": "open", "labels": [{"name": "release-blocker"}]}]'
+plan "$w" "${FRI[@]}"
+expect 'release: v1.2.0 on main, an open release-blocker: the train waits' decision=wait resume=0 \
+    'reason=blocked by #290 (label release-blocker; v1.2.0 is on main but not tagged or published)'
+edit "$w" issues.json 'map(select(.number != 290))'
+set_lint "$w" d00d001 success failure
+plan "$w" "${MANUAL[@]}" --force true --now '2026-12-16 10:00'
+expect 'release: v1.2.0 on main, lint fails on that commit: wait, even forced' decision=wait resume=0 'reason~lint fails on d00d001'
+set_lint "$w" d00d001 success
+printf '%s\n' '{"workflow_runs": [{"conclusion": "failure"}, {"conclusion": "failure"}]}' > "$w/release-runs.json"
+plan "$w" "${FRI[@]}"
+expect 'release: v1.2.0 on main, two failed runs in the window: no more tries this week' decision=skip resume=0 \
+    'reason~2 release runs failed' close_until=2026-12-18
+rm "$w/release-runs.json"
+plan "$w" "${FRI[@]}"
+expect 'release: v1.2.0 on main, lint red on main only: finish it' decision=release resume=1 sha=d00d001
+set_lint "$w" c0ffee9 success
 edit "$w" tags.json '. + {"v1.2.0": {"type": "tag", "sha": "7a90120"}}'
 edit "$w" tagobjs.json '. + {"7a90120": "d00d001"}'
 plan "$w" "${FRI[@]}"
 expect 'tagged, not published: publish the tagged commit' decision=release resume=1 sha=d00d001 'reason~tagged but not published'
+edit "$w" releases.json '[{"tag_name": "v1.2.0", "published_at": null, "draft": true}] + .'
+plan "$w" "${FRI[@]}"
+expect 'tagged, a draft release (a run stopped during the upload): publish it' decision=release resume=1 sha=d00d001 \
+    'reason~tagged but not published'
+edit "$w" releases.json 'map(select(.tag_name != "v1.2.0"))'
 printf '[]\n' > "$w/history.json"
 edit "$w" tags.json 'del(.["v1.2.0"])'
 plan "$w" "${FRI[@]}"
@@ -488,6 +587,20 @@ RELEASE_MAINTAINERS='' plan "$w" "${MANUAL[@]}" --now '2026-12-16 10:00'
 expect 'RELEASE_MAINTAINERS empty: nobody is a maintainer' mode=train decision=idle
 plan "$w" "${MANUAL[@]}" --bump minor --now '2026-12-16 10:00'
 expect 'a maintainer picks minor on a Wednesday' decision=release mode=manual version=1.2.0 bump=minor close_until=
+plan "$w" "${MANUAL[@]}" --first-actor maint-b --bump minor --now '2026-12-16 10:00'
+expect "a maintainer's re-run of another maintainer's dispatch: manual" decision=release mode=manual version=1.2.0
+plan "$w" --event workflow_dispatch --actor maint-a --first-actor 'exceev-claude[bot]' --bump major --force true \
+    --now '2026-12-16 10:00'
+expect "a maintainer's re-run of the app's dispatch (its inputs kept): the train, idle" decision=idle mode=train bump=
+RELEASE_HOLD=x plan "$w" --event workflow_dispatch --actor maint-a --first-actor 'exceev-claude[bot]' --bump major \
+    --force true --now '2026-12-18 14:41'
+expect "a maintainer's re-run of the app's dispatch in the window: force and bump ignored" decision=wait mode=train \
+    'reason~held'
+plan "$w" --event workflow_dispatch --actor 'exceev-claude[bot]' --first-actor maint-a --bump major --force true \
+    --now '2026-12-16 10:00'
+expect "the app's re-run of a maintainer's dispatch: the train, idle" decision=idle mode=train
+plan "$w" --event workflow_dispatch --actor maint-a --first-actor '' --now '2026-12-16 10:00'
+expect 'an empty --first-actor is nobody: the train' decision=idle mode=train
 
 # --- the preview of the captain and the Status Board
 w=$(world preview)
@@ -506,6 +619,9 @@ printf '%s\n' '{"RELEASE_HOLD": "until #290", "RELEASE_SKIP_FRIDAYS": "2026-12-1
 (unset RELEASE_SKIP_FRIDAYS; plan "$w" --event preview --now '2026-12-17 18:23'
  [[ $(val decision) == skip && $(val reason) == "holiday: no release on Friday 2026-12-18"* ]])
 check 'preview: the repository variable RELEASE_SKIP_FRIDAYS replaces the default list' test $? -eq 0
+(unset RELEASE_SKIP_FRIDAYS; PLAN="$tmp/lone/release-plan.sh"; plan "$w" --event preview --now '2026-12-17 18:23' --json
+ jq -e '.decision == "skip" and .skipFridaysSource == "variable"' <<<"$out" >/dev/null)
+check 'preview: with the repository variable, a copy outside a checkout plans too' test $? -eq 0
 RELEASE_SKIP_FRIDAYS=none plan "$w" --event preview --now '2026-12-17 18:23'
 expect 'preview: the repository variable RELEASE_HOLD holds it' decision=wait 'reason=held by a maintainer: until #290'
 RELEASE_HOLD='' plan "$w" --event preview --now '2026-12-17 18:23'
@@ -546,7 +662,7 @@ step_run() {   # step_run NAME: the run: block of that step of release.yml, with
         r && /^          / { print substr($0, 11); next }
         r { exit }' "$WORKFLOW"
 }
-for s in Plan 'Who runs it' 'Put the version bump on main'; do
+for s in Plan 'Who runs it' 'Put the version bump on main' 'Tag and publish the release'; do
     check "release.yml has the step \"$s\"" test -n "$(step_run "$s")"
 done
 run_step() {   # run_step NAME DIR [VAR=VALUE...]: runs the step in DIR; output in $out, exit status in $rc
@@ -562,6 +678,7 @@ cat > "$tmp/bin2/git" <<'EOF'
 case "$*" in
     'rev-parse HEAD') echo "${FAKE_HEAD:?}" ;;
     'rev-parse HEAD^{tree}') echo 7ee0001 ;;
+    'fetch -q origin main'|'reset -q --hard '*) ;;
     *) echo "fake git: $*" >&2; exit 2 ;;
 esac
 EOF
@@ -569,11 +686,16 @@ chmod +x "$tmp/bin2/git"
 
 w=$(world step-plan)
 : > "$tmp/output"
-run_step Plan "$ROOT" FAKE_GH="$w" GITHUB_OUTPUT="$tmp/output" EVENT=workflow_dispatch ACTOR=maint-b BUMP=auto FORCE=false \
-    RELEASE_HOLD='until the fix of #290'
+run_step Plan "$ROOT" FAKE_GH="$w" GITHUB_OUTPUT="$tmp/output" EVENT=workflow_dispatch ACTOR=maint-b FIRST_ACTOR=maint-b \
+    BUMP=auto FORCE=false RELEASE_HOLD='until the fix of #290'
 check 'the Plan step: a manual run that does not release warns, its outputs reach GITHUB_OUTPUT' bash -c \
     '[[ $0 == 0 && $1 == *"::warning::No release: held by a maintainer: until the fix of #290"* ]] && grep -qx "decision=wait" "$2" && grep -qx "mode=manual" "$2"' \
     "$rc" "$out" "$tmp/output"
+: > "$tmp/output"
+run_step Plan "$ROOT" FAKE_GH="$w" GITHUB_OUTPUT="$tmp/output" EVENT=workflow_dispatch ACTOR=maint-b \
+    FIRST_ACTOR='exceev-claude[bot]' BUMP=major FORCE=true RELEASE_HOLD='until the fix of #290'
+check "the Plan step: a maintainer's re-run of the app's dispatch passes github.actor on, and is the train" bash -c \
+    '[[ $0 == 0 ]] && grep -qx "mode=train" "$1" && ! grep -qx "bump=major" "$1" && ! grep -q "forced" "$1"' "$rc" "$tmp/output"
 run_step 'Who runs it' "$tmp" ATTEMPT=1 ACTOR='exceev-claude[bot]'
 check 'first attempt: anyone' test "$rc" -eq 0
 run_step 'Who runs it' "$tmp" ATTEMPT=2 ACTOR='exceev-claude[bot]'
@@ -603,6 +725,11 @@ move "$w" c0ffee9
 check 'a merge moved main during the run: no release now, no failure, MOVED=1' bash -c \
     '[[ $0 == 0 && $1 == *"::warning::main moved during the run (now c0ffeea)"* ]] && grep -qx "MOVED=1" "$2" && ! grep -q RELEASE_COMMIT "$2"' \
     "$rc" "$out" "$tmp/env"
+w=$(world step-502)
+touch "$w/main-answers-502"
+move "$w" c0ffee9
+check 'GitHub moved main to the release commit, then answered 502: go on with it, not "main moved"' bash -c \
+    '[[ $0 == 0 && $1 != *"main moved"* ]] && grep -qx "RELEASE_COMMIT=c0ffeeb" "$2" && ! grep -q MOVED "$2"' "$rc" "$out" "$tmp/env"
 w=$(world step-refused)
 touch "$w/main-refuses"
 move "$w" c0ffee9
@@ -612,6 +739,51 @@ w=$(world step-checkout)
 move "$w" 0dd0dd0
 check 'a checkout that is not the planned commit: the run fails before any commit' bash -c \
     '[[ $0 == 1 && $1 == *"the plan is c0ffee9"* ]] && ! grep -q "git/trees" "$2/calls.log"' "$rc" "$out" "$w"
+
+n_co=0
+publish() {   # publish WORLD RESUME: runs "Tag and publish the release" for v1.2.0 of d00d001, in a new checkout
+    local c="$tmp/publish-$((n_co += 1))" f
+    mkdir -p "$c/extras/telegraf"
+    for f in server-prep.sh server-preconfig.sh server-audit.sh server-prep.conf.example extras/telegraf/telegraf.conf.example; do
+        printf 'content of %s\n' "$f" > "$c/$f"
+    done
+    printf '# Changelog\n\n## [Unreleased]\n\n## [1.2.0] - 2026-12-18\n\n- Fix: one.\n' > "$c/CHANGELOG.md"
+    printf -- '- Fix: one.\n' > "$c/notes.md"
+    : > "$tmp/output"
+    run_step 'Tag and publish the release' "$c" FAKE_GH="$1" FAKE_HEAD=d00d001 RESUME="$2" VERSION=1.2.0 MODE=train \
+        FRIDAY=2026-12-18 MILESTONE_URL=https://github.com/example/server-prep/milestone/8 PLAN_SHA=d00d001 \
+        REPO=example/server-prep GITHUB_OUTPUT="$tmp/output"
+}
+draft_of() { jq -r '.[] | select(.tag_name == "v1.2.0") | .draft' "$1/releases.json"; }
+export -f draft_of
+w=$(world step-publish)
+publish "$w" 0
+check 'publish: tags d00d001 and publishes v1.2.0, released=1' bash -c \
+    '[[ $0 == 0 && $(draft_of "$1") == false ]] && grep -qx "released=1" "$2" && grep -q "^POST repos/example/server-prep/git/tags tag=v1.2.0 .*object=d00d001" "$1/calls.log" && grep -qx "release create v1.2.0" "$1/calls.log"' \
+    "$rc" "$w" "$tmp/output"
+w=$(world step-upload-stops)
+touch "$w/upload-stops"
+publish "$w" 0
+check 'publish: the upload stops, the release stays a draft: the run fails, no released=1' bash -c \
+    '[[ $0 != 0 && $(draft_of "$1") == true ]] && ! grep -q released "$2"' "$rc" "$w" "$tmp/output"
+rm "$w/upload-stops"
+: > "$w/calls.log"
+publish "$w" 1
+check 'publish, resumed with that draft: uploads again, publishes it, released=1, no second tag or release' bash -c \
+    '[[ $0 == 0 && $(draft_of "$1") == false ]] && grep -qx "released=1" "$2" && grep -qx "release upload v1.2.0" "$1/calls.log" && grep -qx "release edit v1.2.0" "$1/calls.log" && ! grep -qE "git/tags|release create" "$1/calls.log"' \
+    "$rc" "$w" "$tmp/output"
+: > "$w/calls.log"
+publish "$w" 1
+check 'publish, already published: changes nothing, released=1' bash -c \
+    '[[ $0 == 0 ]] && grep -qx "released=1" "$2" && ! grep -qE "^(POST|PATCH) |release (create|upload|edit)" "$1/calls.log"' \
+    "$rc" "$w" "$tmp/output"
+w=$(world step-draft-stays)
+edit "$w" releases.json '[{"tag_name": "v1.2.0", "published_at": null, "draft": true}] + .'
+edit "$w" tags.json '. + {"v1.2.0": {"type": "tag", "sha": "7a90120"}}'
+printf '^release edit\n' > "$w/fail"
+publish "$w" 1
+check 'publish: a draft GitHub will not publish: the run fails, no released=1 (the week is not closed as released)' bash -c \
+    '[[ $0 != 0 && $(draft_of "$1") == true ]] && ! grep -q released "$2"' "$rc" "$w" "$tmp/output"
 
 if ((fail)); then
     printf 'not ok: scripts/release-plan.sh (see above)\n'
