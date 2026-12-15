@@ -74,6 +74,8 @@ count="$(jq 'length' <<<"$have")" || fail "gh label list did not return JSON"
 
 # One line per label of the file: action, name, color, description, then GitHub's name, color and description.
 # Fields are split on the unit separator (0x1f): a tab would merge the empty fields of an added label.
+# A description set on GitHub through the API may hold a line break or a 0x1f, which would cut the line:
+# they are written as \n, \r and \u001f, so that label shows as an update and the sync repairs it.
 plan="$(jq -r --argjson have "$have" '
     ($have | map({key: (.name | ascii_downcase), value: .}) | from_entries) as $on
     | .[]
@@ -82,7 +84,8 @@ plan="$(jq -r --argjson have "$have" '
     | if $g == null then ["add", $w.name, $w.color, $w.description, "", "", ""]
       else [(if ($g.color | ascii_downcase) == ($w.color | ascii_downcase) and ($g.description // "") == $w.description
              then "same" else "update" end),
-            $w.name, $w.color, $w.description, $g.name, $g.color, ($g.description // "")]
+            $w.name, $w.color, $w.description, $g.name, $g.color,
+            ($g.description // "" | gsub("\r"; "\\r") | gsub("\n"; "\\n") | gsub("\u001f"; "\\u001f"))]
       end
     | join("\u001f")' <<<"$want")" || fail "cannot compare the file with the labels on GitHub"
 extra="$(jq -r --argjson want "$want" '($want | map(.name | ascii_downcase)) as $names
@@ -105,6 +108,11 @@ while IFS=$'\x1f' read -r action name color desc gh_name gh_color gh_desc; do
             [[ "${gh_color,,}" == "${color,,}" ]] || what="color $gh_color -> $color"
             [[ "$gh_desc" == "$desc" ]] || what="${what:+$what; }description \"$gh_desc\" -> \"$desc\""
             printf 'update: "%s": %s\n' "$name" "$what"
+            ;;
+        *)
+            printf 'error: cannot read this line of the plan: %s\n' "$action"
+            failed=$((failed + 1))
+            continue
             ;;
     esac
     if (( ! apply )); then
@@ -131,9 +139,9 @@ fi
 
 if (( ! apply )); then
     printf 'Dry run, nothing changed: %d to add, %d to update\n' "$added" "$updated"
-    exit 0
+else
+    printf '%d added, %d updated\n' "$added" "$updated"
 fi
-printf '%d added, %d updated\n' "$added" "$updated"
 if (( failed )); then
     printf '%d failed\n' "$failed"
     exit 1

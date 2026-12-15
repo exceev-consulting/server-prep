@@ -278,6 +278,11 @@ sync_case 'of a name whose case differs updates GitHub'"'"'s label and leaves th
 FAKE_GH_FAIL='area: ci' sync_case 'that gh fails on exits with 1' "$tmp/desc.yml" "$github" 1 \
     $'0 added, 0 updated\n1 failed' $'area: ci\tC5DEF5\tGitHub Actions, tests, local checks, label sync' --apply
 
+broken="$(jq '[.[] | if .name == "area: ci" then .description += "\nset through the API" else . end]' <<<"$github")"
+sync_case 'of a description with a line break on GitHub updates that label alone' "$LABELS" "$broken" 0 \
+    'update: "area: ci": description "GitHub Actions, tests, local checks\nset through the API" -> "GitHub Actions, tests, local checks"
+0 added, 1 updated' $'area: ci\tC5DEF5\tGitHub Actions, tests, local checks' --apply
+
 many="$(jq '[range(200) | {name: "l\(.)", color: "ededed", description: "d"}]' <<<'null')"
 sync_case 'stops when GitHub lists 200 labels or more' "$LABELS" "$many" 1 'GitHub lists 200 labels' '' --apply
 
