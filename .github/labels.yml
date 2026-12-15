@@ -13,7 +13,7 @@
 # - The labels workflow (.github/workflows/labels.yml) syncs this file to
 #   GitHub: on a pull request that changes it, it prints what the sync would
 #   add or update; after the merge, it runs
-#   gh label create "<name>" --color <hex> --description "<text>" --force
+#   gh label create --color <hex> --description "<text>" --force -- "<name>"
 #   for each label that is missing on GitHub or differs there
 #   (scripts/sync-labels.sh --apply). It only creates or updates labels. It
 #   never deletes one: a label removed from here stays on GitHub.
