@@ -81,7 +81,8 @@ root. See [docs/e2e-tests.md](docs/e2e-tests.md).
    `audit-locale.sh` runs the audit's ufw and free checks on a server set to French, with fake ufw and free),
    `preconfig-json.sh`, `validate-config.sh`, `saved-answers.sh` (a re-run from the saved answers repeats the first run),
    `upgrade.sh`, `skills-sync.sh`, `report-json.sh`, `labels.sh`
-   (`.github/labels.yml`, then broken copies of it), `check-files.sh` (the committed-file guard on this
+   (`.github/labels.yml`, then broken copies of it, then `scripts/sync-labels.sh` against a fake `gh` when jq and
+   mikefarah yq are installed), `check-files.sh` (the committed-file guard on this
    repository, then on temp repos) and `check-consistency.sh` (the consistency check on this repository, then on
    broken copies; `./scripts/check.sh` therefore runs it twice, which takes well under a second).
    The `lint` section uses ShellCheck 0.11.0, the `tests` section bats-core 1.14.0, and `docs` actionlint 1.7.12 and
@@ -170,19 +171,29 @@ wiki's web editor are overwritten by the next sync. Wiki links use the page name
 
 `.github/labels.yml` is the source of truth for labels: name, color and description. Change a label through a
 pull request that edits this file, never only in the web UI. `tests/labels.sh` checks the file (CI runs it through
-`tests/exit-status.sh`): every label has a name, a color of 6 hex digits and a description, no two names match
-ignoring case, and the five release-notes labels are there.
+`tests/exit-status.sh`): every label has a name, a color of 6 hex digits and a description of 100 characters at most,
+no two names match ignoring case, and the five release-notes labels are there.
 
-Nothing syncs the file to GitHub yet: the sync workflow is still to come
-([#24](https://github.com/exceev-consulting/server-prep/issues/24)). After the merge, a maintainer applies each
-added or changed label by hand:
+The `labels` workflow (`.github/workflows/labels.yml`) syncs the file to GitHub with `scripts/sync-labels.sh`. On a
+pull request that changes the file, its `check` job runs `tests/labels.sh` and prints what the sync would add or
+update, without changing anything. After the merge, its `sync` job adds each label that is missing on GitHub and
+updates each one whose color or description differs there, with
+`gh label create --color <hex> --description "<text>" --force -- "<name>"`, then prints `N added, M updated`.
+A maintainer can run that sync again from **Actions → labels → Run workflow** on `main`:
 
 ```bash
-gh label create "<name>" --color <hex> --description "<text>" --force
+gh workflow run labels
 ```
 
-To rename a label, run `gh label edit "<old>" --name "<new>"` by hand, in the same pull request. Removing a label
-from the file does not delete it on GitHub: nothing deletes labels.
+Start a new run like this rather than **Re-run** an old one from the Actions page: a re-run uses the file of
+that older commit and can put back an old color or description.
+
+To see what a sync would change, run `scripts/sync-labels.sh` (it needs `gh`, jq and
+[mikefarah yq](https://github.com/mikefarah/yq), and only reads the labels on GitHub).
+
+To rename a label, run `gh label edit "<old>" --name "<new>"` by hand, in the same pull request: the sync never
+renames one (when a name differs from GitHub's only in case, it prints that command). Removing a label from the file does not
+delete it on GitHub: nothing deletes labels.
 
 - The groups: GitHub defaults, release notes (`security`, `skip-changelog`), workflow (`needs-info`, `triaged`,
   `claude`, `proposal`, `ready`, `agent-ready`, `epic`), `area: *`, `panel: *`, `priority: *`, `size: *`,
