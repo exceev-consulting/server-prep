@@ -10,15 +10,17 @@
 #   in #31.
 # - Rename a label by hand with gh label edit "<old>" --name "<new>", in the
 #   same pull request that changes this file.
-# - Nothing syncs this file to GitHub yet: the sync workflow is still to come
-#   (#24). After the merge, a maintainer applies each added or changed label
-#   by hand with
-#   gh label create "<name>" --color <hex> --description "<text>" --force.
-#   That sync, by hand or by the workflow, only creates or updates labels. It
-#   never deletes one.
+# - The labels workflow (.github/workflows/labels.yml) syncs this file to
+#   GitHub: on a pull request that changes it, it prints what the sync would
+#   add or update; after the merge, it runs
+#   gh label create "<name>" --color <hex> --description "<text>" --force
+#   for each label that is missing on GitHub or differs there
+#   (scripts/sync-labels.sh --apply). It only creates or updates labels. It
+#   never deletes one: a label removed from here stays on GitHub.
 # - tests/labels.sh checks this file (CI runs it through tests/exit-status.sh):
-#   every value quoted, colors of 6 hex digits, no empty description, no two
-#   names that match ignoring case, and the release-notes labels below.
+#   every value quoted, colors of 6 hex digits, no empty description and none
+#   over 100 characters, no two names that match ignoring case, and the
+#   release-notes labels below.
 # - .github/release.yml uses security, enhancement, bug, documentation and
 #   skip-changelog (and .github/dependabot.yml uses skip-changelog): never
 #   rename or remove them.
