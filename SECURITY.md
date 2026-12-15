@@ -19,8 +19,9 @@ We try to answer within 7 days and will credit you in the release notes, unless 
 
 ## Supported versions
 
-Only the latest release and `main` get fixes. A security fix ships as a patch release, with the advisory published at
-the same time. `server-audit.sh` tells you when a newer release fixes a security problem (check `upd.server_prep`), and
+Only the latest release and `main` get fixes. A security fix ships in the next release, with the advisory published at
+the same time: a maintainer releases it at once by hand when the defect can be exploited, otherwise it goes out with
+the weekly release on Friday. `server-audit.sh` tells you when a newer release fixes a security problem (check `upd.server_prep`), and
 `./server-prep.sh --upgrade` installs it after checking every file against the release's `SHA256SUMS`.
 `SHA256SUMS` comes from the same release over HTTPS: it catches a broken download, not a compromised GitHub account.
 Releases are not signed yet.

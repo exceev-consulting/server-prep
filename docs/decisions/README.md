@@ -17,10 +17,11 @@ Small fixes do not need one. The decision rules are in [GOVERNANCE.md](../../GOV
 3. Open it in a pull request with the status `proposed`. When the reviewers agree, set it to `accepted` and update
    the Date in the same pull request, before it is merged. An ADR on `main` is never `proposed`.
 4. To change a decision, write a new ADR and set the old one to `superseded by NNNN`.
-   Do not rewrite old ADRs otherwise.
+   When the new ADR replaces only a part of the old one, keep the old status and add a line under it that names
+   that part and the new ADR. Do not rewrite old ADRs otherwise.
 
 ## Status values
 
 - `proposed`: under review in a pull request.
 - `accepted`: agreed in review, then merged. This is how we work now.
-- `superseded by NNNN`: replaced by a newer ADR.
+- `superseded by NNNN`: replaced by a newer ADR. A line under the status can also say that one part is superseded.
