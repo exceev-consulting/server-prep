@@ -5,6 +5,12 @@ Highlights of each release. The full list of merged pull requests is in each
 
 ## [Unreleased]
 
+- Fix: `server-audit.sh` counted a Docker-published port as firewalled when the UFW route rule that opens it was
+  written on a range (`sudo ufw route allow 7990:8010/tcp`) or a list. The Docker branch of `net.exposure` now matches
+  the route rule's port spec with the same matcher as local rules, so a container port inside the range (Coolify's
+  dashboard on 8000, for one) is exposed, and `net.sensitive_ports` warns. A rule written by the firewall step, one
+  exact port per rule, behaves as before.
+
 ## [1.1.2] - 2026-12-12
 
 - Fix: the `EXTRA_PORTS` example (`"8000/tcp 5432/tcp"` in `server-prep.conf.example`, `8000/tcp` in the `--validate`
