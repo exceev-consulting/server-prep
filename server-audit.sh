@@ -1231,6 +1231,27 @@ ufw_port_access() {
     echo "$best"
 }
 
+# ufw_fwd_open PORT: does a route rule (ALLOW FWD) in UFW_STATUS forward PORT to everyone? A route
+# rule filters forwarded traffic (Docker's published ports), not the server's own sockets, so
+# ufw_port_access skips it. To is a port spec, matched like a local rule (ufw_spec_match): an exact
+# port, a range (7990:8010/tcp) and a list (8000,8443/tcp) all count. From must start with Anywhere,
+# and a rule on one interface still counts, as the exact-port match it replaces did. The firewall step
+# writes one port per rule; a range or a list comes from a rule written by hand (issue #273).
+ufw_fwd_open() {
+    local port="$1" line to from iface_re='^(.+) on ([^[:space:]()]+)$'
+    local label_re='^(.+[^[:space:]]) \([A-Za-z0-9][A-Za-z0-9 _.+-]*( \(v6\))?\)$'
+    while IFS= read -r line; do
+        [[ "$line" =~ ^([^#]*[^#[:space:]])[[:space:]]+ALLOW[[:space:]]+FWD[[:space:]]+(.+)$ ]] || continue
+        to="${BASH_REMATCH[1]}"; from="${BASH_REMATCH[2]}"
+        [[ "$from" == Anywhere* ]] || continue
+        [[ "$to" =~ $iface_re ]] && to="${BASH_REMATCH[1]}"
+        to="${to% (v6)}"
+        [[ "$to" =~ $label_re ]] && to="${BASH_REMATCH[1]}"
+        ufw_spec_match "$to" "$port" tcp && return 0
+    done < <(sed -n '/^--/,$p' <<<"$UFW_STATUS" | tail -n +2)
+    return 1
+}
+
 # The usual ports of panel dashboards and databases (issue #262). Whoever reaches a fresh panel's
 # sign-up page first becomes its admin, with root on the server, and bots scan these ports all day.
 # The same list and function in server-prep.sh (EXTRA_PORTS warnings): tests/sensitive-ports.sh checks it.
@@ -1296,7 +1317,7 @@ if have ss; then
             [[ -n "${XRANK[$port]:-}" ]] && continue
             label=docker
             if [[ $DOCKER_PROTECTED -eq 0 ]]; then rank=3; label="docker,bypasses fw"
-            elif grep -qE "^${port}(/tcp)?[[:space:]].*ALLOW FWD[[:space:]]+Anywhere" <<<"$UFW_STATUS"; then rank=3
+            elif ufw_fwd_open "$port"; then rank=3
             else rank=1
             fi
         else
