@@ -348,5 +348,5 @@ if (( BASH_VERSINFO[0] >= 5 )); then
     check_args=()
     check_desc=""
 else
-    printf 'skip: check.sh --only security and --only docs (bash %s, check.sh needs 5)\n' "$BASH_VERSION"
+    printf 'skip: check.sh --only security, --only docs and --skip (bash %s, check.sh needs 5)\n' "$BASH_VERSION"
 fi
