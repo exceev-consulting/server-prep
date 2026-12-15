@@ -185,6 +185,9 @@ A maintainer can run that sync again from **Actions → labels → Run workflow*
 gh workflow run labels
 ```
 
+Start a new run like this rather than **Re-run** an old one from the Actions page: a re-run uses the file of
+that older commit and can put back an old color or description.
+
 To see what a sync would change, run `scripts/sync-labels.sh` (it needs `gh`, jq and
 [mikefarah yq](https://github.com/mikefarah/yq), and only reads the labels on GitHub).
 
