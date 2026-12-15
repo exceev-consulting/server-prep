@@ -9,7 +9,8 @@
 # the guard's output on a tracked report or an address that is not an example, and without .git
 # SKIP on your machine but FAIL with CI=true.
 # The same goes for `--only docs` without yamllint and markdownlint-cli2, which also prints how to
-# install them. Neither section downloads a pinned tool when it does not run.
+# install them. Neither section downloads a pinned tool when it does not run. `--skip`, which CI
+# uses (`--skip docs`), leaves a section out with a SKIP line, with CI=true too.
 # No root needed and nothing on the host changes.
 set -u
 
@@ -255,25 +256,28 @@ expect 2 'rejects an argument' 'Usage: scripts/check-files.sh' --help
 # on each run: GitHub Actions exports CI=true, and check.sh turns a missing tool or .git into a FAIL then.
 section=security   # the section expect_check runs
 check_path="$PATH"   # the PATH it runs check.sh with
+check_args=()        # when set, the arguments expect_check gives check.sh instead of --only $section
+check_desc=""        # and how its lines name them
 expect_check() {   # expect_check WANT_STATUS LABEL CI TEXT...: runs check.sh --only $section from outside the repo, with CI=<CI> ("" for your machine)
-    local want="$1" label="$2" ci="$3" status=0 text missing=""
+    local want="$1" label="$2" ci="$3" status=0 text missing="" args=(--only "$section") desc="${check_desc:---only $section}"
     shift 3
-    (cd "$tmp" && PATH="$check_path" CI="$ci" XDG_CACHE_HOME="$tmp/cache" "$BASH" "$repo/scripts/check.sh" --only "$section") >"$tmp/out" 2>&1 || status=$?
+    [[ ${#check_args[@]} -eq 0 ]] || args=("${check_args[@]}")
+    (cd "$tmp" && PATH="$check_path" CI="$ci" XDG_CACHE_HOME="$tmp/cache" "$BASH" "$repo/scripts/check.sh" "${args[@]}") >"$tmp/out" 2>&1 || status=$?
     for text in "$@"; do
         grep -qF -- "$text" "$tmp/out" || missing+="${missing:+, }$text"
     done
     if [[ $status -ne $want || -n $missing ]]; then
-        printf 'not ok: check.sh --only %s %s (status %s, want %s%s)\n' "$section" "$label" "$status" "$want" \
+        printf 'not ok: check.sh %s %s (status %s, want %s%s)\n' "$desc" "$label" "$status" "$want" \
             "${missing:+; missing: $missing}"
         cat "$tmp/out"
         exit 1
     fi
     # a section that does not run its checks must never reach a download (ShellCheck, actionlint, lychee)
     if [[ -e $tmp/cache ]]; then
-        printf 'not ok: check.sh --only %s %s created %s (pinned tool download)\n' "$section" "$label" "$tmp/cache"
+        printf 'not ok: check.sh %s %s created %s (pinned tool download)\n' "$desc" "$label" "$tmp/cache"
         exit 1
     fi
-    printf 'ok: check.sh --only %s %s\n' "$section" "$label"
+    printf 'ok: check.sh %s %s\n' "$desc" "$label"
 }
 
 new_check_repo() {   # new_repo, plus scripts/check.sh
@@ -322,6 +326,27 @@ if (( BASH_VERSINFO[0] >= 5 )); then
     expect_check 1 'fails without yamllint and markdownlint-cli2 with CI=true' true 'FAIL  docs' \
         'needs yamllint markdownlint-cli2' 'yamllint: pipx install yamllint==' \
         'markdownlint-cli2: npm install -g markdownlint-cli2@' 'Summary: 0 OK, 1 FAIL, 0 skipped (failed: docs)'
+
+    # 14. --skip: the lint job and the release Lint step run `./scripts/check.sh --skip docs`. Each
+    # section left out gets a SKIP line, with CI=true too (docs adds that no CI job runs it yet), and
+    # a section left out never downloads its pinned tool. Here every section but security is left
+    # out. With --only, or with a name that is no section, --skip is a usage error.
+    check_path="$PATH"
+    new_check_repo
+    check_args=()
+    check_desc=--skip
+    while read -r name _; do
+        [[ $name == security ]] || check_args+=(--skip "$name")
+    done < <("$BASH" "$repo/scripts/check.sh" --list)
+    expect_check 0 'leaves out every section but security, with CI=true' true 'SKIP  syntax' \
+        'SKIP  lint' 'left out with --skip' 'left out with --skip (no CI job runs it yet)' 'OK    security' \
+        "Summary: 1 OK, 0 FAIL, $(( ${#check_args[@]} / 2 )) skipped"
+    check_args=(--only security --skip docs)
+    expect_check 2 'rejects --only beside it' '' '--only and --skip cannot be used together'
+    check_args=(--skip nope)
+    expect_check 2 'rejects a section that does not exist' '' 'Unknown section: nope'
+    check_args=()
+    check_desc=""
 else
     printf 'skip: check.sh --only security and --only docs (bash %s, check.sh needs 5)\n' "$BASH_VERSION"
 fi
