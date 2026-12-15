@@ -9,44 +9,17 @@ permissions:
   contents: read
 
 jobs:
+  # The required check on main. The Lint step of release.yml runs the same command on the release
+  # commit and posts its result under this name: keep the two in step.
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Syntax
-        # one file per call: "bash -n a b" only checks a
-        run: |
-          for f in server-prep.sh server-audit.sh server-preconfig.sh extras/github-runners/*.sh scripts/*.sh tests/*.sh tests/e2e/*.sh tests/e2e/lib/*.sh; do
-            bash -n "$f" || exit 1
-          done
-
-      - name: ShellCheck
-        run: |
-          command -v shellcheck >/dev/null || sudo apt-get install -y shellcheck
-          shellcheck --version | sed -n 2p
-          shellcheck -S warning server-prep.sh server-audit.sh server-preconfig.sh extras/github-runners/*.sh scripts/*.sh tests/*.sh tests/e2e/*.sh tests/e2e/lib/*.sh
-
-      - name: Help output
-        run: for s in server-prep.sh server-preconfig.sh server-audit.sh; do ./"$s" --help >/dev/null; done
-
-      - name: Site data up to date
-        run: scripts/gen-data.sh --check
-
-      - name: Design tokens in sync
-        run: scripts/check-tokens.sh
-
-      - name: Exit status
-        run: bash tests/exit-status.sh
-
-      - name: Swap file
-        run: bash tests/swap.sh
-
-      - name: E2E report builder
-        run: bash tests/e2e-report.sh
-
-      # pages.yml runs e2e-pages.sh only on main, so this is its only run before a merge
-      - name: E2E pages builder
-        run: bash tests/e2e-pages.sh
+      # Every section of scripts/check.sh (./scripts/check.sh --list) but docs, which no CI job runs
+      # yet (#39). It downloads the pinned ShellCheck and bats-core and checks their SHA-256; the lint
+      # line shows the ShellCheck version. GitHub sets CI=true, so a missing tool or .git is a FAIL.
+      - name: scripts/check.sh
+        run: ./scripts/check.sh --skip docs

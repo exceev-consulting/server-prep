@@ -36,12 +36,13 @@ root. See [docs/e2e-tests.md](docs/e2e-tests.md).
 
 ## Before you open a pull request
 
-1. **Syntax, lint and regression checks**: run `./scripts/check.sh`. It runs the checks of
-   `.github/workflows/lint.yml` and the unit tests in `tests/unit`, without root and without changing the system. Its
-   ShellCheck is pinned to 0.11.0, while CI uses the ShellCheck of its runner until `lint.yml` runs this script: the two
-   can disagree on a warning that only one version reports.
+1. **Syntax, lint and regression checks**: run `./scripts/check.sh`. It runs the checks of CI and the docs checks,
+   without root and without changing the system. CI runs the same script: the `lint` job of
+   `.github/workflows/lint.yml` runs `./scripts/check.sh --skip docs`, with the same ShellCheck (pinned to 0.11.0) and
+   bats-core, so ShellCheck reports the same warnings on your machine as in CI.
    ```bash
    ./scripts/check.sh                # every check
+   ./scripts/check.sh --skip docs    # what CI runs: every section but docs
    ./scripts/check.sh --list         # the sections
    ./scripts/check.sh --only lint    # one section
    ./scripts/check.sh --only tests   # unit tests of the server-prep.sh helpers (bats tests/unit, pinned bats-core)
@@ -60,14 +61,14 @@ root. See [docs/e2e-tests.md](docs/e2e-tests.md).
    - `tokens`: `scripts/check-tokens.sh`, the design token copies match `site/tokens.css`
    - `exit-status`, `swap`, `e2e-report`, `e2e-pages`: the quick tests in `tests/`, with fake commands
    - `tests`: `bats tests/unit`, unit tests of the helpers in `server-prep.sh` (`write_file`, `set_kv`, `add_key`,
-     `compute_root_sources`...) with the pinned bats-core 1.14.0, no root; no CI job runs them yet
+     `compute_root_sources`...) with the pinned bats-core 1.14.0, no root
    - `consistency`: `scripts/check-consistency.sh`: ALL_STEPS, `--list-steps`, `main()` and the step functions, the
      README step table, `server-prep.conf.example`, the saved answers, the plan summary, the secret prompts and the
      audit's `# step:` comments agree
    - `security`: `scripts/check-files.sh`, the committed-file guard: no report, filled config, key or
      `CLAUDE.local.md` is tracked (even one added with `git add -f`), and every IPv4 address is an example. It reads
      the staged copy, so run it after `git add`. `tests/exit-status.sh` runs it too, through `tests/check-files.sh`,
-     which is how CI runs it, so a full run checks it twice.
+     so a full run (and CI) checks it twice.
    - `docs`: actionlint on the workflows (with ShellCheck on their `run:` blocks), yamllint on `.github/`,
      markdownlint-cli2 on the Markdown files and lychee offline on their relative links and anchors. Its settings are
      in `.yamllint.yml`, `.markdownlint-cli2.yaml` and `lychee.toml`. It never checks external links; to check them
@@ -90,7 +91,7 @@ root. See [docs/e2e-tests.md](docs/e2e-tests.md).
    show SKIP on your machine: `data` and `e2e-report` need jq, `exit-status` needs jq and ssh-keygen, `e2e-pages`
    needs jq, unzip and python3, `tests` needs ssh-keygen, `security` needs git, `docs` needs yamllint and
    markdownlint-cli2 (it prints how to install them). CI has those tools, and there a missing one is a FAIL (no CI job
-   runs `tests` or `docs` yet). `security` also needs the `.git` of a clone: a release tarball has none, so it shows
+   runs `docs` yet). `security` also needs the `.git` of a clone: a release tarball has none, so it shows
    SKIP there, and with `CI=true` a checkout without `.git` is a FAIL.
 2. **Dry run** on a test server, then a real run if your change modifies the system:
    ```bash
