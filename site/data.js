@@ -1102,7 +1102,7 @@ window.SERVER_PREP_DATA = {
           },
           {
             "id": "kern.world_writable",
-            "title": "World-writable files in /etc",
+            "title": "World-writable files and directories in /etc",
             "statuses": [
               "FAIL",
               "PASS"
