@@ -23,7 +23,7 @@ set -uo pipefail
 
 # gh label list returns 30 labels unless told otherwise. When GitHub lists this many, some may be left out:
 # the script stops rather than add a label that is there.
-LIMIT=200
+LIMIT=200   # the fake gh of tests/labels.sh answers only --limit 200: change it there too
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 file="$ROOT/.github/labels.yml"
 apply=0
