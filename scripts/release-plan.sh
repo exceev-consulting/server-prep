@@ -256,12 +256,22 @@ if [[ -z $decision ]] || ((JSON)); then
     last_tag="v$cur"
 fi
 
-# The facts the gates read, for the commit `sha`: failed runs of this workflow in the window, open
+# The facts the gates read, for the commit `sha`: failed release runs in the window, open
 # release-blocker items, lint on `sha` and the newest e2e run of main.
 read_gates() {
+    local id runs n
     if [[ $mode == train ]] || [[ $mode == preview && $in_window == true ]]; then
-        failed_runs=$(api "repos/$REPO/actions/workflows/release.yml/runs?created=%3E%3D$(utc "$start")&per_page=100" \
-            --jq '[.workflow_runs[] | select(.conclusion == "failure")] | length')
+        # A failed release run: a run of this workflow on main whose release job failed. A plan job
+        # stopped by a GitHub error, a failed milestones job or a run from another branch tried no release.
+        failed_runs=0
+        runs=$(api "repos/$REPO/actions/workflows/release.yml/runs?branch=main&created=%3E%3D$(utc "$start")&per_page=100" \
+            --jq '.workflow_runs[] | select(.conclusion == "failure") | .id')
+        for id in $runs; do
+            [[ $id =~ ^[0-9]+$ ]] || die "not a run id: $id"
+            n=$(api "repos/$REPO/actions/runs/$id/jobs?per_page=100" \
+                --jq '[.jobs[] | select(.name == "release" and .conclusion == "failure")] | length')
+            if ((n > 0)); then failed_runs=$((failed_runs + 1)); fi
+        done
     fi
     blockers=$(api "repos/$REPO/issues?state=open&labels=release-blocker&per_page=100" --paginate --jq '.[] | "#\(.number)"')
     blockers=$(tr '\n' ' ' <<<"$blockers")

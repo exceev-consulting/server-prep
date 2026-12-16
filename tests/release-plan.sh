@@ -210,7 +210,11 @@ case "$method $route" in
     "GET actions/workflows/e2e.yml/runs")
         out "$(read_or e2e.json '{"workflow_runs": []}')" ;;
     "GET actions/workflows/release.yml/runs")
-        out "$(read_or release-runs.json '{"workflow_runs": []}')" ;;
+        out "$(jq --arg b "$(param branch)" '.workflow_runs |= map(select($b == "" or .head_branch == $b))' \
+            <<<"$(read_or release-runs.json '{"workflow_runs": []}')")" ;;
+    "GET actions/runs/"*/jobs)
+        r=${route#actions/runs/}
+        out "$(read_or "jobs/${r%/jobs}.json" '{"jobs": []}')" ;;
     *)
         echo "fake gh: no answer for $method $path" >&2
         exit 3 ;;
@@ -268,6 +272,19 @@ set_lint() {   # set_lint WORLD COMMIT CONCLUSION...: the lint check-runs of COM
     shift 2
     jq -n '{check_runs: ($ARGS.positional | map(if . == "pending" then {name: "lint", status: "in_progress", conclusion: null}
         else {name: "lint", status: "completed", conclusion: .} end))}' --args "$@" > "$w/checks/$c.json"
+}
+set_runs() {   # set_runs WORLD ID:BRANCH:CONCLUSION:JOB=CONCLUSION,...: the runs of release.yml in the window
+    local w=$1 r id branch concl jobs
+    shift
+    mkdir -p "$w/jobs"
+    printf '{"workflow_runs": []}\n' > "$w/release-runs.json"
+    for r in "$@"; do
+        IFS=: read -r id branch concl jobs <<<"$r"
+        edit "$w" release-runs.json --argjson id "$id" --arg b "$branch" --arg c "$concl" \
+            '.workflow_runs += [{id: $id, head_branch: $b, status: "completed", conclusion: $c}]'
+        jq -n --arg j "$jobs" '{jobs: ($j | split(",") | map(select(. != "") | split("=")
+            | {name: .[0], status: "completed", conclusion: .[1]}))}' > "$w/jobs/$id.json"
+    done
 }
 edit() {   # edit WORLD FILE JQ-ARGS...: changes a JSON file of the world
     jq "${@:3}" "$1/$2" > "$1/$2.tmp" && mv "$1/$2.tmp" "$1/$2"
@@ -465,9 +482,16 @@ plan "$w" --event schedule --now '2026-12-24 20:41'
 expect 'the week left open was released: close it as released' decision=done version=1.1.3 \
     'reason=released v1.1.3 in the window of Friday 2026-12-18' close_until=2026-12-18
 w=$(world failed)
-printf '%s\n' '{"workflow_runs": [{"conclusion": "failure"}, {"conclusion": "success"}, {"conclusion": "failure"}]}' > "$w/release-runs.json"
+set_runs "$w" 11:main:failure:plan=success,release=failure,milestones=skipped 12:main:success:plan=success,release=success \
+    13:main:failure:plan=success,release=failure
 plan "$w" "${FRI[@]}"
 expect 'two failed release runs in the window: no more tries this week' decision=skip 'reason~2 release runs failed' close_until=2026-12-18
+set_runs "$w" 11:main:failure:plan=success,release=failure,milestones=skipped 13:main:failure:plan=failure \
+    14:main:failure:plan=success,release=success,milestones=failure 15:feature:failure:plan=success,release=failure
+plan "$w" "${FRI[@]}"
+expect 'a failed plan job (a GitHub error), a failed milestones job and a run of another branch are no failed release' \
+    decision=release version=1.1.3
+check 'it reads only the runs of main' grep -q '^GET repos/example/server-prep/actions/workflows/release.yml/runs?branch=main&' "$w/calls.log"
 w=$(world tagged)
 edit "$w" tags.json '. + {"v1.1.3": {"type": "commit", "sha": "e1e1e1e"}}'
 plan "$w" "${FRI[@]}"
@@ -543,7 +567,7 @@ set_lint "$w" d00d001 success failure
 plan "$w" "${MANUAL[@]}" --force true --now '2026-12-16 10:00'
 expect 'release: v1.2.0 on main, lint fails on that commit: wait, even forced' decision=wait resume=0 'reason~lint fails on d00d001'
 set_lint "$w" d00d001 success
-printf '%s\n' '{"workflow_runs": [{"conclusion": "failure"}, {"conclusion": "failure"}]}' > "$w/release-runs.json"
+set_runs "$w" 21:main:failure:plan=success,release=failure 22:main:failure:plan=success,release=failure
 plan "$w" "${FRI[@]}"
 expect 'release: v1.2.0 on main, two failed runs in the window: no more tries this week' decision=skip resume=0 \
     'reason~2 release runs failed' close_until=2026-12-18
