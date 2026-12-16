@@ -463,6 +463,12 @@ plan "$w" "${FRI[@]}"
 expect 'no visible pull request but a CHANGELOG line: release' decision=release version=1.1.3
 
 # --- the week: released, closed, left open (the late cleanup), failed runs, a tag that exists
+w=$(world prerelease)
+edit "$w" releases.json '[{"tag_name": "v1.1.3-rc1", "published_at": "2026-12-18T13:45:00Z", "draft": false}] + .'
+plan "$w" --event schedule --now '2026-12-18 15:41'
+expect 'a release v1.1.3-rc1 in the window is no weekly release: the train releases v1.1.3' decision=release version=1.1.3
+plan "$w" --event schedule --now '2026-12-24 20:41'
+expect 'nor in the late cleanup: the week closes as skipped' decision=skip 'reason~ended without a release' version=
 w=$(world released)
 edit "$w" releases.json '[{"tag_name": "v1.1.3", "published_at": "2026-12-18T13:45:00Z", "draft": false}] + .'
 plan "$w" --event schedule --now '2026-12-18 15:41'

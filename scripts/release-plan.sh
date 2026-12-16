@@ -207,10 +207,12 @@ decision='' reason='' resume=0 version='' bump='' level='' close_cand=''
 visible=0 unlinked=0 unreleased=0 prs='[]' blockers='' lint='' e2e='' failed_runs=0 compared=0
 set_decision() { decision=$1; reason=$2; }
 
-# --- the releases published lately: tag and time
+# --- the releases published lately: tag and time. Only vX.Y.Z tags count: a release such as
+# v1.2.0-rc1 is no weekly release, and the milestones job takes `version` as X.Y.Z.
 releases=''
 if [[ $mode != manual ]]; then
-    releases=$(api "repos/$REPO/releases?per_page=30" --jq '.[] | select(.draft | not) | [.tag_name, .published_at] | @tsv')
+    releases=$(api "repos/$REPO/releases?per_page=30" --jq '.[] | select((.draft | not)
+        and (.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))) | [.tag_name, .published_at] | @tsv')
 fi
 released_in() {   # released_in FRIDAY: the newest release published in that Friday's window, if any
     local s e
