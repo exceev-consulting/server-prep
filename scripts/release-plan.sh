@@ -304,6 +304,10 @@ resume_or_wait() {   # resume_or_wait WHAT NEXT: the release of `sha` as $cur, u
         if [[ $forced == true ]]; then reason+=" (forced by a maintainer)"; fi
     fi
 }
+release_commit() {   # the "release: $last_tag" commit in main's history of server-prep.sh; empty: none
+    api "repos/$REPO/commits?sha=$head&path=server-prep.sh&per_page=30" \
+        --jq "[.[] | select((.commit.message | split(\"\\n\")[0]) == \"release: $last_tag\") | .sha][0] // empty"
+}
 if [[ -z $decision ]]; then
     if exists "repos/$REPO/git/ref/tags/$last_tag"; then
         if ! exists "repos/$REPO/releases/tags/$last_tag"; then
@@ -313,11 +317,18 @@ if [[ -z $decision ]]; then
             else
                 sha=${obj#* }
             fi
-            resume_or_wait "$last_tag is tagged but not published" "publish it"
+            # Publish only the release commit on main: a tag moved to any other commit (a branch that
+            # never reached main) would run that commit's scripts in the release job and ship them.
+            rel=$(release_commit)
+            if [[ -z $rel || $sha != "$rel" ]]; then
+                set_decision wait "$last_tag points to $sha, which is not the \"release: $last_tag\" commit on main: a maintainer must look"
+                sha=$head
+            else
+                resume_or_wait "$last_tag is tagged but not published" "publish it"
+            fi
         fi
     else
-        rel=$(api "repos/$REPO/commits?sha=$head&path=server-prep.sh&per_page=30" \
-            --jq "[.[] | select((.commit.message | split(\"\\n\")[0]) == \"release: $last_tag\") | .sha][0] // empty")
+        rel=$(release_commit)
         if [[ -n $rel ]]; then
             sha=$rel
             resume_or_wait "$last_tag is on main but not tagged or published" "finish it"

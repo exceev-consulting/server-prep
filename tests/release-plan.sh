@@ -555,6 +555,18 @@ edit "$w" tags.json '. + {"v1.2.0": {"type": "tag", "sha": "7a90120"}}'
 edit "$w" tagobjs.json '. + {"7a90120": "d00d001"}'
 plan "$w" "${FRI[@]}"
 expect 'tagged, not published: publish the tagged commit' decision=release resume=1 sha=d00d001 'reason~tagged but not published'
+edit "$w" tagobjs.json '.["7a90120"] = "bad0bad"'   # the tag moved to a commit that is not on main
+plan "$w" "${FRI[@]}"
+expect 'tagged on a commit that is not the release commit on main: wait for a maintainer, never publish it' \
+    decision=wait resume=0 version= sha=c0ffee9 'reason~v1.2.0 points to bad0bad, which is not the "release: v1.2.0" commit on main'
+plan "$w" "${MANUAL[@]}" --force true --now '2026-12-16 10:00'
+expect 'the same tag, a maintainer forces: still wait (force never publishes a commit that is not on main)' \
+    decision=wait resume=0 'reason~a maintainer must look'
+edit "$w" tags.json '.["v1.2.0"] = {"type": "commit", "sha": "bad0bad"}'
+plan "$w" "${FRI[@]}"
+expect 'a lightweight tag on that commit: wait too' decision=wait resume=0 'reason~v1.2.0 points to bad0bad'
+edit "$w" tags.json '.["v1.2.0"] = {"type": "tag", "sha": "7a90120"}'
+edit "$w" tagobjs.json '.["7a90120"] = "d00d001"'
 edit "$w" releases.json '[{"tag_name": "v1.2.0", "published_at": null, "draft": true}] + .'
 plan "$w" "${FRI[@]}"
 expect 'tagged, a draft release (a run stopped during the upload): publish it' decision=release resume=1 sha=d00d001 \
