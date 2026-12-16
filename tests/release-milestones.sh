@@ -20,7 +20,7 @@ mkdir -p "$tmp/bin"
 write_fake_gh "$tmp/bin"
 new_world "$tmp/base"
 export REPO=example/server-prep RELEASE_SKIP_FRIDAYS="2026-12-25 2027-01-01"
-unset FRIDAY CLOSE_UNTIL DECISION VERSION REASON
+unset FRIDAY CLOSE_UNTIL DECISION VERSION REASON GITHUB_REPOSITORY   # CI sets it: the REPO= check needs it gone
 fail=0
 URL=https://github.com/example/server-prep
 

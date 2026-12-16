@@ -23,7 +23,7 @@ fi
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 export REPO=example/server-prep RELEASE_MAINTAINERS="maint-a maint-b" RELEASE_SKIP_FRIDAYS="2026-12-25 2027-01-01"
-unset RELEASE_HOLD GITHUB_STEP_SUMMARY GITHUB_OUTPUT GITHUB_ENV
+unset RELEASE_HOLD GITHUB_STEP_SUMMARY GITHUB_OUTPUT GITHUB_ENV GITHUB_REPOSITORY   # CI sets it: the REPO= checks need it gone
 fail=0
 
 # --- fake gh: begin (tests/release-milestones.sh loads the lines up to "fake gh: end")
