@@ -24,8 +24,8 @@
 #    with the week's result added to its description:
 #      Result (YYYY-MM-DD): Released vX.Y.Z: <url>. Moved N open item(s) to Release YYYY-MM-DD.
 #      Result (YYYY-MM-DD): No release on Friday: <reason>. Released earlier this week: vX.Y.Z. ...
-#    A release published in that Friday's window (Friday 14:00 to Saturday 14:00, Paris time) counts
-#    as the week's release, so a week closed late still says what shipped.
+#    A vX.Y.Z release published in that Friday's window (Friday 14:00 to Saturday 14:00, Paris
+#    time) counts as the week's release, so a week closed late still says what shipped.
 #
 # Environment: REPO, FRIDAY, CLOSE_UNTIL, DECISION, VERSION, REASON (above) and RELEASE_SKIP_FRIDAYS
 # (YYYY-MM-DD separated by spaces, "none": no holiday; unset: the default list of
@@ -169,7 +169,9 @@ if [[ -z $target ]]; then
     [[ $DRY == true && -n $tdate ]] || die "no open Release milestone after $CLOSE_UNTIL to move the open items to"
 fi
 
-releases=$(gh api "repos/$REPO/releases?per_page=30" --jq '.[] | select(.draft | not) | [.tag_name, .published_at] | @tsv')
+# Only vX.Y.Z tags, as in scripts/release-plan.sh: a release such as v1.2.0-rc1 is no weekly release.
+releases=$(gh api "repos/$REPO/releases?per_page=30" --jq '.[] | select((.draft | not)
+    and (.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))) | [.tag_name, .published_at] | @tsv')
 released_between() {   # released_between FROM TO (UTC, ISO): the tags published in [FROM, TO), oldest first
     awk -F'\t' -v s="$1" -v e="$2" '$2 >= s && $2 < e { print $2 "\t" $1 }' <<<"$releases" | sort | cut -f 2
 }

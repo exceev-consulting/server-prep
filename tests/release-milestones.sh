@@ -127,6 +127,13 @@ run "$w" FRIDAY=2026-12-18 CLOSE_UNTIL=2026-12-18 DECISION=skip \
 check 'no release: the reason, the release of Wednesday, one line' bash -c \
     '[[ $0 == *"Result (2026-12-19): No release on Friday: held by a maintainer: until #290 (still waiting at the last call, Saturday 12:00 Paris time). Released earlier this week: v1.1.3. Moved 2 open item(s) to Release 2027-01-08." ]]' \
     "$(desc "$w" 8)"
+w=$(world prerelease)
+edit "$w" releases.json '[{"tag_name": "v1.1.3-rc1", "published_at": "2026-12-18T14:10:00Z", "draft": false},
+    {"tag_name": "v1.1.3-rc0", "published_at": "2026-12-16T09:00:00Z", "draft": false}] + .'
+run "$w" FRIDAY=2026-12-18 CLOSE_UNTIL=2026-12-18 DECISION=skip REASON='held by a maintainer: until #290' -- --now '2026-12-19 12:41'
+check 'releases v1.1.3-rc0 and v1.1.3-rc1 are no weekly release: the result says no release, as the plan does' bash -c \
+    '[[ $0 == 0 && $1 == *"Result (2026-12-19): No release on Friday: held by a maintainer: until #290. Moved 2 open item(s) to Release 2027-01-08." && $1 != *rc* ]]' \
+    "$rc" "$(desc "$w" 8)"
 w=$(world late)
 edit "$w" milestones.json '. + [{"number": 10, "title": "Release 2026-12-11", "state": "open", "description": "Two weeks ago."}]'
 edit "$w" issues.json '. + [{"number": 250, "state": "open", "milestone": {"number": 10}, "labels": []}]'
