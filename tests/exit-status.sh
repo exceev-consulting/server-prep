@@ -769,6 +769,10 @@ bash "$SCRIPT_DIR/tests/rkhunter-daily.sh" || exit 1
 bash "$SCRIPT_DIR/tests/rkhunter-noise.sh" || exit 1
 # ... and the label taxonomy check on .github/labels.yml (issue #24).
 bash "$SCRIPT_DIR/tests/labels.sh" || exit 1
+# ... and the weekly release train: the plan (window, bump, gates, holidays, resume, who runs it) and
+# the steps of .github/workflows/release.yml it feeds, then the Release milestones, with a fake gh.
+bash "$SCRIPT_DIR/tests/release-plan.sh" || exit 1
+bash "$SCRIPT_DIR/tests/release-milestones.sh" || exit 1
 # ... and the e2e scenario prep-rerun on fake second runs: package upgrades alone pass (issue #207).
 bash "$SCRIPT_DIR/tests/e2e-prep-rerun.sh" || exit 1
 # ... and the e2e audits' catch-up of security updates published while the tests run (issue #246).

@@ -192,6 +192,8 @@ from the file does not delete it on GitHub: nothing deletes labels.
 - `agent-ready` goes on an issue only when it has acceptance criteria and verification commands.
 - `security`, `enhancement`, `bug`, `documentation` and `skip-changelog` sort the release notes (see *Changelog*
   below). Never rename or remove them.
+- `breaking` (a major release, never automatic) and `release-blocker` (holds the weekly release while it is on an
+  open issue or pull request) are read by the release workflow (see *Releases* below). Never rename or remove them.
 
 Triage is described in the [Maintainer handbook](https://github.com/exceev-consulting/server-prep/wiki/Maintainer-handbook).
 
@@ -199,24 +201,96 @@ Triage is described in the [Maintainer handbook](https://github.com/exceev-consu
 
 If your change matters to users, add a line under `## [Unreleased]` in `CHANGELOG.md`, in simple words.
 Every merged pull request is also listed in the release notes, grouped by its label
-(`security`, `enhancement`, `bug`, `documentation`; `skip-changelog` leaves it out).
+(`breaking`, `security`, `enhancement`, `bug`, `documentation`; `skip-changelog` leaves it out). Those labels
+also choose the next version: see *Releases* below.
+
+A release goes out every Friday from 14:00 Paris time. A pull request merged after that ships the next Friday,
+unless that day's release has not gone out yet.
 
 ## Releases (maintainers)
 
-One button: **Actions → release → Run workflow**, then choose `patch` (fixes), `minor` (new features)
-or `major` (breaking changes). From a terminal: `gh workflow run release -f bump=patch`.
+The release workflow (`.github/workflows/release.yml`) releases `main` every Friday on its own: the weekly
+release train ([ADR 0004](docs/decisions/0004-weekly-release-train.md)).
 
-The workflow:
+**When.** The window opens on Friday at 14:00 Paris time and closes on Saturday at 14:00. GitHub starts this
+repository's scheduled runs hours late, so the workflow's schedule knocks every hour from Thursday evening to
+Saturday noon (UTC), and its `plan` job is the clock: outside the window, a run ends in seconds. The first run in
+the window that finds `main` ready releases it. From Saturday 12:00 Paris time (the last call), a week that still
+waits gets no release.
 
-1. bumps `PREP_VERSION` in `server-prep.sh` and moves the `[Unreleased]` notes under the new version
-   in `CHANGELOG.md`, lints them, and puts that `release: vX.Y.Z` commit straight on `main`;
-2. tags that commit and publishes the GitHub release: the changelog notes, the merged pull requests,
-   the scripts, the Telegraf template (`telegraf.conf.example`) and a `SHA256SUMS` file.
+**Which version.** The labels of the pull requests merged since the last tag decide (those with `skip-changelog`
+do not count):
+
+- any `breaking`: a major release, never automatic. The train skips the week, and a maintainer runs
+  `gh workflow run release -f bump=major` when the release is ready;
+- else any `enhancement`: a minor release;
+- else a patch release.
+
+**No release that week** when nothing user-visible was merged (no pull request that counts and an empty
+`[Unreleased]`), when two release runs failed in the window, or when the train still waits at the last call. It
+waits while lint has not passed on the commit it would release, while the e2e tests run on `main` or their last
+run there failed, while a maintainer holds it, and while an open issue or pull request has the `release-blocker`
+label:
+
+```bash
+gh variable set RELEASE_HOLD -b "<reason>"     # hold the train
+gh variable delete RELEASE_HOLD                # release it
+```
+
+**Holidays.** No release on the Fridays of `RELEASE_SKIP_FRIDAYS` (`2026-12-25 2027-01-01`, in
+`.github/workflows/release.yml`), and no milestone for them. A repository variable of the same name replaces the
+list without a pull request (`none`: no holiday):
+
+```bash
+gh variable set RELEASE_SKIP_FRIDAYS -b "2027-12-24 2027-12-31"
+```
+
+**By hand, any day.** A maintainer listed in `RELEASE_MAINTAINERS` in `release.yml` (the maintainers of
+`.github/CODEOWNERS`) can release at once, for a hotfix or a security fix:
+
+```bash
+gh workflow run release -f bump=auto                  # or patch, minor, major
+gh workflow run release -f bump=auto -f force=true    # also past a hold, a release-blocker, the e2e tests (running or red) or "nothing user-visible"
+```
+
+Or **Actions → release → Run workflow**. `force` never skips lint. When someone else starts the workflow, the
+routines' app included, the run is the train: its inputs are ignored and it releases only in the window. A re-run
+keeps the inputs of the run it repeats, so a maintainer's re-run of someone else's run is the train too.
+
+The workflow has three jobs:
+
+1. `plan` (`scripts/release-plan.sh`, read only) decides: release, done, wait, skip or idle, with the reason, the
+   version and the commit. Run it yourself to see what Friday would do (it needs `gh`, logged in):
+   `REPO=exceev-consulting/server-prep scripts/release-plan.sh --event preview`.
+2. `release` bumps `PREP_VERSION` in `server-prep.sh` and moves the `[Unreleased]` notes under the new version in
+   `CHANGELOG.md`, lints them, and puts that `release: vX.Y.Z` commit straight on `main`. If a merge moved `main`
+   during the run, it releases nothing and the next run plans again. Then it tags that commit and publishes the
+   GitHub release: the changelog notes, the merged pull requests grouped by label, the scripts, the Telegraf
+   template (`telegraf.conf.example`) and a `SHA256SUMS` file. When a run stops after the commit, the next one
+   tags and publishes that commit (or the draft release that run left), unless a hold, a `release-blocker` or a
+   failed lint on that commit stops it: hold the train when you find the release bad, and fix forward.
+3. `milestones` (`scripts/release-milestones.sh`) closes the week's `Release YYYY-MM-DD` milestone with its result,
+   moves what is still open to the next one, and keeps the milestones of the next two shipping Fridays. It is the
+   only job that may write issues and pull requests.
+
+To try again after a failed run, start a new run (`gh workflow run release`). **Re-run** reuses the plan of the
+first attempt, so the workflow refuses a re-run of its release job by anyone but a maintainer.
+
+**Release milestones.** Each shipping Friday has a `Release YYYY-MM-DD` milestone, due that day:
+
+- bug, security and documentation fixes go in the current one (after Thursday 18:00 Paris time, the next one);
+- every open pull request that is not a draft goes in the current one; its issue keeps its Phase;
+- features and epics stay in their Phase milestone ([ROADMAP.md](ROADMAP.md)), sub-issues in their parent's;
+- proposals that no maintainer has reviewed get no milestone.
 
 `main` only takes approved pull requests. The one exception is the release GitHub App, which only this
 workflow uses: it is on `main`'s bypass list, and its client ID (`RELEASE_APP_CLIENT_ID`) and private key
 (`RELEASE_APP_PRIVATE_KEY`) live in the `release` environment, which only `main` can use. The app has
-**Contents: read and write** on this repository and nothing else.
+**Contents: read and write** on this repository and nothing else. The environment has no required reviewers, on
+purpose: the train runs with nobody at the keyboard, and the `plan` job's checks are its gate.
+
+GitHub turns off the schedule of a public repository after 60 days without activity. If Friday passes with no
+run, turn it on again with `gh workflow enable release`.
 
 GitHub signs the commit and the tag. Bump `AUDIT_VERSION` in `server-audit.sh` by hand,
 in a normal pull request, when the audit changes a lot.
@@ -243,7 +317,8 @@ or the repository's owner changes.
   also posts it on the release commit, or releases stop.
 - **Actions:** default workflow permissions read-only, Actions may not create or approve pull requests, and
   workflows from first-time contributors need an approval.
-- **The `release` environment** can only be used from `main`.
+- **The `release` environment** can only be used from `main`, and has no required reviewers on purpose (see
+  *Releases*). The repository variables `RELEASE_HOLD` and `RELEASE_SKIP_FRIDAYS` hold or skip the weekly release.
 - **Code scanning** on, so the OpenSSF Scorecard results show in the Security tab once the security workflow
   exists.
 
