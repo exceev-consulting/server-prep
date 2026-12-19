@@ -13,7 +13,7 @@
 #   - Separates security updates from regular updates
 #   - New checks: CrowdSec, fail2ban jail, kernel (sysctl) settings, AppArmor, auditd,
 #     rkhunter, AIDE, UID 0 accounts, empty passwords, world-writable /etc
-#     files, Docker hygiene, and a panel-readiness section (Coolify, Dokploy...)
+#     files and directories, Docker hygiene, and a panel-readiness section (Coolify, Dokploy...)
 #   - Outputs: console, text report, Markdown (--md), JSON (--json, format in docs/json-output.md), TSV (--tsv)
 #
 # Usage: sudo ./server-audit.sh [options]      (./server-audit.sh --help)
@@ -1798,12 +1798,26 @@ else
     result kern.apparmor WARN "AppArmor" "Not enabled" "apt install apparmor"
 fi
 
+# etc_world_writable DIR: prints the files and directories under DIR that every user can write, at most 10.
+# A world-writable directory lets any local user rename or replace the entries inside it, even root-owned
+# ones (GHSA-qxjv-6cvh-32c6: /etc/dokploy at 0777 holds scripts Dokploy runs as root). Directories with the
+# sticky bit (such as /tmp) let no one rename or delete another user's entries, so they are left out.
+# Test: tests/audit-world-writable.sh.
+etc_world_writable() {
+    {
+        find "$1" -xdev -type f -perm -0002 2>/dev/null
+        find "$1" -xdev -type d -perm -0002 ! -perm -1000 2>/dev/null
+    } | head -n 10
+}
+
 if [[ $IS_ROOT -eq 1 ]]; then
-    WW=$(find /etc -xdev -type f -perm -0002 2>/dev/null | head -10 | tr '\n' ' ')
+    WW=$(etc_world_writable /etc | tr '\n' ' ')
+    WW=${WW% }
     if [[ -n "$WW" ]]; then
-        result kern.world_writable FAIL "World-writable files in /etc" "$WW" "chmod o-w <file>"
+        result kern.world_writable FAIL "World-writable files and directories in /etc" "$WW" \
+            "sudo chmod 755 <dir>; sudo chmod o-w <file>"
     else
-        result kern.world_writable PASS "World-writable files in /etc" "None"
+        result kern.world_writable PASS "World-writable files and directories in /etc" "None"
     fi
 
     # step: suid

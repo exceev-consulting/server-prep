@@ -711,6 +711,8 @@ fi
 # and the server-preconfig.sh hostname, /etc/hosts and cloud-init test (issue #81).
 bash "$SCRIPT_DIR/tests/audit-docker-user.sh" || exit 1
 bash "$SCRIPT_DIR/tests/audit-logind-lid.sh" || exit 1
+# ... and the audit's world-writable /etc check (files and directories without the sticky bit, issue #211).
+bash "$SCRIPT_DIR/tests/audit-world-writable.sh" || exit 1
 bash "$SCRIPT_DIR/tests/preconfig-json.sh" || exit 1
 bash "$SCRIPT_DIR/tests/preconfig-hostname.sh" || exit 1
 # ... and how server-preconfig.sh comments out the old ifupdown block of the interface (issue #224).
