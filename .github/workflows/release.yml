@@ -171,11 +171,9 @@ jobs:
           git diff
 
       - name: Lint
-        run: |
-          command -v shellcheck >/dev/null || sudo apt-get install -y shellcheck
-          bash -n server-prep.sh server-audit.sh server-preconfig.sh extras/github-runners/*.sh scripts/*.sh
-          shellcheck -S warning server-prep.sh server-audit.sh server-preconfig.sh extras/github-runners/*.sh scripts/*.sh
-          scripts/gen-data.sh --check
+        # the command of the lint job (lint.yml), on the files this run commits: the same sections,
+        # with the same pinned ShellCheck and bats-core
+        run: ./scripts/check.sh --skip docs
 
       - name: Token of the release app
         id: release-app
@@ -215,7 +213,7 @@ jobs:
           # the step above linted exactly these files: report it as the required "lint" check
           gh api "repos/$REPO/check-runs" -f name=lint -f head_sha="$commit" -f status=completed \
             -f conclusion=success -f 'output[title]=Linted by the release workflow' \
-            -f 'output[summary]=bash -n, shellcheck -S warning and gen-data --check passed' >/dev/null
+            -f 'output[summary]=scripts/check.sh --skip docs passed: the sections of the lint job, with the pinned ShellCheck' >/dev/null
           # main only takes approved pull requests; the release app is its one exception. A plain
           # fast-forward: if main moved during the run, this fails and nothing changes.
           if ! GH_TOKEN="$RELEASE_TOKEN" gh api -X PATCH "repos/$REPO/git/refs/heads/main" \
