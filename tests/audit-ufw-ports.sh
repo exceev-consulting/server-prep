@@ -15,7 +15,7 @@ trap 'rm -rf "$tmp"' EXIT
 
 # server-audit.sh runs its checks on load, so it cannot be sourced: load only the matcher and its helpers.
 for fn in ufw_rule_fields ufw_spec_match ufw_app_lookup ufw_cache_apps addr_hex hex_prefix_eq \
-    ufw_cache_addrs ufw_dst_open ufw_port_access classify_addr sensitive_port_name; do
+    ufw_cache_addrs ufw_dst_open ufw_port_access ufw_fwd_open classify_addr sensitive_port_name; do
     eval "$(sed -n "/^${fn}() {/,/^}/p" "$SCRIPT_DIR/server-audit.sh")"
     if ! declare -F "$fn" >/dev/null; then
         printf 'not ok: %s not found in server-audit.sh\n' "$fn"
@@ -536,6 +536,37 @@ ufw_cache_addrs
 UFW_ACTIVE=1
 printf 'ok: ufw_cache_addrs makes no ip call while UFW is inactive\n'
 
+# --- ufw_fwd_open: route rules that open a Docker-published port (issue #273) ----------------------
+# The exposure block asks whether a route rule (ALLOW FWD) forwards the published port to everyone.
+fwd_is() {   # fwd_is WANT LABEL: ufw_fwd_open 8000 against the current rules gives WANT (yes/no)
+    local want="$1" label="$2" got=no
+    ufw_fwd_open 8000 && got=yes
+    [[ "$got" == "$want" ]] || fail "ufw_fwd_open 8000, $label: got $got, want $want"
+    printf 'ok: ufw_fwd_open 8000, %s: %s\n' "$label" "$got"
+}
+set_rules '22/tcp' 'ALLOW IN' 'Anywhere' '8000/tcp' 'ALLOW FWD' 'Anywhere'
+fwd_is yes "exact port"
+set_rules '22/tcp' 'ALLOW IN' 'Anywhere' '7990:8010/tcp' 'ALLOW FWD' 'Anywhere'
+fwd_is yes "range that holds the port"
+set_rules '22/tcp' 'ALLOW IN' 'Anywhere' '8000:8010/tcp' 'ALLOW FWD' 'Anywhere'
+fwd_is yes "range that starts on the port"
+set_rules '22/tcp' 'ALLOW IN' 'Anywhere' '7990:8000/tcp' 'ALLOW FWD' 'Anywhere'
+fwd_is yes "range that ends on the port"
+set_rules '22/tcp' 'ALLOW IN' 'Anywhere' '8001:8010/tcp' 'ALLOW FWD' 'Anywhere'
+fwd_is no "range that does not hold the port"
+set_rules '22/tcp' 'ALLOW IN' 'Anywhere' '7990:8010/udp' 'ALLOW FWD' 'Anywhere'
+fwd_is no "range of the other protocol"
+set_rules '22/tcp' 'ALLOW IN' 'Anywhere' '8000,8443/tcp' 'ALLOW FWD' 'Anywhere'
+fwd_is yes "comma list"
+set_rules '22/tcp' 'ALLOW IN' 'Anywhere' '8000' 'ALLOW FWD' 'Anywhere'
+fwd_is yes "port without a protocol"
+set_rules '22/tcp' 'ALLOW IN' 'Anywhere' '8000/tcp' 'ALLOW FWD' '192.168.1.0/24'
+fwd_is no "route rule from a network"
+set_rules '22/tcp' 'ALLOW IN' 'Anywhere' '8000/tcp' 'ALLOW FWD' 'Anywhere (v6)'
+fwd_is yes "IPv6 route rule"
+set_rules '22/tcp' 'ALLOW IN' 'Anywhere' '8000/tcp' 'ALLOW IN' 'Anywhere'
+fwd_is no "local (IN) rule, never a route one"
+
 # --- The exposure block: each socket is checked, each port listed once with its most open result --
 : >"$tmp/ip-calls"
 # sshd on all IPv4 and all IPv6 addresses, a rule to the server's IPv6 address: the IPv4 socket is
@@ -590,6 +621,25 @@ expect_sensitive "3000 firewalled" PASS 'None of 3000, 3306, 5432, 6001, 6002, 6
 set_rules '22/tcp' 'ALLOW IN' 'Anywhere' '8080/tcp' 'ALLOW FWD' 'Anywhere'
 expect_exposure "Docker port opened with a route rule" PASS \
     '2 exposed - internet-exposed: 22(sshd) 8080(docker); firewalled: 3000(node); tailnet/LAN only: none; localhost only: none'
+# Issue #273: a route rule on a range or a list holds every port in it. 8000 is Coolify's dashboard,
+# so net.sensitive_ports must WARN when the rule reaches it and PASS when it does not.
+DOCKER_PS='0.0.0.0:8000->80/tcp, [::]:8000->80/tcp'
+SS_SOCKETS=("$(sock 0.0.0.0:22 sshd)" "$(sock 0.0.0.0:8000 docker-proxy)" "$(sock '[::]:8000' docker-proxy)")
+set_rules '22/tcp' 'ALLOW IN' 'Anywhere' '7990:8010/tcp' 'ALLOW FWD' 'Anywhere'
+expect_exposure "Docker port opened by a route rule on a range" PASS \
+    '2 exposed - internet-exposed: 22(sshd) 8000(docker); firewalled: none; tailnet/LAN only: none; localhost only: none'
+expect_sensitive "8000 inside the route rule's range" WARN "Internet-exposed: 8000 (usually Coolify's dashboard, docker)"
+set_rules '22/tcp' 'ALLOW IN' 'Anywhere' '8001:8010/tcp' 'ALLOW FWD' 'Anywhere'
+expect_exposure "Docker port outside the route rule's range" PASS \
+    '1 exposed - internet-exposed: 22(sshd); firewalled: 8000(docker); tailnet/LAN only: none; localhost only: none'
+expect_sensitive "8000 outside the route rule's range" PASS \
+    'None of 3000, 3306, 5432, 6001, 6002, 6379, 8000, 8086, 9200, 27017 is internet-exposed'
+set_rules '22/tcp' 'ALLOW IN' 'Anywhere' '8000,8443/tcp' 'ALLOW FWD' 'Anywhere'
+expect_exposure "Docker port opened by a route rule list" PASS \
+    '2 exposed - internet-exposed: 22(sshd) 8000(docker); firewalled: none; tailnet/LAN only: none; localhost only: none'
+set_rules '22/tcp' 'ALLOW IN' 'Anywhere' '7990:8010/udp' 'ALLOW FWD' 'Anywhere'
+expect_exposure "route rule on a range, other protocol" PASS \
+    '1 exposed - internet-exposed: 22(sshd); firewalled: 8000(docker); tailnet/LAN only: none; localhost only: none'
 DOCKER_ACTIVE=0; IS_ROOT=0; DOCKER_PROTECTED=1; DOCKER_PS=""
 [[ $(wc -l <"$tmp/ip-calls") -eq $EXPOSURE_RUNS ]] ||
     fail "ip ran $(wc -l <"$tmp/ip-calls") times for $EXPOSURE_RUNS exposure runs, want once each"
