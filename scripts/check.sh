@@ -135,9 +135,7 @@ CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/server-prep"
 # release.yml run this script, so a new folder of scripts needs its pattern here and nowhere else.
 # No nullglob: when a folder is gone,
 # its pattern stays as written and the syntax and lint sections fail on it, instead of checking
-# fewer files without a word. The agent hooks (.claude/hooks/*.sh, issue #36) come last: lint.yml
-# does not list them, so only this script runs ShellCheck on them until lint.yml runs it (#34). In
-# CI meanwhile, tests/claude-hooks.sh (run by tests/exit-status.sh) runs bash -n on them.
+# fewer files without a word. .claude/hooks/*.sh are the agent hooks (issue #36).
 FILES=(server-prep.sh server-audit.sh server-preconfig.sh extras/github-runners/*.sh scripts/*.sh tests/*.sh tests/e2e/*.sh tests/e2e/lib/*.sh .claude/hooks/*.sh)
 HELP_SCRIPTS=(server-prep.sh server-preconfig.sh server-audit.sh)
 

@@ -66,6 +66,8 @@ find_shellcheck() {
     SHELLCHECK=""
     SC_NOTE=""
     v="$(sed -n 's/^SHELLCHECK_VERSION="\([^"]*\)"$/\1/p' "$check")"
+    # the check.sh of the edited file's checkout, maybe another branch's: a version goes into a path
+    [[ $v =~ ^[0-9]+(\.[0-9]+)*$ ]] || v=""
     key="$(platform)"
     want="$(awk -v k="[$key]=\"" '
         /^declare -A SHELLCHECK_SHA256=\(/ { on = 1; next }
@@ -80,6 +82,7 @@ find_shellcheck() {
     fi
     archive="${XDG_CACHE_HOME:-$HOME/.cache}/server-prep/shellcheck-v$v.$key.tar.gz"
     if [[ -n $v && -n $want && -f $archive ]]; then
+        [[ -n $WORK ]] && rm -rf "$WORK"   # the ShellCheck of another checkout (one patch, two checkouts)
         if WORK="$(mktemp -d "${TMPDIR:-/tmp}/lint-sh.XXXXXX" 2>/dev/null)" &&
                 cp "$archive" "$WORK/archive.tar.gz" 2>/dev/null; then
             got="$(sha256_of "$WORK/archive.tar.gz")"

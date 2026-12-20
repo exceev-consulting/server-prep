@@ -146,6 +146,33 @@ wt	cat /etc/telegraf/telegraf.d/influxdb.conf
 wt	grep -r token /etc/telegraf/telegraf.d/
 wt	X=$(cat /etc/default/telegraf)
 wt	git commit -m "$(cat <<'EOM'<NL>message<NL>EOM<NL>)" && git push origin main
+wt	flock -n /tmp/l sudo id
+wt	flock -n /tmp/l git push origin main
+wt	flock -w 5 /tmp/l sudo id
+wt	flock /tmp/l -c 'sudo id'
+wt	taskset -c 0 sudo id
+wt	taskset 0x3 sudo id
+wt	chrt -f 10 sudo id
+wt	xargs -o sudo x < /dev/null
+wt	xargs -I {} sudo cp {} /tmp/x < /dev/null
+wt	watch -d sudo id
+wt	watch -n 5 'sudo id'
+wt	watch -x sudo id
+wt	timeout -s KILL 5 sudo id
+wt	nice -n 10 sudo id
+wt	ionice -c3 sudo id
+wt	stdbuf -oL sudo id
+wt	X=$(cd tests && pwd); cat client-a.conf
+wt	X=`cd tests`; cat client-a.conf
+wt	(cd tests && ls); cat client-a.conf
+wt	diff <(cd tests; ls) client-a.conf
+wt	bash -c 'cd tests'; cat client-a.conf
+wt	pushd tests; popd; cat client-a.conf
+wt	pushd tests && pushd /tmp && popd && popd && cat client-a.conf
+wt	popd; cat client-a.conf
+wt	cd "$X"; cd @T@/wt; cat client-a.conf
+main	X=$(cd @T@/wt && git rev-parse HEAD); git push
+main	(cd @T@/wt); git push
 EOF
 )"
 
@@ -239,6 +266,15 @@ wt	for f in sshd_config sshd_config.d/*.conf; do [[ -f $E/$f && ${f##*/} != 00-s
 wt	if [[ -f x && $y != client-a.conf ]]; then echo ok; fi
 wt	[[ $a < $b || ( -n $c ) ]] && echo ok
 wt	cd "$S/run" && sed -e 's|^A=.*|A=1|' "$S/wt/server-prep.conf.example" > b.conf; timeout 120 bash "$S/wt/server-prep.sh" --config b.conf --only firewall --dry-run --yes > dry.out 2>&1
+wt	V=$(cd @T@/main && git rev-parse HEAD); git push
+wt	(cd @T@/main && git log -1); git push
+wt	pushd tests && cat client-a.conf
+wt	pushd tests; pushd /tmp; popd; cat client-a.conf
+wt	flock -n /tmp/l echo hi
+wt	flock /tmp/l -c 'echo hi'
+wt	watch -n 5 git status
+wt	taskset -c 0 ./scripts/check.sh
+wt	xargs -0 rm -f < /dev/null
 EOF
 )"
 
@@ -368,6 +404,36 @@ out="$(PATH="$nosc" XDG_CACHE_HOME="$tmp/bad-cache" "$LINT" <<<"$json" 2>&1)"; r
 [[ $rc -eq 0 && $out == *"fails its SHA-256 check"* && ! -e $tmp/fake-ran ]] &&
     ok "lint: a cached ShellCheck that fails its SHA-256 is not run" || not_ok "lint with a bad cache: exit $rc, $out"
 
+# A pinned version that is not a version (another branch's check.sh) never goes into the cache path.
+badver="$tmp/badver"
+mkdir -p "$badver/scripts"
+sed 's/^SHELLCHECK_VERSION=".*"$/SHELLCHECK_VERSION="..\/..\/x"/' "$root/scripts/check.sh" > "$badver/scripts/check.sh"
+touch "$badver/server-prep.conf.example"
+cp "$root/bad.sh" "$badver/bad.sh"
+out="$(jq -cn --arg f "$badver/bad.sh" --arg d "$badver" '{tool_name: "Edit", cwd: $d, tool_input: {file_path: $f}}' |
+    PATH="$nosc" XDG_CACHE_HOME="$tmp/bad-cache" "$LINT" 2>&1)"; rc=$?
+[[ $rc -eq 0 && $out == *"could not read the pinned ShellCheck version"* ]] &&
+    ok "lint: a pinned version that is not a version is not used" || not_ok "lint with a bad version: exit $rc, $out"
+
+# One patch that touches .sh files of two checkouts leaves no temporary folder (the pinned archive is
+# unpacked once per checkout). Needs the archive that check.sh caches.
+cached="$(compgen -G "${XDG_CACHE_HOME:-$HOME/.cache}/server-prep/shellcheck-v$sc_version.$key.tar.gz" | head -1)"
+if [[ -n $cached ]]; then
+    root2="$tmp/lintroot2"
+    mkdir -p "$root2/scripts" "$tmp/lint-tmp"
+    cp "$root/scripts/check.sh" "$root2/scripts/check.sh"
+    touch "$root2/server-prep.conf.example"
+    cp "$root/good.sh" "$root2/good.sh"
+    patch="*** Begin Patch"$'\n'"*** Update File: $root/good.sh"$'\n'"*** Update File: $root2/good.sh"$'\n'"*** End Patch"
+    out="$(jq -cn --arg p "$patch" --arg d "$root" '{tool_name: "apply_patch", cwd: $d, tool_input: {command: $p}}' |
+        PATH="$nosc" TMPDIR="$tmp/lint-tmp" "$LINT" 2>&1)"; rc=$?
+    left="$(find "$tmp/lint-tmp" -mindepth 1 -maxdepth 1 | head -3)"
+    [[ $rc -eq 0 && -z $left ]] && ok "lint: two checkouts in one patch leave no temporary folder" ||
+        not_ok "lint with two checkouts: exit $rc, left: $left, $out"
+else
+    printf 'skip: lint temporary folder case (no ShellCheck %s in the cache of scripts/check.sh)\n' "$sc_version"
+fi
+
 # Without jq: nothing is linted, with a warning.
 out="$(PATH="$nojq" "$LINT" <<<"$json" 2>&1)"; rc=$?
 [[ $rc -eq 0 && $out == *'"systemMessage":"lint-sh: jq is not installed'* ]] && ok "lint without jq: a warning, no block" ||
@@ -389,7 +455,7 @@ else
 fi
 for f in "$GUARD" "$LINT"; do
     [[ -x $f ]] && ok "${f#"$SCRIPT_DIR"/} is executable" || not_ok "${f#"$SCRIPT_DIR"/} is not executable"
-    # lint.yml does not list .claude/hooks/*.sh: until it runs scripts/check.sh (#34), this is CI's syntax check of them.
+    # scripts/check.sh (CI's lint) also runs bash -n and ShellCheck on them: this check names the hook that fails.
     bash -n "$f" && ok "${f#"$SCRIPT_DIR"/}: bash -n" || not_ok "${f#"$SCRIPT_DIR"/}: bash -n fails"
 done
 

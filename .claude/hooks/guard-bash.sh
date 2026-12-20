@@ -10,7 +10,8 @@
 #   - read a filled config or a Telegraf secret file (see protected_path for the rule).
 # It reads the command as Bash runs it on this machine: text in quotes, heredocs, here-strings and
 # comments is data, not a command, so a commit message or a PR body may name all of the above. The
-# commands of `bash -c`, `sh -c`, `eval`, `$(...)`, backticks, `<(...)` and pipelines are checked; a
+# commands of `bash -c`, `sh -c`, `eval`, `$(...)`, backticks, `<(...)`, pipelines and wrappers
+# (timeout, xargs, flock, watch...) are checked, and a cd inside a subshell stays there; a
 # command sent to another machine (`ssh host '...'`) or run by a script is not. A branch, folder or
 # file given through a variable cannot be checked, and goes through. It is a guardrail against
 # mistakes, not a security boundary.
@@ -29,9 +30,10 @@ fi
 # The lexer: prints one line per simple command, its words separated by \037, each word led by its
 # kind: w (a word), g (a word with an unquoted glob character), < (the file of an input redirection),
 # > (an output redirection), h (a here-string), x (an fd duplication). Quotes are removed, a newline
-# inside a word becomes \035, and a command substitution leaves "$()" in its word.
+# inside a word becomes \035, and a command substitution leaves "$()" in its word. A line "\036("
+# comes before the commands of a subshell, $(...), backticks or <(...), and a line "\036)" after them.
 read -r -d '' LEXER <<'AWK'
-BEGIN { US = sprintf("%c", 31); GS = sprintf("%c", 29) }
+BEGIN { US = sprintf("%c", 31); GS = sprintf("%c", 29); MK = sprintf("%c", 30) }
 { src = (NR == 1) ? $0 : src "\n" $0 }
 END { lex(src) }
 function add(str, quoted) {
@@ -62,6 +64,7 @@ function flush_cmd() {
     cmd = ""; cmdpos = 1; dbr = 0
 }
 function push(type, ret) {
+    print MK "("
     depth++
     s_cmd[depth] = cmd; s_word[depth] = word; s_started[depth] = started; s_glob[depth] = glob
     s_wq[depth] = wq; s_pend[depth] = pend; s_type[depth] = type; s_ret[depth] = ret
@@ -71,6 +74,8 @@ function push(type, ret) {
 }
 function pop() {
     flush_cmd()
+    for (; paren[depth] > 0; paren[depth]--) print MK ")"
+    print MK ")"
     cmd = s_cmd[depth]; word = s_word[depth]; started = s_started[depth]; glob = s_glob[depth]
     wq = s_wq[depth]; pend = s_pend[depth]; mode = s_ret[depth]
     cmdpos = s_cmdpos[depth]; dbr = s_dbr[depth]
@@ -183,10 +188,10 @@ function lex(s,    n, c, c2, j, lvl) {
                 }
                 add(substr(s, pos, j - pos + 1), 1); pos = j + 1
             }
-            else { flush_cmd(); paren[depth]++; pos++ }
+            else { flush_cmd(); paren[depth]++; print MK "("; pos++ }
         }
         else if (c == ")") {
-            if (paren[depth] > 0) { flush_cmd(); paren[depth]-- }
+            if (paren[depth] > 0) { flush_cmd(); paren[depth]--; print MK ")" }
             else if (depth > 0 && s_type[depth] == "(") pop()
             else flush_cmd()
             pos++
@@ -202,6 +207,15 @@ AWK
 MAIN_BRANCH=main
 US=$'\037'
 GS=$'\035'
+RS=$'\036'   # the lexer's line "\036(" opens a subshell or substitution, "\036)" closes it
+FS=$'\034'
+PUSHED=""    # the pushd stack: entries "<DIR_KNOWN><DIR>" joined by FS, the top first
+
+dir_pop() {   # dir_pop: the folder goes back to the top of the pushd stack, which loses it
+    local top="${PUSHED%%"$FS"*}"
+    if [[ $PUSHED == *"$FS"* ]]; then PUSHED="${PUSHED#*"$FS"}"; else PUSHED=""; fi
+    DIR_KNOWN="${top:0:1}"; DIR="${top:1}"
+}
 
 block() {   # block REASON: the verdict, read by the caller of analyse
     printf 'BLOCK:%s\n' "$1"
@@ -474,21 +488,57 @@ check_command() {
                     esac
                 done ;;
             nice|ionice|stdbuf|timeout|xargs|flock|watch|chrt|taskset)
-                # their options, then (timeout, flock) one argument of their own, then the command
-                local own="$word"
+                # their options, then (timeout, flock, chrt, taskset) one argument of their own, then
+                # the command. Each has its own options: vshort and vlong take the next word as their
+                # value (or the rest of a cluster: -n1), oshort takes only the rest of its cluster.
+                local own="$word" vshort="" vlong="" oshort="" wexec=0 skip
+                case $own in
+                    nice) vshort=n; vlong=' --adjustment ' ;;
+                    ionice) vshort=cnpPu; vlong=' --class --classdata --pid --pgid --uid ' ;;
+                    stdbuf) vshort=ioe; vlong=' --input --output --error ' ;;
+                    timeout) vshort=sk; vlong=' --signal --kill-after ' ;;
+                    xargs) vshort=adEILnPs; oshort=eil
+                        vlong=' --arg-file --delimiter --max-args --max-procs --max-chars --process-slot-var ' ;;
+                    flock) vshort=wE; vlong=' --timeout --wait --conflict-exit-code ' ;;
+                    watch) vshort=nqs; oshort=d; vlong=' --interval --equexit --shotsfile ' ;;
+                    chrt) vshort=DPT; vlong=' --sched-runtime --sched-period --sched-deadline ' ;;
+                    taskset) ;;   # -c (--cpu-list) is a flag: the CPU list is its own argument
+                esac
                 ((i++))
                 while ((i < n)); do
-                    case ${words[i]} in
+                    word="${words[i]}"
+                    case $word in
                         --) ((i++)); break ;;
-                        --*=*) ((i++)) ;;
-                        -n|-c|-p|-s|-k|-I|-L|-P|-d|-a|-E|-i|-o|-e|-w|--signal|--kill-after|--max-args|--max-procs|--delimiter|--arg-file|--interval|--adjustment|--classdata|--class)
-                            [[ $own == xargs && ${words[i]} == -i ]] && { ((i++)); continue; }
-                            ((i += 2)) ;;
-                        -*) ((i++)) ;;
+                        --?*)
+                            [[ $word == --exec ]] && wexec=1
+                            if [[ $word != *=* && $vlong == *" $word "* ]]; then ((i += 2)); else ((i++)); fi ;;
+                        -?*)
+                            rest="${word#-}"; skip=0
+                            while [[ -n $rest ]]; do
+                                c="${rest:0:1}"; rest="${rest:1}"
+                                [[ $c == x ]] && wexec=1
+                                [[ -n $oshort && $oshort == *"$c"* ]] && break
+                                if [[ -n $vshort && $vshort == *"$c"* ]]; then
+                                    [[ -z $rest ]] && skip=1
+                                    break
+                                fi
+                            done
+                            ((i += 1 + skip)) ;;
                         *) break ;;
                     esac
                 done
-                [[ $own == timeout || $own == flock || $own == taskset ]] && ((i++)) ;;
+                case $own in
+                    timeout|flock|chrt|taskset) ((i++)) ;;
+                esac
+                # flock FILE -c 'CMD' runs CMD with sh -c; watch runs its words with sh -c unless -x
+                if [[ $own == flock && ( ${words[i]:-} == -c || ${words[i]:-} == --command ) ]]; then
+                    ((depth < 4)) && check_child "${words[i + 1]:-}" $((depth + 1))
+                    return 0
+                fi
+                if [[ $own == watch && $wexec == 0 ]]; then
+                    ((i < n && depth < 4)) && check_child "${words[*]:i}" $((depth + 1))
+                    return 0
+                fi ;;
             *) break ;;
         esac
     done
@@ -498,19 +548,41 @@ check_command() {
         sudo|sudo-rs) block "sudo: agents never run sudo here; give the operator the command to run instead (AGENTS.md, Safety rules)." ;;
         git) git_rules "${words[@]:i+1}" ;;
         cd|pushd)
-            word="${words[i + 1]:-}"
-            [[ $word == -P || $word == -L ]] && word="${words[i + 2]:-}"
+            j=$((i + 1))
+            [[ $name == cd && ( ${words[j]:-} == -P || ${words[j]:-} == -L ) ]] && ((j++))
+            word="${words[j]:-}"
+            if [[ $name == pushd ]]; then
+                if [[ -z $word ]]; then   # swaps the folder and the top of the stack
+                    if [[ -n $PUSHED ]]; then
+                        c="$DIR_KNOWN$DIR"; dir_pop; PUSHED="$c${PUSHED:+$FS$PUSHED}"
+                    fi
+                    return 0
+                fi
+                if [[ $word == [-+]* ]]; then   # -n, +N, -N: the stack is no longer known
+                    DIR_KNOWN=0; PUSHED=""
+                    return 0
+                fi
+                PUSHED="$DIR_KNOWN$DIR${PUSHED:+$FS$PUSHED}"
+            fi
             if [[ -z $word ]]; then
                 DIR="$HOME"; DIR_KNOWN=1
-            elif [[ ${kinds[i + 1]} == w && $DIR_KNOWN == 1 && $word != - ]] && expand_word "$word"; then
-                norm_path "$EXP" "$DIR"; DIR="$NORM"
+            elif [[ ${kinds[j]} == w && $word != - ]] && expand_word "$word" &&
+                    [[ $DIR_KNOWN == 1 || $EXP == /* ]]; then
+                norm_path "$EXP" "$DIR"; DIR="$NORM"; DIR_KNOWN=1
             else
                 DIR_KNOWN=0
             fi
             return 0 ;;
+        popd)
+            if [[ -n ${words[i + 1]:-} ]]; then   # -n, +N, -N
+                DIR_KNOWN=0; PUSHED=""
+            elif [[ -n $PUSHED ]]; then
+                dir_pop
+            fi
+            return 0 ;;
         bash|sh|dash|zsh|ksh)
             if ((depth < 4)) && word="$(shell_c "${words[@]:i+1}")"; then
-                check_text "$word" $((depth + 1))
+                check_child "$word" $((depth + 1))
                 return 0
             fi ;;
         eval)
@@ -566,11 +638,31 @@ check_command() {
     return 0
 }
 
-check_text() {   # check_text TEXT DEPTH: lexes TEXT and checks each of its commands, in order
-    local line
+# check_text TEXT DEPTH: lexes TEXT and checks each of its commands, in order. A cd inside a
+# subshell, $(...), backticks or <(...) stays there: the lexer marks where each one opens and closes,
+# and the folder (with the pushd stack) is put back on the close.
+check_text() {
+    local line k
+    local -a s_dir=() s_known=() s_pushed=()
     while IFS= read -r line; do
-        check_command "$line" "$2"
+        case $line in
+            "$RS(")
+                s_dir+=("$DIR"); s_known+=("$DIR_KNOWN"); s_pushed+=("$PUSHED") ;;
+            "$RS)")
+                k=$((${#s_dir[@]} - 1))
+                if ((k >= 0)); then
+                    DIR="${s_dir[k]}"; DIR_KNOWN="${s_known[k]}"; PUSHED="${s_pushed[k]}"
+                    unset "s_dir[k]" "s_known[k]" "s_pushed[k]"
+                fi ;;
+            *) check_command "$line" "$2" ;;
+        esac
     done < <(printf '%s\n' "$1" | awk "$LEXER")
+}
+
+check_child() {   # check_child TEXT DEPTH: TEXT runs in another shell (bash -c), so its cd stays there
+    local dir="$DIR" known="$DIR_KNOWN" pushed="$PUSHED"
+    check_text "$1" "$2"
+    DIR="$dir"; DIR_KNOWN="$known"; PUSHED="$pushed"
 }
 
 analyse() {   # prints BLOCK:<reason> for the first rule the command breaks
