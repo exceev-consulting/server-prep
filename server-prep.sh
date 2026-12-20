@@ -96,6 +96,10 @@ ASSUME_YES=0
 FORCE=0   # --force: with --yes, yes to the questions whose default is no (confirm)
 ONLY=""
 SKIP=""
+CLI_ONLY=""       # the --only value, put back after the config file is sourced
+CLI_SKIP=""       # the --skip value, added to the config's SKIP
+CLI_ONLY_SET=0
+CLI_SKIP_SET=0
 CONFIG_FILE=""
 SAVED_ANSWERS=0   # 1 when --config is an answers file that save_answers wrote
 OLD_EMPTY_SERVICES=0   # 1 when those answers hold an empty DISABLE_SERVICES, as 1.1.1 or older saved "keep every service"
@@ -117,8 +121,8 @@ Usage: sudo $0 [options]
   --force              with --yes: also yes to the default-no questions (Docker restart, no SSH key for the
                        admin: the login check skips its key check, console login only). Without --yes: nothing
   --dry-run            show what would change, change nothing
-  --only a,b,c         run only these steps
-  --skip a,b,c         skip these steps
+  --only a,b,c         run only these steps (replaces ONLY from --config)
+  --skip a,b,c         skip these steps (adds to SKIP from --config)
   --list-steps         print the step names
   -h, --help           this help
 
@@ -148,13 +152,16 @@ while [[ $# -gt 0 ]]; do
         --dry-run) DRY_RUN=1; shift ;;
         --validate) VALIDATE=1; shift ;;
         --upgrade) UPGRADE=1; shift ;;
-        --only) [[ $# -ge 2 ]] || { echo "--only needs a value" >&2; exit 2; }; ONLY="${2//,/ }"; shift 2 ;;
-        --skip) [[ $# -ge 2 ]] || { echo "--skip needs a value" >&2; exit 2; }; SKIP="${2//,/ }"; shift 2 ;;
+        --only) [[ $# -ge 2 ]] || { echo "--only needs a value" >&2; exit 2; }; ONLY="${2//,/ }"; CLI_ONLY_SET=1; shift 2 ;;
+        --skip) [[ $# -ge 2 ]] || { echo "--skip needs a value" >&2; exit 2; }; SKIP="${2//,/ }"; CLI_SKIP_SET=1; shift 2 ;;
         --list-steps) echo "$ALL_STEPS"; exit 0 ;;
         -h|--help) usage; exit 0 ;;
         *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
     esac
 done
+
+CLI_ONLY="$ONLY"
+CLI_SKIP="$SKIP"
 
 check_step_names() {   # check_step_names NAMES...
     local bad_steps
@@ -787,6 +794,22 @@ if [[ -n "$CONFIG_FILE" ]]; then
     . "$CONFIG_FILE"
     # save_answers writes none or a list since #74: empty saved answers come from 1.1.1 or older
     [[ $SAVED_ANSWERS -eq 1 && -z "${DISABLE_SERVICES//[[:space:]]/}" ]] && OLD_EMPTY_SERVICES=1
+fi
+# The command line wins over the file (issue #276): --only replaces ONLY, and --skip adds to SKIP,
+# so a step the operator skipped anywhere never runs.
+if [[ $CLI_ONLY_SET -eq 1 ]]; then
+    if [[ -n "$ONLY" && "$ONLY" != "$CLI_ONLY" ]]; then
+        echo "WARN: --only \"$CLI_ONLY\" is used, not ONLY=\"$ONLY\" from $CONFIG_FILE" >&2
+    fi
+    ONLY="$CLI_ONLY"
+fi
+if [[ $CLI_SKIP_SET -eq 1 ]]; then
+    read -ra skip_words <<< "$SKIP $CLI_SKIP"
+    SKIP=""
+    for skip_word in "${skip_words[@]}"; do
+        [[ " $SKIP " == *" $skip_word "* ]] || SKIP="${SKIP:+$SKIP }$skip_word"
+    done
+    unset skip_words skip_word
 fi
 # Configs written before 1.1 used COOLIFY_* names
 PANEL_PUBKEY="${PANEL_PUBKEY:-${COOLIFY_PUBKEY:-}}"
