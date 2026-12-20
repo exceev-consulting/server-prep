@@ -704,9 +704,11 @@ step_run() {   # step_run NAME: the run: block of that step of release.yml, with
         r && /^          / { print substr($0, 11); next }
         r { exit }' "$WORKFLOW"
 }
-for s in Plan 'Who runs it' 'Put the version bump on main' 'Tag and publish the release'; do
+for s in Plan 'Who runs it' 'The planned commit is on main' 'Put the version bump on main' 'Tag and publish the release'; do
     check "release.yml has the step \"$s\"" test -n "$(step_run "$s")"
 done
+check 'every checkout of release.yml keeps no token (persist-credentials: false)' bash -c \
+    'n=$(grep -c "uses: actions/checkout@" "$0"); [[ $n -gt 0 && $(grep -c "^ *persist-credentials: false$" "$0") == "$n" ]]' "$WORKFLOW"
 run_step() {   # run_step NAME DIR [VAR=VALUE...]: runs the step in DIR; output in $out, exit status in $rc
     local name=$1 dir=$2
     shift 2
@@ -721,6 +723,7 @@ case "$*" in
     'rev-parse HEAD') echo "${FAKE_HEAD:?}" ;;
     'rev-parse HEAD^{tree}') echo 7ee0001 ;;
     'fetch -q origin main'|'reset -q --hard '*) ;;
+    'merge-base --is-ancestor '*' FETCH_HEAD') [[ ${FAKE_ON_MAIN:-1} == 1 ]] ;;   # FAKE_ON_MAIN=0: not on main
     *) echo "fake git: $*" >&2; exit 2 ;;
 esac
 EOF
@@ -744,6 +747,11 @@ run_step 'Who runs it' "$tmp" ATTEMPT=2 ACTOR='exceev-claude[bot]'
 check "a re-run of the release job by the routines' app: refused" bash -c '[[ $0 == 1 && $1 == *"::error::"* ]]' "$rc" "$out"
 run_step 'Who runs it' "$tmp" ATTEMPT=3 ACTOR=maint-b
 check 'a re-run by a maintainer: allowed' test "$rc" -eq 0
+run_step 'The planned commit is on main' "$tmp" PLAN_SHA=c0ffee9 FAKE_ON_MAIN=1
+check 'the planned commit is in the history of main: the job goes on' test "$rc" -eq 0
+run_step 'The planned commit is on main' "$tmp" PLAN_SHA=bad0bad FAKE_ON_MAIN=0
+check 'the planned commit is not on main: the job stops before any script of the checkout runs' bash -c \
+    '[[ $0 == 1 && $1 == *"::error::the planned commit bad0bad is not on main"* ]]' "$rc" "$out"
 
 co="$tmp/checkout"
 mkdir -p "$co/site" "$co/wiki"
@@ -812,7 +820,7 @@ rm "$w/upload-stops"
 : > "$w/calls.log"
 publish "$w" 1
 check 'publish, resumed with that draft: uploads again, publishes it, released=1, no second tag or release' bash -c \
-    '[[ $0 == 0 && $(draft_of "$1") == false ]] && grep -qx "released=1" "$2" && grep -qx "release upload v1.2.0" "$1/calls.log" && grep -qx "release edit v1.2.0" "$1/calls.log" && ! grep -qE "git/tags|release create" "$1/calls.log"' \
+    '[[ $0 == 0 && $(draft_of "$1") == false ]] && grep -qx "released=1" "$2" && grep -qx "release upload v1.2.0" "$1/calls.log" && grep -qx "release edit v1.2.0" "$1/calls.log" && ! grep -qE "^POST .*git/(tags|refs)|release create" "$1/calls.log"' \
     "$rc" "$w" "$tmp/output"
 : > "$w/calls.log"
 publish "$w" 1
@@ -822,10 +830,30 @@ check 'publish, already published: changes nothing, released=1' bash -c \
 w=$(world step-draft-stays)
 edit "$w" releases.json '[{"tag_name": "v1.2.0", "published_at": null, "draft": true}] + .'
 edit "$w" tags.json '. + {"v1.2.0": {"type": "tag", "sha": "7a90120"}}'
+edit "$w" tagobjs.json '. + {"7a90120": "d00d001"}'
 printf '^release edit\n' > "$w/fail"
 publish "$w" 1
 check 'publish: a draft GitHub will not publish: the run fails, no released=1 (the week is not closed as released)' bash -c \
-    '[[ $0 != 0 && $(draft_of "$1") == true ]] && ! grep -q released "$2"' "$rc" "$w" "$tmp/output"
+    '[[ $0 != 0 && $(draft_of "$1") == true ]] && grep -qx "release edit v1.2.0" "$1/calls.log" && ! grep -q released "$2"' \
+    "$rc" "$w" "$tmp/output"
+w=$(world step-tag-elsewhere)
+edit "$w" tags.json '. + {"v1.2.0": {"type": "tag", "sha": "7a90120"}}'
+edit "$w" tagobjs.json '. + {"7a90120": "bad0bad"}'
+publish "$w" 1
+check 'publish: the tag v1.2.0 names another commit: the run fails before any release, no released=1' bash -c \
+    '[[ $0 == 1 && $3 == *"::error::the tag v1.2.0 points to bad0bad, not to the release commit d00d001"* ]] && ! grep -qE "^POST |release (create|upload|edit)" "$1/calls.log" && ! grep -q released "$2"' \
+    "$rc" "$w" "$tmp/output" "$out"
+w=$(world step-tag-light)
+edit "$w" tags.json '. + {"v1.2.0": {"type": "commit", "sha": "d00d001"}}'
+publish "$w" 1
+check 'publish: a lightweight tag on the release commit is kept: no new tag, the release is published' bash -c \
+    '[[ $0 == 0 && $(draft_of "$1") == false ]] && grep -qx "released=1" "$2" && grep -qx "release create v1.2.0" "$1/calls.log" && ! grep -qE "^POST .*git/(tags|refs)" "$1/calls.log"' \
+    "$rc" "$w" "$tmp/output"
+w=$(world step-tag-light-elsewhere)
+edit "$w" tags.json '. + {"v1.2.0": {"type": "commit", "sha": "bad0bad"}}'
+publish "$w" 1
+check 'publish: a lightweight tag on another commit: the run fails before any release' bash -c \
+    '[[ $0 == 1 && $2 == *"points to bad0bad"* ]] && ! grep -qE "release (create|upload|edit)" "$1/calls.log"' "$rc" "$w" "$out"
 
 if ((fail)); then
     printf 'not ok: scripts/release-plan.sh (see above)\n'

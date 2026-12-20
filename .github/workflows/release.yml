@@ -146,10 +146,21 @@ jobs:
           echo "::error::$ACTOR re-ran a release with an old plan: only a maintainer may do that"
           exit 1
 
+      # No token in .git/config: the fetches of this public repository need none, and the API calls
+      # take GH_TOKEN.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.sha }}
           fetch-depth: 0
+          persist-credentials: false
+
+      # The plan only gives main's head or a commit of its history (scripts/release-plan.sh); this job
+      # checks it again before any script of the checkout runs in the release environment.
+      - name: The planned commit is on main
+        run: |
+          git fetch -q origin main
+          git merge-base --is-ancestor "$PLAN_SHA" FETCH_HEAD \
+            || { echo "::error::the planned commit $PLAN_SHA is not on main: no release from it"; exit 1; }
 
       - name: Update server-prep.sh, CHANGELOG.md and the site data
         if: env.RESUME != '1'
@@ -250,8 +261,16 @@ jobs:
           cp server-prep.sh server-preconfig.sh server-audit.sh server-prep.conf.example \
              extras/telegraf/telegraf.conf.example dist/
           (cd dist && sha256sum -- * > SHA256SUMS)
-          # annotated tag made through the API: signed by GitHub. A resumed release skips what exists.
-          if ! gh api "repos/$REPO/git/ref/tags/v$VERSION" >/dev/null 2>&1; then
+          # annotated tag made through the API: signed by GitHub. A resumed release keeps a tag that
+          # exists only when it names this commit: anywhere else, the release would not ship its files.
+          if obj=$(gh api "repos/$REPO/git/ref/tags/v$VERSION" --jq '[.object.type, .object.sha] | join(" ")' 2>/dev/null); then
+            sha=${obj#* }
+            if [ "${obj%% *}" = tag ]; then sha=$(gh api "repos/$REPO/git/tags/$sha" --jq .object.sha); fi
+            if [ "$sha" != "$commit" ]; then
+              echo "::error::the tag v$VERSION points to $sha, not to the release commit $commit: a maintainer must look"
+              exit 1
+            fi
+          else
             tag=$(gh api "repos/$REPO/git/tags" -f tag="v$VERSION" -f message="server-prep $VERSION" \
                     -f object="$commit" -f type=commit --jq .sha)
             gh api "repos/$REPO/git/refs" -f ref="refs/tags/v$VERSION" -f sha="$tag" >/dev/null
