@@ -1,0 +1,83 @@
+name: labels
+
+# Keeps the repository's labels in step with .github/labels.yml, their source of truth (issue #24).
+#
+# - check: on a pull request that changes the file, this workflow or scripts/sync-labels.sh.
+#   tests/labels.sh checks the file, then scripts/sync-labels.sh prints what the sync would add or
+#   update on GitHub. Read only.
+# - sync: on main after such a merge, or Actions -> labels -> Run workflow (gh workflow run labels)
+#   on main. The same check, then scripts/sync-labels.sh --apply runs gh label create --force for
+#   each label that is missing on GitHub or has another color or description there, and prints
+#   "N added, M updated". This job alone may write labels.
+#
+# Nothing deletes a label: one removed from the file stays on GitHub, and there is no prune mode
+# (.github/AGENTS.md). A rename is done by hand with gh label edit, in the pull request that
+# changes the file.
+
+on:
+  pull_request:
+    paths:
+      - .github/labels.yml
+      - .github/workflows/labels.yml
+      - scripts/sync-labels.sh
+  push:
+    branches: [main]
+    paths:
+      - .github/labels.yml
+      - .github/workflows/labels.yml
+      - scripts/sync-labels.sh
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read # gh label list
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the labels file
+        run: bash tests/labels.sh
+
+      - name: What the sync would add or update
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: scripts/sync-labels.sh
+
+  sync:
+    # main only: a run started on another branch would sync that branch's file
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: labels-sync
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      issues: write # gh label create
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the labels file
+        run: bash tests/labels.sh
+
+      - name: Sync the labels
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: scripts/sync-labels.sh --apply
