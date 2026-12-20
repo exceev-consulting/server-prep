@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
-# check.sh - run the lint checks of CI on your machine: syntax, ShellCheck, --help, site data,
-# design tokens, the quick tests, the committed-file guard and the docs linters (actionlint, yamllint,
-# markdownlint-cli2, lychee). It runs the checks of .github/workflows/lint.yml, with ShellCheck pinned
-# to 0.11.0 (CI may use another ShellCheck version until lint.yml runs this script). Besides those, it
-# runs the unit tests of tests/unit with a pinned bats-core, and the docs checks. No CI job runs these
-# two yet: the maintainer adds a "Unit tests" step that runs `./scripts/check.sh --only tests` to the
-# lint job of .github/workflows/lint.yml (#37), and the docs workflow of #39 is still to be added (see
-# the docs section below). It never calls sudo, needs no root and changes nothing on the system.
+# check.sh - run the checks of CI on your machine: syntax, ShellCheck, --help, site data, design
+# tokens, the quick tests, the unit tests, the consistency check, the committed-file guard and the
+# docs linters (actionlint, yamllint, markdownlint-cli2, lychee). CI runs this script: the lint job of
+# .github/workflows/lint.yml and the Lint step of .github/workflows/release.yml both run
+# `./scripts/check.sh --skip docs`, so CI and your machine use the same pinned ShellCheck 0.11.0 and
+# bats-core 1.14.0. No CI job runs the docs section yet: the docs workflow of #39 is still to be added
+# (see the docs section below). It never calls sudo, needs no root and changes nothing on the system.
 #
 # Usage:
 #   scripts/check.sh                    run every section
 #   scripts/check.sh --only <section>   run one section
+#   scripts/check.sh --skip <section>   run every section but this one (repeat it to leave out more;
+#                                       not with --only)
 #   scripts/check.sh --list             list the sections
 #   scripts/check.sh -h|--help          show this help
 #
@@ -28,7 +29,7 @@
 #   e2e-report    tests/e2e-report.sh: the e2e report builder on fake results (needs jq)
 #   e2e-pages     tests/e2e-pages.sh: the e2e pages builder with a stub gh (needs jq, unzip, python3)
 #   tests         bats tests/unit: unit tests of the server-prep.sh helpers, with the pinned bats-core
-#                 (needs ssh-keygen); no CI job runs it yet
+#                 (needs ssh-keygen)
 #   consistency   scripts/check-consistency.sh: steps, README step table, config example, saved answers, questions and audit checks agree
 #   security      scripts/check-files.sh: no report, filled config, key or CLAUDE.local.md is tracked,
 #                 every IPv4 address is an example (needs git and .git; reads the staged copy: run it after
@@ -36,8 +37,8 @@
 #   docs          actionlint (with ShellCheck on the run: blocks) on .github/workflows/, yamllint on
 #                 .github/, markdownlint-cli2 and lychee --offline (relative links and anchors) on the
 #                 Markdown files (needs yamllint and markdownlint-cli2). External links are never
-#                 checked here. No CI job runs this section yet: the docs workflow of #39 is still to
-#                 be added (see section_docs).
+#                 checked here. No CI job runs this section yet (CI runs --skip docs): the docs
+#                 workflow of #39 is still to be added (see section_docs).
 #
 # Pinned tools: ShellCheck 0.11.0 (lint, and actionlint in docs), actionlint 1.7.12 and lychee 0.24.2
 # (docs). A copy on PATH is used only when it is that version. Otherwise the release archive for your
@@ -55,8 +56,8 @@
 # Needs bash 5, curl, tar and sha256sum (or shasum on macOS). Some sections also need jq, ssh-keygen,
 # unzip, python3, git, yamllint and markdownlint-cli2 (see the list above). When one is missing, the
 # sections that need it show SKIP on your machine (docs also prints how to install its tools); CI has
-# them all, and there a missing one is a FAIL. The same goes for .git: without it (a release tarball)
-# security shows SKIP, and with CI=true it is a FAIL.
+# the tools of the sections it runs, and there a missing one is a FAIL. The same goes for .git:
+# without it (a release tarball) security shows SKIP, and with CI=true it is a FAIL.
 # Linux is the reference platform (CI runs ubuntu-latest). On macOS, syntax, lint and help match
 # CI; the other sections may need the GNU tools.
 #
@@ -124,14 +125,15 @@ declare -A INSTALL_HINT=(
 # version and the hash together.
 BATS_VERSION="1.14.0"
 BATS_SHA256="bb537b70b15b732f6d8827dd6578e3d8ce166636ce1f18ea9a074184fcce9177"
-# Sections that no CI job runs yet: their SKIP line says so, not "CI runs this check". Remove a
-# section once its CI job is added (tests: the "Unit tests" step of #37, docs: the docs workflow of #39).
-declare -A NO_CI_JOB=([tests]=1 [docs]=1)
+# Sections that no CI job runs yet (lint.yml and release.yml leave them out with --skip): their SKIP
+# line says so, not "CI runs this check". Remove a section once its CI job is added (docs: the docs
+# workflow of #39).
+declare -A NO_CI_JOB=([docs]=1)
 CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/server-prep"
 
-# The files of the Syntax and ShellCheck steps of .github/workflows/lint.yml, in the same order.
-# The Lint step of .github/workflows/release.yml checks a part of them. Keep the three lists in
-# sync until both workflows run this script. No nullglob, as in lint.yml: when a folder is gone,
+# The files of the syntax and lint sections. CI checks no other list: lint.yml and the Lint step of
+# release.yml run this script, so a new folder of scripts needs its pattern here and nowhere else.
+# No nullglob: when a folder is gone,
 # its pattern stays as written and the syntax and lint sections fail on it, instead of checking
 # fewer files without a word. The agent hooks (.claude/hooks/*.sh, issue #36) come last: lint.yml
 # does not list them, so only this script runs ShellCheck on them until lint.yml runs it (#34). In
@@ -492,18 +494,19 @@ section_docs() {
 # --- Options -----------------------------------------------------------------
 
 ONLY=""
+declare -A SKIP=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --only)
+        --only|--skip)
             if [[ $# -lt 2 || -z $2 ]]; then
-                { echo "--only needs a section name. Sections:"; list_sections; } >&2
+                { echo "$1 needs a section name. Sections:"; list_sections; } >&2
                 exit 2
             fi
             if ! is_section "$2"; then
                 { echo "Unknown section: $2. Sections:"; list_sections; } >&2
                 exit 2
             fi
-            ONLY="$2"
+            if [[ $1 == --only ]]; then ONLY="$2"; else SKIP[$2]=1; fi
             shift 2
             ;;
         --list) list_sections; exit 0 ;;
@@ -511,6 +514,14 @@ while [[ $# -gt 0 ]]; do
         *) echo "Unknown option: $1 (see --help)" >&2; exit 2 ;;
     esac
 done
+if [[ -n $ONLY && ${#SKIP[@]} -gt 0 ]]; then
+    echo "--only and --skip cannot be used together (see --help)" >&2
+    exit 2
+fi
+
+selected() {   # selected NAME: the section runs in this call (--only, --skip)
+    [[ -z ${SKIP[$1]:-} && ( -z $ONLY || $ONLY == "$1" ) ]]
+}
 
 # --- Run ---------------------------------------------------------------------
 
@@ -522,13 +533,13 @@ SHELLCHECK=""
 ACTIONLINT=""
 LYCHEE=""
 FETCHED=""
-if [[ -z $ONLY || $ONLY == lint ]]; then
+if selected lint; then
     find_shellcheck
 fi
 BATS=""
 # Only when the tests section can run: without ssh-keygen the loop below shows it as SKIP (FAIL in
 # CI) before calling it, so bats-core is not downloaded for nothing.
-if [[ -z $ONLY || $ONLY == tests ]] && command -v ssh-keygen >/dev/null 2>&1; then
+if selected tests && command -v ssh-keygen >/dev/null 2>&1; then
     find_bats
 fi
 
@@ -547,6 +558,13 @@ failed=()
 for entry in "${SECTIONS[@]}"; do
     IFS='|' read -r name gate tools _ <<<"$entry"
     [[ -z $ONLY || $ONLY == "$name" ]] || continue
+    if [[ -n ${SKIP[$name]:-} ]]; then
+        note="left out with --skip"
+        [[ -z ${NO_CI_JOB[$name]:-} ]] || note="$note (no CI job runs it yet)"
+        line SKIP "$name" "$note"
+        n_skip=$((n_skip + 1))
+        continue
+    fi
 
     if [[ $gate != - && ! -e ${gate#ci:} ]]; then
         if [[ $gate == ci:* && ${CI:-} == true ]]; then
