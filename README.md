@@ -39,7 +39,7 @@ An audit runs before and after, so you see exactly what changed.
 - **A firewall that also covers Docker.** UFW denies by default, and published container ports obey it too.
 - **Intrusion blocking and updates.** fail2ban, CrowdSec and automatic security updates.
 - **Ready for your panel.** Root logs in only with the panel's key, and only from its route: Tailscale, a Cloudflare Tunnel or its IP.
-- **Proof, not promises.** A read-only audit with 68 checks, a score, and an exit code for CI or cron.
+- **Proof, not promises.** A read-only audit with 69 checks, a score, and an exit code for CI or cron.
 - **Safe to run.** A dry run, a backup of every file it changes, a rollback script and a Markdown report. Every step can run twice.
 
 ## Quick start
@@ -146,7 +146,7 @@ Both work the same way. Only a few details change:
 | `laptop` | laptop used as a server: ignore lid close, mask sleep/suspend |
 | `logging` | persistent journald (1 GB cap), swap file if none |
 | `auditd` | audit rules: identity files, sudoers, SSH, Docker, cron, firewall, admin root commands; with `PANEL=openship`, Openship's SSH key folders where they exist |
-| `rkhunter` / `aide` | rootkit scan + file-integrity baseline, daily (rkhunter runs from cron, or from `server-prep-rkhunter.timer` on a server without cron, such as Debian's cloud images; its settings allow systemd's hidden files in `/etc` and match the `PermitRootLogin` line rkhunter reads in `sshd_config`); with `PANEL=openship`, AIDE leaves out Openship's deploy files (`/var/lib/openship` except its SSH keys, the OpenResty configs, certbot's certificates) |
+| `rkhunter` / `aide` | rootkit scan + file-integrity baseline, daily (rkhunter runs from cron, or from `server-prep-rkhunter.timer` on a server without cron, such as Debian's cloud images; its settings allow systemd's hidden files in `/etc` and match the `PermitRootLogin` line rkhunter reads in `sshd_config`; `WEB_CMD=/bin/false` stops `rkhunter --update`, which downloads as root, while CVE-2026-141142 is unfixed: leave it, and do not set `MIRRORS_MODE=0`, until a fixed package ships); with `PANEL=openship`, AIDE leaves out Openship's deploy files (`/var/lib/openship` except its SSH keys, the OpenResty configs, certbot's certificates) |
 | `endlessh` | SSH tarpit on port 22 once SSH has moved |
 | `telegraf` | Telegraf metrics agent from the official InfluxData repo (key fingerprint checked, pinned at 900); installed but left stopped until you configure it with `extras/telegraf/telegraf.conf.example` ([docs/monitoring.md](docs/monitoring.md)) |
 | `telegram` | alert on every SSH login (except ignored users, e.g. the panel's root) + daily report at 09:00 |

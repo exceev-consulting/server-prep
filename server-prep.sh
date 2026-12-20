@@ -5829,7 +5829,7 @@ step_rkhunter() {
 # Managed by server-prep.sh
 UPDATE_MIRRORS=0
 MIRRORS_MODE=1
-WEB_CMD=""
+WEB_CMD=/bin/false
 ALLOW_SSH_ROOT_USER=${root_user}
 ALLOWHIDDENFILE=/etc/.updated
 ALLOWHIDDENFILE=/etc/.resolv.conf.systemd-resolved.bak
