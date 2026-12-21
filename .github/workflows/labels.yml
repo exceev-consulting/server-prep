@@ -69,8 +69,11 @@ jobs:
       contents: read
       issues: write # gh label create
     steps:
+      # main as it is now, even in a re-run of an old run: the commit of that run would put back its
+      # older colors and descriptions
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: main
           persist-credentials: false
 
       - name: Check the labels file

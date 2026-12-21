@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Checks .github/labels.yml, the label taxonomy (issue #24): every label has a name, a color of 6 hex
 # digits and a description of 100 characters at most, each a double-quoted string; no two names match
-# ignoring case; and the five labels the release notes use are there. Then it runs the same check on
-# broken copies built in a temp folder. When mikefarah yq and jq are installed (GitHub-hosted runners
+# ignoring case; and the five labels the release notes use are there. It checks that the sync job of
+# .github/workflows/labels.yml checks out main. Then it runs the same check on broken copies built in
+# a temp folder. When mikefarah yq and jq are installed (GitHub-hosted runners
 # have both), it also checks that yq reads the same labels, and runs scripts/sync-labels.sh (the sync
 # of the labels workflow) against a fake gh: what it adds and updates, that it never deletes or
 # renames a label, and its summary line. Without them it skips that part, except in CI. It never
@@ -136,6 +137,16 @@ if ! check_labels "$LABELS"; then
 fi
 printf 'ok: .github/labels.yml: %d labels, all valid, no duplicate, release-notes labels there\n' \
     "$(grep -c '^- name: ' "$LABELS")"
+
+# The sync job checks out main itself: a re-run of an old run would otherwise sync the file of that
+# run's older commit and put back an old color or description.
+WORKFLOW="$SCRIPT_DIR/.github/workflows/labels.yml"
+if ! awk '/^  sync:$/ { s = 1; next } s && /^  [a-z]/ { exit } s && /^          ref: main$/ { found = 1 }
+          END { exit !found }' "$WORKFLOW"; then
+    printf 'not ok: the sync job of .github/workflows/labels.yml does not check out main (ref: main)\n'
+    exit 1
+fi
+printf 'ok: the sync job of .github/workflows/labels.yml checks out main\n'
 
 # The check on broken copies
 expect_broken() {   # expect_broken WHAT FILE WANT: check_labels must fail on FILE and say WANT
