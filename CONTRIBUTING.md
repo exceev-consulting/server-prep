@@ -83,9 +83,11 @@ root. See [docs/e2e-tests.md](docs/e2e-tests.md).
    `preconfig-json.sh`, `validate-config.sh`, `saved-answers.sh` (a re-run from the saved answers repeats the first run),
    `upgrade.sh`, `skills-sync.sh`, `report-json.sh`, `labels.sh`
    (`.github/labels.yml`, then broken copies of it, then `scripts/sync-labels.sh` against a fake `gh` when jq and
-   mikefarah yq are installed), `check-files.sh` (the committed-file guard on this
-   repository, then on temp repos) and `check-consistency.sh` (the consistency check on this repository, then on
-   broken copies; `./scripts/check.sh` therefore runs it twice, which takes well under a second).
+   mikefarah yq are installed), `check-pr.sh` (the pull request checks of `scripts/check-pr.sh` on sample pull
+   requests, offline and against a fake `gh`, and the labels of `.github/labeler.yml`), `check-files.sh` (the
+   committed-file guard on this repository, then on temp repos) and `check-consistency.sh` (the consistency check on
+   this repository, then on broken copies; `./scripts/check.sh` therefore runs it twice, which takes well under a
+   second).
    The `lint` section uses ShellCheck 0.11.0, the `tests` section bats-core 1.14.0, and `docs` actionlint 1.7.12 and
    lychee 0.24.2: `scripts/check.sh` downloads each one once to `${XDG_CACHE_HOME:-~/.cache}/server-prep/`, checks its
    SHA-256 on every run, and stops when the checksum does not match. When a tool is missing, the sections that need it
@@ -165,6 +167,14 @@ wiki's web editor are overwritten by the next sync. Wiki links use the page name
 - One topic per pull request. Small is easier to review.
 - PR title: `<script or area>: <what changes>`, for example `server-audit.sh: detect Openship`.
   The title becomes the release note line, so make it clear.
+- `scripts/check-pr.sh` checks a pull request: a title in this form, one release-notes label (`security`,
+  `enhancement`, `bug`, `documentation` or `skip-changelog`, see *Labels*) and, when it changes `server-*.sh`,
+  `server-prep.conf.example` or `extras/`, a line under `## [Unreleased]` in `CHANGELOG.md` (`skip-changelog` waives
+  it). Each failure says what to change. To run it yourself: `scripts/check-pr.sh --pr <number>` (it needs `gh` and
+  jq, and only reads). The `pr-hygiene` workflow will run it on every pull request, and the `labeler` workflow will
+  add the `area: *` labels of `.github/labeler.yml` from the changed paths: both are still to be added (#41), with
+  the `ci` prefix of Dependabot's titles in `.github/dependabot.yml`, without which the title check fails every
+  Dependabot pull request.
 - Pull requests are **squash-merged**. You don't need to sign your commits: the merge commit on `main`
   is signed by GitHub.
 

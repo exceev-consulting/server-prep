@@ -12,7 +12,8 @@ set -u
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LABELS="$SCRIPT_DIR/.github/labels.yml"
 # .github/release.yml sorts the release notes by these. .github/dependabot.yml also sets
-# skip-changelog.
+# skip-changelog. scripts/check-pr.sh accepts the same five as a pull request's release-notes label:
+# tests/check-pr.sh checks that its RELEASE_LABELS line is the same as this one.
 RELEASE_LABELS=(security enhancement bug documentation skip-changelog)
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT

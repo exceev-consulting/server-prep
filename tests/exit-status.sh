@@ -769,6 +769,9 @@ bash "$SCRIPT_DIR/tests/rkhunter-daily.sh" || exit 1
 bash "$SCRIPT_DIR/tests/rkhunter-noise.sh" || exit 1
 # ... and the label taxonomy check on .github/labels.yml (issue #24).
 bash "$SCRIPT_DIR/tests/labels.sh" || exit 1
+# ... and the pull request hygiene checks of scripts/check-pr.sh (title, release-notes label, changelog line)
+# and the labels of .github/labeler.yml (issue #41).
+bash "$SCRIPT_DIR/tests/check-pr.sh" || exit 1
 # ... and the e2e scenario prep-rerun on fake second runs: package upgrades alone pass (issue #207).
 bash "$SCRIPT_DIR/tests/e2e-prep-rerun.sh" || exit 1
 # ... and the e2e audits' catch-up of security updates published while the tests run (issue #246).
