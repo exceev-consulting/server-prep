@@ -164,6 +164,8 @@ jobs:
 
       - name: Update server-prep.sh, CHANGELOG.md and the site data
         if: env.RESUME != '1'
+        env:
+          GH_TOKEN: ""   # scripts/gen-data.sh needs no token: the job's write token stays out of it
         run: |
           grep -q '^## \[Unreleased\]' CHANGELOG.md || { echo "::error::no '## [Unreleased]' section in CHANGELOG.md"; exit 1; }
           awk '/^## \[/ { if (found) exit; found = ($0 ~ /^## \[Unreleased\]/); next } found' CHANGELOG.md > notes.md
@@ -182,8 +184,12 @@ jobs:
           git diff
 
       - name: Lint
-        # the command of the lint job (lint.yml), on the files this run commits: the same sections,
-        # with the same pinned ShellCheck and bats-core
+        # The command of the lint job (lint.yml): the same sections, with the same pinned ShellCheck and
+        # bats-core. Each section checks the files as the step above wrote them, except security:
+        # scripts/check-files.sh reads the staged copy, from before the bump (.github/AGENTS.md).
+        # No section needs a token, so the tests and the downloaded tools never get the job's write token.
+        env:
+          GH_TOKEN: ""
         run: ./scripts/check.sh --skip docs
 
       - name: Token of the release app

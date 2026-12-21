@@ -713,6 +713,13 @@ for s in Plan 'Who runs it' 'The planned commit is on main' 'Put the version bum
 done
 check 'every checkout of release.yml keeps no token (persist-credentials: false)' bash -c \
     'n=$(grep -c "uses: actions/checkout@" "$0"); [[ $n -gt 0 && $(grep -c "^ *persist-credentials: false$" "$0") == "$n" ]]' "$WORKFLOW"
+step_block() {   # step_block NAME: every line of that step of release.yml
+    awk -v n="      - name: $1" '$0 == n { s = 1; print; next } s && /^      - / { exit } s { print }' "$WORKFLOW"
+}
+for s in 'Update server-prep.sh, CHANGELOG.md and the site data' Lint; do
+    check "the step \"$s\" runs the checkout's scripts with an empty GH_TOKEN" \
+        grep -qE '^          GH_TOKEN: ""( |$)' <<< "$(step_block "$s")"
+done
 run_step() {   # run_step NAME DIR [VAR=VALUE...]: runs the step in DIR; output in $out, exit status in $rc
     local name=$1 dir=$2
     shift 2
