@@ -64,7 +64,7 @@ for t in 'server-prep.sh: add vim' 'server-audit.sh: detect Openship' 'firewall:
     expect "title \"$t\" passes" 0 "ok: title \"$t\"" 'PR hygiene: 3 checks pass' -- --title "$t" --label enhancement
 done
 for t in 'Update stuff' 'fix(cloudflared): keep the token off sudo' 'build(deps): bump x' 'Revert "docs: x"' \
-    'docs:no space' 'docs: ' 'docs,scripts: x' ' docs: x'; do
+    'docs:no space' 'docs: ' 'docs:  ' 'docs:  x' 'docs,scripts: x' ' docs: x'; do
     expect "title \"$t\" fails and shows the form" 1 "fail: title \"$t\"" "$TITLE_FORM" "$TITLE_EXAMPLE" \
         'PR hygiene: 1 of 3 checks fail' -- --title "$t" --label enhancement
 done

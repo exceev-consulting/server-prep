@@ -41,7 +41,8 @@ export LC_ALL=C
 # The release notes sort pull requests by these (.github/release.yml). tests/check-pr.sh checks that
 # this line is the same as the one in tests/labels.sh.
 RELEASE_LABELS=(security enhancement bug documentation skip-changelog)
-TITLE_RE='^[A-Za-z0-9._/-]+(, [A-Za-z0-9._/-]+)*: .+'
+# After ": ", the text starts with a character that is not a space, so "docs:  " (spaces only) fails.
+TITLE_RE='^[A-Za-z0-9._/-]+(, [A-Za-z0-9._/-]+)*: [^[:space:]].*'
 TITLE_HINT='write it as <script or area>: <what changes>, for example "server-audit.sh: detect Openship" or "docs: fix a link"'
 CHANGELOG_HINT='add a line under ## [Unreleased] in CHANGELOG.md, or the skip-changelog label'
 
