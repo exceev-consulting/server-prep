@@ -1689,8 +1689,8 @@ fi
 # KEY. Options on the PAM line (pam_pwquality.so minlen=8) win over both files and are not read here.
 # Test: tests/pwquality-order.sh.
 pwquality_value() {
-    cat "$2"/etc/security/pwquality.conf.d/*.conf "$2"/etc/security/pwquality.conf 2>/dev/null \
-        | grep -E "^[[:space:]]*$1[[:space:]]*=" | tail -n 1 | cut -d= -f2 | tr -d '[:space:]'
+    grep -hE "^[[:space:]]*$1[[:space:]]*=" "$2"/etc/security/pwquality.conf.d/*.conf "$2"/etc/security/pwquality.conf /dev/null 2>/dev/null \
+        | tail -n 1 | cut -d= -f2 | tr -d '[:space:]'
 }
 
 section accounts "Accounts & authentication"
