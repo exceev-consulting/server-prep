@@ -36,12 +36,13 @@ root. See [docs/e2e-tests.md](docs/e2e-tests.md).
 
 ## Before you open a pull request
 
-1. **Syntax, lint and regression checks**: run `./scripts/check.sh`. It runs the checks of
-   `.github/workflows/lint.yml` and the unit tests in `tests/unit`, without root and without changing the system. Its
-   ShellCheck is pinned to 0.11.0, while CI uses the ShellCheck of its runner until `lint.yml` runs this script: the two
-   can disagree on a warning that only one version reports.
+1. **Syntax, lint and regression checks**: run `./scripts/check.sh`. It runs the checks of CI and the docs checks,
+   without root and without changing the system. CI runs the same script: the `lint` job of
+   `.github/workflows/lint.yml` runs `./scripts/check.sh --skip docs`, with the same ShellCheck (pinned to 0.11.0) and
+   bats-core, so ShellCheck reports the same warnings on your machine as in CI.
    ```bash
    ./scripts/check.sh                # every check
+   ./scripts/check.sh --skip docs    # what CI runs: every section but docs
    ./scripts/check.sh --list         # the sections
    ./scripts/check.sh --only lint    # one section
    ./scripts/check.sh --only tests   # unit tests of the server-prep.sh helpers (bats tests/unit, pinned bats-core)
@@ -60,14 +61,14 @@ root. See [docs/e2e-tests.md](docs/e2e-tests.md).
    - `tokens`: `scripts/check-tokens.sh`, the design token copies match `site/tokens.css`
    - `exit-status`, `swap`, `e2e-report`, `e2e-pages`: the quick tests in `tests/`, with fake commands
    - `tests`: `bats tests/unit`, unit tests of the helpers in `server-prep.sh` (`write_file`, `set_kv`, `add_key`,
-     `compute_root_sources`...) with the pinned bats-core 1.14.0, no root; no CI job runs them yet
+     `compute_root_sources`...) with the pinned bats-core 1.14.0, no root
    - `consistency`: `scripts/check-consistency.sh`: ALL_STEPS, `--list-steps`, `main()` and the step functions, the
      README step table, `server-prep.conf.example`, the saved answers, the plan summary, the secret prompts and the
      audit's `# step:` comments agree
    - `security`: `scripts/check-files.sh`, the committed-file guard: no report, filled config, key or
      `CLAUDE.local.md` is tracked (even one added with `git add -f`), and every IPv4 address is an example. It reads
      the staged copy, so run it after `git add`. `tests/exit-status.sh` runs it too, through `tests/check-files.sh`,
-     which is how CI runs it, so a full run checks it twice.
+     so a full run (and CI) checks it twice.
    - `docs`: actionlint on the workflows (with ShellCheck on their `run:` blocks), yamllint on `.github/`,
      markdownlint-cli2 on the Markdown files and lychee offline on their relative links and anchors. Its settings are
      in `.yamllint.yml`, `.markdownlint-cli2.yaml` and `lychee.toml`. It never checks external links; to check them
@@ -81,7 +82,8 @@ root. See [docs/e2e-tests.md](docs/e2e-tests.md).
    `audit-locale.sh` runs the audit's ufw and free checks on a server set to French, with fake ufw and free),
    `preconfig-json.sh`, `validate-config.sh`, `saved-answers.sh` (a re-run from the saved answers repeats the first run),
    `upgrade.sh`, `skills-sync.sh`, `report-json.sh`, `labels.sh`
-   (`.github/labels.yml`, then broken copies of it), `check-files.sh` (the committed-file guard on this
+   (`.github/labels.yml`, then broken copies of it, then `scripts/sync-labels.sh` against a fake `gh` when jq and
+   mikefarah yq are installed), `check-files.sh` (the committed-file guard on this
    repository, then on temp repos) and `check-consistency.sh` (the consistency check on this repository, then on
    broken copies; `./scripts/check.sh` therefore runs it twice, which takes well under a second).
    The `lint` section uses ShellCheck 0.11.0, the `tests` section bats-core 1.14.0, and `docs` actionlint 1.7.12 and
@@ -90,7 +92,7 @@ root. See [docs/e2e-tests.md](docs/e2e-tests.md).
    show SKIP on your machine: `data` and `e2e-report` need jq, `exit-status` needs jq and ssh-keygen, `e2e-pages`
    needs jq, unzip and python3, `tests` needs ssh-keygen, `security` needs git, `docs` needs yamllint and
    markdownlint-cli2 (it prints how to install them). CI has those tools, and there a missing one is a FAIL (no CI job
-   runs `tests` or `docs` yet). `security` also needs the `.git` of a clone: a release tarball has none, so it shows
+   runs `docs` yet). `security` also needs the `.git` of a clone: a release tarball has none, so it shows
    SKIP there, and with `CI=true` a checkout without `.git` is a FAIL.
 2. **Dry run** on a test server, then a real run if your change modifies the system:
    ```bash
@@ -170,19 +172,29 @@ wiki's web editor are overwritten by the next sync. Wiki links use the page name
 
 `.github/labels.yml` is the source of truth for labels: name, color and description. Change a label through a
 pull request that edits this file, never only in the web UI. `tests/labels.sh` checks the file (CI runs it through
-`tests/exit-status.sh`): every label has a name, a color of 6 hex digits and a description, no two names match
-ignoring case, and the five release-notes labels are there.
+`tests/exit-status.sh`): every label has a name, a color of 6 hex digits and a description of 100 characters at most,
+no two names match ignoring case, and the five release-notes labels are there.
 
-Nothing syncs the file to GitHub yet: the sync workflow is still to come
-([#24](https://github.com/exceev-consulting/server-prep/issues/24)). After the merge, a maintainer applies each
-added or changed label by hand:
+The `labels` workflow (`.github/workflows/labels.yml`) syncs the file to GitHub with `scripts/sync-labels.sh`. On a
+pull request that changes the file, its `check` job runs `tests/labels.sh` and prints what the sync would add or
+update, without changing anything. After the merge, its `sync` job adds each label that is missing on GitHub and
+updates each one whose color or description differs there, with
+`gh label create --color <hex> --description "<text>" --force -- "<name>"`, then prints `N added, M updated`.
+A maintainer can run that sync again from **Actions → labels → Run workflow** on `main`:
 
 ```bash
-gh label create "<name>" --color <hex> --description "<text>" --force
+gh workflow run labels
 ```
 
-To rename a label, run `gh label edit "<old>" --name "<new>"` by hand, in the same pull request. Removing a label
-from the file does not delete it on GitHub: nothing deletes labels.
+Start a new run like this rather than **Re-run** an old one from the Actions page: a re-run uses the file of
+that older commit and can put back an old color or description.
+
+To see what a sync would change, run `scripts/sync-labels.sh` (it needs `gh`, jq and
+[mikefarah yq](https://github.com/mikefarah/yq), and only reads the labels on GitHub).
+
+To rename a label, run `gh label edit "<old>" --name "<new>"` by hand, in the same pull request: the sync never
+renames one (when a name differs from GitHub's only in case, it prints that command). Removing a label from the file does not
+delete it on GitHub: nothing deletes labels.
 
 - The groups: GitHub defaults, release notes (`security`, `skip-changelog`), workflow (`needs-info`, `triaged`,
   `claude`, `proposal`, `ready`, `agent-ready`, `epic`), `area: *`, `panel: *`, `priority: *`, `size: *`,

@@ -35,6 +35,8 @@ gh workflow run release -f bump=patch
 
 The workflow bumps `PREP_VERSION`, moves the `[Unreleased]` notes under the new version, regenerates the setup console data and puts that commit straight on `main`, then tags and publishes the release with the scripts, the Telegraf template and `SHA256SUMS`. Everything else reaches `main` through an approved pull request: the release GitHub App, used only by this workflow, is the one exception.
 
+Before it commits, the run lints everything with the `lint` job's command (`./scripts/check.sh --skip docs`), which takes about 5 minutes. Do not merge a pull request during that time: if `main` moves while the release runs, the step that puts the release commit on `main` fails, nothing is tagged or published, and you run the workflow again.
+
 To rotate the release app's private key (for example when it may have leaked, or when a maintainer leaves):
 
 1. On the app's settings page (GitHub Apps → the release app → General → Private keys), generate a new private key. GitHub downloads a `.pem` file.
