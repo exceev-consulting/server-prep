@@ -767,6 +767,8 @@ bash "$SCRIPT_DIR/tests/rkhunter-daily.sh" || exit 1
 # ... and the warnings rkhunter gave on every scan of a clean server: rkhunter.conf.local, the daily report's
 # count of the last scan and the audit's mon.rkhunter_config (issue #257).
 bash "$SCRIPT_DIR/tests/rkhunter-noise.sh" || exit 1
+# ... and the order in which the audit reads pwquality.conf and pwquality.conf.d (acc.password_policy, issue #293).
+bash "$SCRIPT_DIR/tests/pwquality-order.sh" || exit 1
 # ... and the label taxonomy check on .github/labels.yml (issue #24).
 bash "$SCRIPT_DIR/tests/labels.sh" || exit 1
 # ... and the e2e scenario prep-rerun on fake second runs: package upgrades alone pass (issue #207).
