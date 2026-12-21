@@ -156,8 +156,9 @@ case "$method $route" in
         save issues.json --argjson n "${route#issues/}" --argjson m "$(field milestone)" \
             'map(if .number == $n then .milestone = {number: $m} else . end)'
         out '{}' ;;
-    "GET releases")
-        out "$(read_or releases.json '[]')" ;;
+    "GET releases")   # one page, newest first, as GitHub: per_page of them (30 without it)
+        n=$(param per_page)
+        out "$(read_or releases.json '[]' | jq --argjson n "${n:-30}" '.[:$n]')" ;;
     "GET releases/tags/"*)
         r=$(jq --arg t "${route#releases/tags/}" '.[] | select(.tag_name == $t and (.draft | not))' "$w/releases.json")
         [[ -n $r ]] || missing
@@ -487,6 +488,9 @@ edit "$w" releases.json '[{"tag_name": "v1.1.3", "published_at": "2026-12-18T14:
 plan "$w" --event schedule --now '2026-12-24 20:41'
 expect 'the week left open was released: close it as released' decision=done version=1.1.3 \
     'reason=released v1.1.3 in the window of Friday 2026-12-18' close_until=2026-12-18
+edit "$w" releases.json '[range(40) | {tag_name: "v1.2.\(.)", published_at: null, draft: true}] + .'
+plan "$w" --event schedule --now '2026-12-24 20:41'
+expect '40 newer drafts: the release of the week left open is still found (one page of 100)' decision=done version=1.1.3
 w=$(world failed)
 set_runs "$w" 11:main:failure:plan=success,release=failure,milestones=skipped 12:main:success:plan=success,release=success \
     13:main:failure:plan=success,release=failure

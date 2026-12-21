@@ -144,6 +144,12 @@ check 'closed late: both old weeks close, each with its own result' bash -c \
     '[[ $0 == 0 && $1 == *"Result (2026-12-24): Closed after its window. Released v1.1.2: $3/releases/tag/v1.1.2. Moved 1 open item(s) to Release 2027-01-08." && $2 == *"Result (2026-12-24): Closed after its window. No release on Friday: the window of Friday 2026-12-18 ended without a release: no run of the release workflow could release in it. Moved 2 open item(s) to Release 2027-01-08." ]]' \
     "$rc" "$(desc "$w" 10)" "$(desc "$w" 8)" "$URL"
 check 'and every open item lands in Release 2027-01-08' bash -c '[[ $(item_ms "$0" 250) == 9 && $(item_ms "$0" 274) == 9 ]]' "$w"
+w=$(world late-drafts)
+edit "$w" milestones.json '. + [{"number": 10, "title": "Release 2026-12-11", "state": "open", "description": "Two weeks ago."}]'
+edit "$w" releases.json '[range(40) | {tag_name: "v1.2.\(.)", published_at: null, draft: true}] + .'
+run "$w" FRIDAY=2026-12-25 CLOSE_UNTIL=2026-12-18 DECISION=skip REASON='no run could release' -- --now '2026-12-24 20:41'
+check '40 newer drafts: a week closed late still finds its release (one page of 100)' bash -c \
+    '[[ $0 == 0 && $1 == *"Released v1.1.2: $2/releases/tag/v1.1.2."* ]]' "$rc" "$(desc "$w" 10)" "$URL"
 check 'the holiday week gets no milestone' bash -c '[[ $(titles "$0") != *2026-12-25* && $(titles "$0") != *2027-01-01* ]]' "$w"
 w=$(world late-done)
 edit "$w" releases.json '[{"tag_name": "v1.1.3", "published_at": "2026-12-18T14:10:00Z", "draft": false}] + .'

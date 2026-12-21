@@ -208,10 +208,11 @@ visible=0 unlinked=0 unreleased=0 prs='[]' blockers='' lint='' e2e='' failed_run
 set_decision() { decision=$1; reason=$2; }
 
 # --- the releases published lately: tag and time. Only vX.Y.Z tags count: a release such as
-# v1.2.0-rc1 is no weekly release, and the milestones job takes `version` as X.Y.Z.
+# v1.2.0-rc1 is no weekly release, and the milestones job takes `version` as X.Y.Z. One page of the
+# newest 100 (drafts and other tags take room in it too): about two years of weekly releases.
 releases=''
 if [[ $mode != manual ]]; then
-    releases=$(api "repos/$REPO/releases?per_page=30" --jq '.[] | select((.draft | not)
+    releases=$(api "repos/$REPO/releases?per_page=100" --jq '.[] | select((.draft | not)
         and (.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))) | [.tag_name, .published_at] | @tsv')
 fi
 released_in() {   # released_in FRIDAY: the newest release published in that Friday's window, if any
