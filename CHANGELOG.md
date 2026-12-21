@@ -5,6 +5,11 @@ Highlights of each release. The full list of merged pull requests is in each
 
 ## [Unreleased]
 
+- Fix: the audit read `pwquality.conf` before `pwquality.conf.d/*.conf`, the opposite of libpwquality, so a `minlen`
+  or `dictcheck` line in a `.d` file hid the one in the main file. `acc.password_policy` could FAIL on a server that
+  enforces 12 characters, or PASS on one that accepts 8. The audit now reads the `.d` files first and the main file
+  last, so the main file wins (issue #293).
+
 ## [1.1.2] - 2026-12-12
 
 - Fix: the `EXTRA_PORTS` example (`"8000/tcp 5432/tcp"` in `server-prep.conf.example`, `8000/tcp` in the `--validate`

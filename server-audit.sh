@@ -1683,6 +1683,16 @@ fi
 # ----------------------------------------------------------------------------
 # Accounts & authentication
 # ----------------------------------------------------------------------------
+# pwquality_value KEY ROOT: prints the value libpwquality uses for KEY, from the files under ROOT ("" for this
+# server). libpwquality reads pwquality.conf.d/*.conf first (in name order) and pwquality.conf last, and the last
+# line that sets KEY wins, so a value in the main file beats one in a .d file. Prints nothing when no file sets
+# KEY. Options on the PAM line (pam_pwquality.so minlen=8) win over both files and are not read here.
+# Test: tests/pwquality-order.sh.
+pwquality_value() {
+    grep -hE "^[[:space:]]*$1[[:space:]]*=" "$2"/etc/security/pwquality.conf.d/*.conf "$2"/etc/security/pwquality.conf /dev/null 2>/dev/null \
+        | tail -n 1 | cut -d= -f2 | tr -d '[:space:]'
+}
+
 section accounts "Accounts & authentication"
 
 # step: auth
@@ -1697,8 +1707,7 @@ else
         'Add Defaults logfile="/var/log/sudo.log" to /etc/sudoers (visudo)'
 fi
 
-MINLEN=$(cat /etc/security/pwquality.conf /etc/security/pwquality.conf.d/*.conf 2>/dev/null \
-    | grep -E '^[[:space:]]*minlen[[:space:]]*=' | tail -1 | cut -d= -f2 | tr -d '[:space:]')
+MINLEN=$(pwquality_value minlen "")
 PAM_PWQ=0; grep -qs 'pam_pwquality' /etc/pam.d/common-password && PAM_PWQ=1
 if [[ -z "$MINLEN" ]]; then
     result acc.password_policy FAIL "Password policy" "No minlen in pwquality.conf - weak passwords accepted" \
@@ -1716,8 +1725,7 @@ fi
 if [[ $PAM_PWQ -eq 1 ]]; then
     if [[ -f /var/cache/cracklib/cracklib_dict.pwd ]]; then
         result acc.password_dict PASS "Password dictionary" "cracklib dictionary present: password changes work"
-    elif cat /etc/security/pwquality.conf /etc/security/pwquality.conf.d/*.conf 2>/dev/null \
-            | grep -qE '^[[:space:]]*dictcheck[[:space:]]*=[[:space:]]*0'; then
+    elif [[ $(pwquality_value dictcheck "") == 0 ]]; then
         result acc.password_dict INFO "Password dictionary" "cracklib dictionary missing, dictionary check off (dictcheck = 0)" \
             "apt install --reinstall cracklib-runtime && update-cracklib"
     else
