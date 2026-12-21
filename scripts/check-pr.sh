@@ -13,10 +13,11 @@
 #   "lint.yml, release.yml, scripts/check.sh: ...". It becomes the release note line.
 # - labels: at least one of the release-notes labels of .github/release.yml (RELEASE_LABELS below).
 # - changelog: a pull request that changes server-*.sh at the repo root, server-prep.conf.example or a
-#   file under extras/ (added, modified, removed or renamed, old name included) adds a non-blank line
-#   under ## [Unreleased] in CHANGELOG.md, unless it has the skip-changelog label. Only lines the head
-#   has and the merge base had not count: a line under another version, or one already there when the
-#   branch was opened (before a release moved it), does not.
+#   file under extras/ (added, modified, removed or renamed, old name included) adds a line under
+#   ## [Unreleased] in CHANGELOG.md that is neither blank nor a heading (### Fixed alone does not count),
+#   unless it has the skip-changelog label. Only lines the head has and the merge base had not count: a
+#   line under another version, or one already there when the branch was opened (before a release moved
+#   it), does not.
 #
 # With --pr it reads the live labels, so a label added after the pull request was opened counts on the
 # next run, and compares CHANGELOG.md at the merge base (GitHub's compare API, three dots) and at the
@@ -98,7 +99,7 @@ unreleased_section() {   # reads CHANGELOG.md on stdin, prints the lines under #
     awk '/^## \[/ { if (found) exit; found = ($0 ~ /^## \[Unreleased\]/); next } found'
 }
 
-changelog_added() {   # changelog_added BASE_TEXT HEAD_TEXT: true when the head adds a non-blank line under ## [Unreleased]
+changelog_added() {   # changelog_added BASE_TEXT HEAD_TEXT: true when the head adds a line under ## [Unreleased], not blank, not a heading
     local base="$1" head="$2" added
     if ! grep -q '^## \[Unreleased\]' <<<"$head"; then
         printf 'note: CHANGELOG.md has no ## [Unreleased] heading: put it back above the first version\n'
@@ -106,7 +107,9 @@ changelog_added() {   # changelog_added BASE_TEXT HEAD_TEXT: true when the head 
     fi
     # diff exits 1 when the sections differ: keep its output, never its status, under pipefail.
     added="$(diff <(unreleased_section <<<"$base") <(unreleased_section <<<"$head"))"
-    grep -q '^> .*[^[:space:]]' <<<"$added"
+    # A heading such as ### Fixed is not a changelog line: an added line counts from its first
+    # character that is not a space, when that is not a #.
+    grep -q '^> [[:space:]]*[^[:space:]#]' <<<"$added"
 }
 
 # --- Options -------------------------------------------------------------------------------------

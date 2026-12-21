@@ -94,6 +94,8 @@ changelog added.md '- A new line.' ''
 # Blank lines and a line of spaces under [Unreleased]: no line added.
 sed 's/^## \[Unreleased\]$/## [Unreleased]\n\n  \n/' "$tmp/base.md" > "$tmp/blank.md"
 changelog released.md '' '- A line under the old version.'
+changelog heading.md '### Fixed' ''
+changelog heading-plus.md $'### Fixed\n\n- A new line.' ''
 changelog moved-base.md '- A line the release moved.' ''
 changelog moved-head.md '- A line the release moved.' ''
 changelog moved-plus.md $'- A line the release moved.\n- A new line.' ''
@@ -119,6 +121,12 @@ expect 'a line added under [Unreleased] passes' 0 'ok: changelog: a line under #
     'PR hygiene: 3 checks pass' -- --title 'server-prep.sh: x' --label enhancement --files "$tmp/f-cl" "${opts[@]}"
 mapfile -t opts < <(with_cl base.md blank.md)
 expect 'only a blank line added fails' 1 "fail: changelog: this pull request changes server-prep.sh: $CHANGELOG_HINT" -- \
+    --title 'server-prep.sh: x' --label enhancement --files "$tmp/f-cl" "${opts[@]}"
+mapfile -t opts < <(with_cl base.md heading.md)
+expect 'only a heading added (### Fixed) fails' 1 "fail: changelog: this pull request changes server-prep.sh: $CHANGELOG_HINT" -- \
+    --title 'server-prep.sh: x' --label enhancement --files "$tmp/f-cl" "${opts[@]}"
+mapfile -t opts < <(with_cl base.md heading-plus.md)
+expect 'a heading and a line under it pass' 0 'ok: changelog: a line under ## [Unreleased]' -- \
     --title 'server-prep.sh: x' --label enhancement --files "$tmp/f-cl" "${opts[@]}"
 mapfile -t opts < <(with_cl base.md released.md)
 expect 'a line added under [1.0.0] fails' 1 "fail: changelog: this pull request changes server-prep.sh: $CHANGELOG_HINT" -- \
