@@ -144,6 +144,17 @@ expect 'a head without an [Unreleased] heading fails' 1 'CHANGELOG.md has no ## 
     --title 'server-prep.sh: x' --label enhancement --files "$tmp/f-cl" "${opts[@]}"
 expect 'CHANGELOG.md among the files without its copies is a wrong option' 2 'needs --changelog-base' -- \
     --title 'server-prep.sh: x' --label enhancement --files "$tmp/f-cl"
+# That wrong option exits before any result line.
+out="$(GITHUB_ACTIONS="" bash "$CHECK" --title 'server-prep.sh: x' --label enhancement --files "$tmp/f-cl" 2>/dev/null)"
+if [[ -n "$out" ]]; then
+    printf 'not ok: the wrong option without the CHANGELOG.md copies prints result lines first:\n%s\n' "$(sed 's/^/  | /' <<<"$out")"
+    exit 1
+fi
+printf 'ok: the wrong option without the CHANGELOG.md copies comes before any result line\n'
+expect 'CHANGELOG.md among the files with the skip-changelog label needs no copy' 0 'ok: changelog: skip-changelog label' -- \
+    --title 'server-prep.sh: x' --label enhancement --label skip-changelog --files "$tmp/f-cl"
+expect 'CHANGELOG.md alone (no path needs a line) needs no copy' 0 'ok: changelog: not needed' -- \
+    --title 'docs: x' --label documentation --files "$(files f-cl-only CHANGELOG.md docs/x.md)"
 
 for p in server-audit.sh server-preconfig.sh server-prep.conf.example extras/github-runners/x.sh; do
     expect "$p needs a line" 1 "fail: changelog: this pull request changes $p: $CHANGELOG_HINT" -- \

@@ -199,6 +199,19 @@ has_label() {   # has_label NAME: true when the pull request has that label
     return 1
 }
 
+need=()
+has_changelog=0
+for f in "${files[@]}"; do
+    needs_changelog "$f" && need+=("$f")
+    [[ "$f" == CHANGELOG.md ]] && has_changelog=1
+done
+# Offline, the changelog check reads the two CHANGELOG.md copies when it runs (a path needs a line, no
+# skip-changelog label) and CHANGELOG.md is among the files: without them it is a wrong option, found
+# here, before any result line. GitHub never truncates an offline list, so the check runs only then.
+if (( ! have_pr && has_changelog && ${#need[@]} )) && ! has_label skip-changelog && [[ -z "$cl_base" ]]; then
+    wrong "this check needs --changelog-base and --changelog-head: CHANGELOG.md is among the changed files"
+fi
+
 failed=0
 errors=()
 check_failed() {   # check_failed MESSAGE: counts a failed check; MESSAGE (the script's own words) goes to ::error
@@ -234,12 +247,6 @@ fi
 
 # --- Changelog -----------------------------------------------------------------------------------
 
-need=()
-has_changelog=0
-for f in "${files[@]}"; do
-    needs_changelog "$f" && need+=("$f")
-    [[ "$f" == CHANGELOG.md ]] && has_changelog=1
-done
 truncated=0
 if (( listed < changed )); then
     truncated=1
@@ -274,7 +281,6 @@ else
                 "repos/{owner}/{repo}/contents/CHANGELOG.md?ref=$head_sha")" \
                 || fail "cannot read CHANGELOG.md at the head $head_sha"
         else
-            [[ -n "$cl_base" ]] || wrong "this check needs --changelog-base and --changelog-head: CHANGELOG.md is among the changed files"
             [[ -f "$cl_base" && -r "$cl_base" ]] || fail "cannot read $cl_base"
             [[ -f "$cl_head" && -r "$cl_head" ]] || fail "cannot read $cl_head"
             base_text="$(cat "$cl_base")" || fail "cannot read $cl_base"
