@@ -439,8 +439,7 @@ sed 's/^          - "server-prep.sh"$/          - server-prep.sh/' "$LABELER" > 
 labeler_broken 'an unquoted glob' "$tmp/labeler-glob.yml" 'want a comment, a blank line'
 sed 's/any-glob-to-any-file:/any-glob-to-all-files:/' "$LABELER" > "$tmp/labeler-key.yml"
 labeler_broken 'another matcher than any-glob-to-any-file' "$tmp/labeler-key.yml" 'want a comment, a blank line'
-{ cat "$LABELER"; printf '%s\n' '' '"area: site":' '  - changed-files:' '      - any-glob-to-any-file:'; } \
-    > "$tmp/labeler-noglob.yml"
+sed '/^          - "site\/\*\*"$/d' "$LABELER" > "$tmp/labeler-noglob.yml"
 labeler_broken 'a labeler label without a glob' "$tmp/labeler-noglob.yml" 'label "area: site" has no glob'
 
 printf 'ok: the pull request hygiene checks and .github/labeler.yml\n'

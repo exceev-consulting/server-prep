@@ -10,11 +10,15 @@
 # - Quote every value: the names hold ": " and some globs start with *. tests/check-pr.sh reads this
 #   file with a strict reader: comments, blank lines, and the four line shapes below.
 # - The globs match dot folders too (.github/, .claude/): the labeler's dot input is on by default.
+# - Beyond the list of #41, the other paths go to the area that their label's description in
+#   .github/labels.yml points to (server-prep.conf.example to prep, wiki/ to community, site/ to
+#   site...). Today only LICENSE, .editorconfig, .gitignore and .github/assets/ get no area label.
 
 "area: prep":
   - changed-files:
       - any-glob-to-any-file:
           - "server-prep.sh"
+          - "server-prep.conf.example"
 
 "area: audit":
   - changed-files:
@@ -38,6 +42,11 @@
           - ".github/workflows/**"
           - "scripts/**"
           - "tests/**"
+          - ".github/*.yml"
+          - ".gitleaks.toml"
+          - ".markdownlint-cli2.yaml"
+          - ".yamllint.yml"
+          - "lychee.toml"
 
 "area: agents":
   - changed-files:
@@ -46,6 +55,10 @@
           - "CLAUDE.md"
           - ".claude/**"
           - ".agents/**"
+          - ".codex/**"
+          - ".github/AGENTS.md"
+          - ".github/CLAUDE.md"
+          - "CLAUDE.local.md.example"
 
 "area: extras":
   - changed-files:
@@ -56,3 +69,12 @@
   - changed-files:
       - any-glob-to-any-file:
           - ".github/ISSUE_TEMPLATE/**"
+          - ".github/DISCUSSION_TEMPLATE/**"
+          - ".github/pull_request_template.md"
+          - ".github/CODEOWNERS"
+          - "wiki/**"
+
+"area: site":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "site/**"
