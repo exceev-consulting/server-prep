@@ -100,16 +100,19 @@ unreleased_section() {   # reads CHANGELOG.md on stdin, prints the lines under #
 }
 
 changelog_added() {   # changelog_added BASE_TEXT HEAD_TEXT: true when the head adds a line under ## [Unreleased], not blank, not a heading
-    local base="$1" head="$2" added
+    local base="$1" head="$2" added lines
     if ! grep -q '^## \[Unreleased\]' <<<"$head"; then
         printf 'note: CHANGELOG.md has no ## [Unreleased] heading: put it back above the first version\n'
         return 1
     fi
     # diff exits 1 when the sections differ: keep its output, never its status, under pipefail.
     added="$(diff <(unreleased_section <<<"$base") <(unreleased_section <<<"$head"))"
-    # A heading such as ### Fixed is not a changelog line: an added line counts from its first
-    # character that is not a space, when that is not a #.
-    grep -q '^> [[:space:]]*[^[:space:]#]' <<<"$added"
+    # A heading such as ### Fixed is not a changelog line: an added line counts when it is neither
+    # blank nor a Markdown heading (one to six # then a space or the end of the line), so a line that
+    # starts with an issue reference (#123: ...) counts. Two greps on a variable, not a pipe: under
+    # pipefail, grep -q could end the first grep with SIGPIPE and fail a line that counts.
+    lines="$(grep -Ev '^> [[:space:]]*#{1,6}([[:space:]]|$)' <<<"$added")"
+    grep -q '^> [[:space:]]*[^[:space:]]' <<<"$lines"
 }
 
 # --- Options -------------------------------------------------------------------------------------

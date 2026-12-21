@@ -96,6 +96,8 @@ sed 's/^## \[Unreleased\]$/## [Unreleased]\n\n  \n/' "$tmp/base.md" > "$tmp/blan
 changelog released.md '' '- A line under the old version.'
 changelog heading.md '### Fixed' ''
 changelog heading-plus.md $'### Fixed\n\n- A new line.' ''
+changelog heading-empty.md '#' ''
+changelog issue-ref.md '#123: a line that starts with an issue reference.' ''
 changelog moved-base.md '- A line the release moved.' ''
 changelog moved-head.md '- A line the release moved.' ''
 changelog moved-plus.md $'- A line the release moved.\n- A new line.' ''
@@ -127,6 +129,12 @@ expect 'only a heading added (### Fixed) fails' 1 "fail: changelog: this pull re
     --title 'server-prep.sh: x' --label enhancement --files "$tmp/f-cl" "${opts[@]}"
 mapfile -t opts < <(with_cl base.md heading-plus.md)
 expect 'a heading and a line under it pass' 0 'ok: changelog: a line under ## [Unreleased]' -- \
+    --title 'server-prep.sh: x' --label enhancement --files "$tmp/f-cl" "${opts[@]}"
+mapfile -t opts < <(with_cl base.md heading-empty.md)
+expect 'only an empty heading added (#) fails' 1 "fail: changelog: this pull request changes server-prep.sh: $CHANGELOG_HINT" -- \
+    --title 'server-prep.sh: x' --label enhancement --files "$tmp/f-cl" "${opts[@]}"
+mapfile -t opts < <(with_cl base.md issue-ref.md)
+expect 'a line that starts with an issue reference (#123: ...) passes' 0 'ok: changelog: a line under ## [Unreleased]' -- \
     --title 'server-prep.sh: x' --label enhancement --files "$tmp/f-cl" "${opts[@]}"
 mapfile -t opts < <(with_cl base.md released.md)
 expect 'a line added under [1.0.0] fails' 1 "fail: changelog: this pull request changes server-prep.sh: $CHANGELOG_HINT" -- \
