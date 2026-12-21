@@ -2,7 +2,7 @@
 # (v5 or later: changed-files and any-glob-to-any-file).
 #
 # - The labeler workflow of #41 (pull_request_target, no checkout) reads this file from the base
-#   branch, so a change here applies to the pull requests opened after its merge.
+#   branch at each event, so a change here applies to every pull request from its next event on.
 # - Every label here must exist, with the same name, in .github/labels.yml: tests/check-pr.sh checks
 #   it (CI runs it through tests/exit-status.sh).
 # - The workflow keeps sync-labels off: labels are only added, never removed, so a label set by hand
