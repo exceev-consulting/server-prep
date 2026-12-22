@@ -164,7 +164,10 @@ if (( have_pr )); then
         command -v "$tool" >/dev/null || fail "$tool not found"
     done
     pr_json="$(gh api "repos/{owner}/{repo}/pulls/$pr")" || fail "cannot read pull request #$pr"
-    title="$(jq -er '.title | strings' <<<"$pr_json")" || fail "cannot read the title of pull request #$pr"
+    # $(...) drops the line breaks at the end: the x after the title keeps them, so the title check sees
+    # a title that ends with one, as it does with --title.
+    title="$(jq -ej '.title | strings | . + "x"' <<<"$pr_json")" || fail "cannot read the title of pull request #$pr"
+    title="${title%x}"
     label_text="$(jq -r '.labels[] | .name | strings' <<<"$pr_json")" || fail "cannot read the labels of pull request #$pr"
     if [[ -n "$label_text" ]]; then
         mapfile -t labels <<<"$label_text"

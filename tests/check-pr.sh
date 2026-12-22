@@ -322,6 +322,10 @@ EOF
     pr_json 'docs: fix a link' '["documentation"]' 1
     pr_case 'of docs alone passes without reading CHANGELOG.md' 0 pages-docs.json base.md base.md added.md \
         'ok: changelog: not needed'
+    # $(...) would drop a line break at the end of the title: it fails as one in the middle does.
+    pr_json $'docs: fix a link\n' '["documentation"]' 1
+    pr_case 'of a title that ends with a line break fails' 1 pages-docs.json base.md base.md added.md \
+        "fail: title \"docs: fix a link \": $TITLE_CNTRL"
 
     pr_json 'server-prep.sh: add vim' '["enhancement"]' 3
     FAKE_FAIL_REF="$HEAD" pr_case 'that cannot read CHANGELOG.md exits 1' 1 pages-cl.json base.md base.md added.md \
