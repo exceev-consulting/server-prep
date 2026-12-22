@@ -288,10 +288,12 @@ else
             merge_base="$(jq -er '.merge_base_commit.sha | strings' <<<"$compare")" \
                 || fail "cannot read the merge base of pull request #$pr"
             [[ "$merge_base" =~ ^[0-9a-f]{40,64}$ ]] || fail "cannot read the merge base of pull request #$pr: not a SHA"
-            base_text="$(gh api -H 'Accept: application/vnd.github.raw+json' \
+            # vnd.github.raw, not raw+json: GitHub answers with the type asked for, and gh parses a +json answer as
+            # JSON when it colours its output (a terminal, CLICOLOR_FORCE=1, GH_FORCE_TTY=1), so it failed on '#'.
+            base_text="$(gh api -H 'Accept: application/vnd.github.raw' \
                 "repos/{owner}/{repo}/contents/CHANGELOG.md?ref=$merge_base")" \
                 || fail "cannot read CHANGELOG.md at the merge base $merge_base"
-            head_text="$(gh api -H 'Accept: application/vnd.github.raw+json' \
+            head_text="$(gh api -H 'Accept: application/vnd.github.raw' \
                 "repos/{owner}/{repo}/contents/CHANGELOG.md?ref=$head_sha")" \
                 || fail "cannot read CHANGELOG.md at the head $head_sha"
         else

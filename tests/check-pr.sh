@@ -250,7 +250,7 @@ else
     # instead of the merge base would read it.
     cat > "$tmp/bin/gh" <<'EOF'
 #!/usr/bin/env bash
-raw='api -H Accept: application/vnd.github.raw+json repos/{owner}/{repo}/contents/CHANGELOG.md?ref='
+raw='api -H Accept: application/vnd.github.raw repos/{owner}/{repo}/contents/CHANGELOG.md?ref='
 case "$*" in
     'api repos/{owner}/{repo}/pulls/7') cat "$FAKE_PR" ;;
     'api --paginate repos/{owner}/{repo}/pulls/7/files?per_page=100') cat "$FAKE_FILES" ;;
