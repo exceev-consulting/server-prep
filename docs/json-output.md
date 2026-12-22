@@ -117,11 +117,13 @@ score = (pass*100 + warn*50) / (pass + warn + fail)
 |---|---|
 | `0` | no FAIL |
 | `1` | at least one FAIL |
-| `2` | usage error: an unknown option. The help goes to stderr |
+| `2` | usage error: an unknown option, or an option without its value. Nothing is checked and no file is written |
 
 - `--help` exits 0.
-- An option without its value, such as `--json` as the last argument, stops with bash's `unbound variable` error and
-  exits 1, not 2.
+- An unknown option also prints the help on stderr.
+- `--out`, `--txt`, `--md`, `--json` and `--tsv` need a value that does not start with `-`. Without one, as in `--json`
+  as the last argument or `--json --no-network`, the audit says `--json needs a value (see --help)` on stderr and exits
+  2. For a file whose name starts with `-`, write `./-name`.
 
 ### Partial results and public IP
 
