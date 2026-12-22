@@ -76,12 +76,13 @@ Run as root for complete results (sshd -T, firewall, shadow, docker...).
 EOF
 }
 
-# need_value OPTION ARGC NEXT: exit 2 when OPTION is the last argument or another option follows it.
-# Without it, `--json --no-network` wrote the JSON to a file named --no-network and still used the network,
-# and `--json` alone stopped on an unbound variable with exit 1, the code of a failed check (issue #292).
+# need_value OPTION ARGC NEXT: exit 2 when OPTION is the last argument, its value is empty or another option
+# follows it. Without it, `--json --no-network` wrote the JSON to a file named --no-network and still used the
+# network, and `--json` alone stopped on an unbound variable with exit 1, the code of a failed check (issue #292).
+# No option here means anything when empty: `--out ""` wrote the text report to /, and `--json ""` wrote no JSON.
 # A file whose name starts with - is still reachable as ./-name.
 need_value() {
-    if [[ $2 -lt 2 || $3 == -* ]]; then
+    if [[ $2 -lt 2 || -z $3 || $3 == -* ]]; then
         echo "$1 needs a value (see --help)" >&2
         exit 2
     fi

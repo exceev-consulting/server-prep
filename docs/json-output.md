@@ -121,9 +121,9 @@ score = (pass*100 + warn*50) / (pass + warn + fail)
 
 - `--help` exits 0.
 - An unknown option also prints the help on stderr.
-- `--out`, `--txt`, `--md`, `--json` and `--tsv` need a value that does not start with `-`. Without one, as in `--json`
-  as the last argument or `--json --no-network`, the audit says `--json needs a value (see --help)` on stderr and exits
-  2. For a file whose name starts with `-`, write `./-name`.
+- `--out`, `--txt`, `--md`, `--json` and `--tsv` need a value that is not empty and does not start with `-`. Without
+  one, as in `--json` as the last argument, `--json ""` or `--json --no-network`, the audit says
+  `--json needs a value (see --help)` on stderr and exits 2. For a file whose name starts with `-`, write `./-name`.
 
 ### Partial results and public IP
 

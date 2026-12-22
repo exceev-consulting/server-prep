@@ -10,7 +10,7 @@ Highlights of each release. The full list of merged pull requests is in each
   changes, and `./server-audit.sh --json --no-network` wrote the JSON to a file named `--no-network` and still used the
   network. `--json` as the last argument stopped with exit code 1, the code of a failed check. Both scripts now say
   `--github-keys needs a value (see --help)` (or the option concerned) and exit 2 before doing anything when the value
-  is missing or starts with `-`.
+  is missing or starts with `-`. The audit also refuses an empty value: `--out ""` wrote the text report to `/`.
 
 ## [1.1.2] - 2026-12-12
 

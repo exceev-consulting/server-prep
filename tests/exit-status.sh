@@ -48,6 +48,10 @@ for opt in --out --txt --md --json --tsv; do
 done
 expect_no_value server-audit.sh --json --no-network --no-txt --quiet --json --no-network
 expect_no_value server-audit.sh --tsv --no-network --no-txt --quiet --tsv --quiet
+# An empty value is refused too: --out "" wrote the text report to /. --no-txt comes first: a regression writes nothing.
+for opt in --out --txt --md --json --tsv; do
+    expect_no_value server-audit.sh "$opt" --no-network --no-txt --quiet "$opt" ""
+done
 if [[ -n "$(ls -A "$tmp/no-value")" ]]; then
     printf 'not ok: server-audit.sh wrote a file although an option had no value: %s\n' "$(ls -A "$tmp/no-value")"
     exit 1
