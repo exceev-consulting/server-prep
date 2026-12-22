@@ -17,6 +17,7 @@ LABELS="$SCRIPT_DIR/.github/labels.yml"
 LABELER="$SCRIPT_DIR/.github/labeler.yml"
 TITLE_FORM='<script or area>: <what changes>'
 TITLE_EXAMPLE='"server-audit.sh: detect Openship"'
+TITLE_CNTRL='keep it on one line, with no tab or other control character'
 LABEL_HINT='add one of these labels: security, enhancement, bug, documentation, skip-changelog'
 CHANGELOG_HINT='add a line under ## [Unreleased] in CHANGELOG.md, or the skip-changelog label'
 tmp="$(mktemp -d)"
@@ -60,13 +61,20 @@ files() {   # files NAME PATH...: writes the changed paths to $tmp/NAME and prin
 
 for t in 'server-prep.sh: add vim' 'server-audit.sh: detect Openship' 'firewall: keep the old rules' \
     'docs: fix a link' 'lint.yml, release.yml, scripts/check.sh: run check.sh' 'release: v1.2.3' \
-    'ci: bump actions/checkout from 7.0.0 to 7.0.1' '.claude/settings.json, .claude/hooks: guard Bash'; do
+    'ci: bump actions/checkout from 7.0.0 to 7.0.1' '.claude/settings.json, .claude/hooks: guard Bash' \
+    'docs: café — naïve'; do
     expect "title \"$t\" passes" 0 "ok: title \"$t\"" 'PR hygiene: 3 checks pass' -- --title "$t" --label enhancement
 done
 for t in 'Update stuff' 'fix(cloudflared): keep the token off sudo' 'build(deps): bump x' 'Revert "docs: x"' \
     'docs:no space' 'docs: ' 'docs:  ' 'docs:  x' 'docs,scripts: x' ' docs: x'; do
     expect "title \"$t\" fails and shows the form" 1 "fail: title \"$t\"" "$TITLE_FORM" "$TITLE_EXAMPLE" \
         'PR hygiene: 1 of 3 checks fail' -- --title "$t" --label enhancement
+done
+# A title set through the API can hold a line break, a carriage return or a tab: each one fails, and the
+# title is shown with a space in its place.
+for t in $'docs: x\ny' $'docs: x\r' $'docs: x\ty' $'docs: x\x7f' $'docs:\tx'; do
+    expect "title $(printf '%q' "$t") fails and says to keep it on one line" 1 "fail: title \"${t//[[:cntrl:]]/ }\"" \
+        "$TITLE_CNTRL" "$TITLE_FORM" 'PR hygiene: 1 of 3 checks fail' -- --title "$t" --label enhancement
 done
 
 # --- (2) Labels ----------------------------------------------------------------------------------

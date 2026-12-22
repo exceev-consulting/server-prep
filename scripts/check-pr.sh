@@ -10,7 +10,8 @@
 # Three checks, one result line each (ok: or fail:), then "PR hygiene: 3 checks pass" or
 # "PR hygiene: N of 3 checks fail":
 # - title: <script or area>: <what changes>, for example "server-audit.sh: detect Openship" or
-#   "lint.yml, release.yml, scripts/check.sh: ...". It becomes the release note line.
+#   "lint.yml, release.yml, scripts/check.sh: ...", on one line with no control character (a title set
+#   through the API can hold a line break or a tab). It becomes the release note line.
 # - labels: at least one of the release-notes labels of .github/release.yml (RELEASE_LABELS below).
 # - changelog: a pull request that changes server-*.sh at the repo root, server-prep.conf.example or a
 #   file under extras/ (added, modified, removed or renamed, old name included) adds a line under
@@ -42,8 +43,10 @@ export LC_ALL=C
 # this line is the same as the one in tests/labels.sh.
 RELEASE_LABELS=(security enhancement bug documentation skip-changelog)
 # After ": ", the text starts with a character that is not a space, so "docs:  " (spaces only) fails.
+# The regex alone lets a line break through (. matches it), so the check also refuses control characters.
 TITLE_RE='^[A-Za-z0-9._/-]+(, [A-Za-z0-9._/-]+)*: [^[:space:]].*'
 TITLE_HINT='write it as <script or area>: <what changes>, for example "server-audit.sh: detect Openship" or "docs: fix a link"'
+TITLE_CNTRL_HINT="keep it on one line, with no tab or other control character, and $TITLE_HINT"
 CHANGELOG_HINT='add a line under ## [Unreleased] in CHANGELOG.md, or the skip-changelog label'
 
 usage() {
@@ -226,11 +229,15 @@ check_failed() {   # check_failed MESSAGE: counts a failed check; MESSAGE (the s
 # --- Title ---------------------------------------------------------------------------------------
 
 shown="$(clean "$title")"
-if [[ $title =~ $TITLE_RE ]]; then
+# A line break or a tab would break the title's line in the release notes. Under LC_ALL=C, [[:cntrl:]]
+# holds only ASCII control characters: the bytes of a UTF-8 letter or dash never match it.
+if [[ $title =~ $TITLE_RE && $title != *[[:cntrl:]]* ]]; then
     printf 'ok: title "%s"\n' "$shown"
 else
-    printf 'fail: title "%s": %s\n' "$shown" "$TITLE_HINT"
-    check_failed "title: $TITLE_HINT"
+    hint="$TITLE_HINT"
+    [[ $title == *[[:cntrl:]]* ]] && hint="$TITLE_CNTRL_HINT"
+    printf 'fail: title "%s": %s\n' "$shown" "$hint"
+    check_failed "title: $hint"
 fi
 
 # --- Labels --------------------------------------------------------------------------------------
