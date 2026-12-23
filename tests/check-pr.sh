@@ -225,6 +225,11 @@ printf 'ok: without GITHUB_ACTIONS=true, no ::error line\n'
 expect 'no option exits 2' 2 'give --pr NUMBER' --
 expect '--pr abc exits 2' 2 'needs a pull request number' -- --pr abc
 expect '--pr without a value exits 2' 2 '--pr needs a value' -- --pr
+# An option right after one that takes a value is never taken as that value: --title --help took
+# "--help" as the title, and --files --help read a file named --help.
+for opt in --pr --title --label --files --changelog-base --changelog-head; do
+    expect "$opt followed by another option exits 2" 2 "$opt needs a value" -- --title 'docs: x' "$opt" --help
+done
 expect 'an unknown option exits 2' 2 'unknown option: --nope' -- --nope
 expect '--help exits 0' 0 'Usage:' -- --help
 expect '--pr with --title exits 2' 2 'not both' -- --pr 7 --title 'docs: x'

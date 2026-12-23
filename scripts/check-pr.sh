@@ -126,7 +126,11 @@ labels=()
 while (( $# )); do
     case "$1" in
         --pr|--title|--label|--files|--changelog-base|--changelog-head)
-            (( $# >= 2 )) || wrong "$1 needs a value"
+            # A value that starts with - is the next option, not a value: without this, "--title --label bug"
+            # took --label as the title. A file whose name starts with - is still reachable as ./-name.
+            if (( $# < 2 )) || [[ "$2" == -* ]]; then
+                wrong "$1 needs a value"
+            fi
             case "$1" in
                 --pr) pr="$2" have_pr=1 ;;
                 --title) title="$2" have_title=1 ;;
