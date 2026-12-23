@@ -65,7 +65,9 @@ for an agent or a script (section 3), and `--help` lists everything.
 
 `--hostname`, `--static-ip`, `--gateway`, `--iface`, `--user` and `--github-keys` each need a value right after them.
 When it is missing (`--github-keys --dry-run`), the script says `--github-keys needs a value (see --help)`, changes
-nothing and exits with code 2.
+nothing and exits with code 2. An empty value (`--hostname ""`) is still accepted: the script then does what it does
+without that option, so it asks, or takes the default with `--yes`. `server-audit.sh` is stricter: it refuses an empty
+value for its file options ([exit codes](docs/json-output.md#exit-codes)).
 
 ## 3. Read the result
 
