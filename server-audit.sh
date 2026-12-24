@@ -76,14 +76,26 @@ Run as root for complete results (sshd -T, firewall, shadow, docker...).
 EOF
 }
 
+# need_value OPTION ARGC NEXT: exit 2 when OPTION is the last argument, its value is empty or another option
+# follows it. Without it, `--json --no-network` wrote the JSON to a file named --no-network and still used the
+# network, and `--json` alone stopped on an unbound variable with exit 1, the code of a failed check (issue #292).
+# No option here means anything when empty: `--out ""` wrote the text report to /, and `--json ""` wrote no JSON.
+# A file whose name starts with - is still reachable as ./-name.
+need_value() {
+    if [[ $2 -lt 2 || -z $3 || $3 == -* ]]; then
+        echo "$1 needs a value (see --help)" >&2
+        exit 2
+    fi
+}
+
 NO_TXT=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --out) OUT_DIR="$2"; shift 2 ;;
-        --txt) TXT_OUT="$2"; shift 2 ;;
-        --md) MD_OUT="$2"; shift 2 ;;
-        --json) JSON_OUT="$2"; shift 2 ;;
-        --tsv) TSV_OUT="$2"; shift 2 ;;
+        --out) need_value "$1" $# "${2-}"; OUT_DIR="$2"; shift 2 ;;
+        --txt) need_value "$1" $# "${2-}"; TXT_OUT="$2"; shift 2 ;;
+        --md) need_value "$1" $# "${2-}"; MD_OUT="$2"; shift 2 ;;
+        --json) need_value "$1" $# "${2-}"; JSON_OUT="$2"; shift 2 ;;
+        --tsv) need_value "$1" $# "${2-}"; TSV_OUT="$2"; shift 2 ;;
         --no-txt) NO_TXT=1; shift ;;
         --quiet) QUIET=1; shift ;;
         --no-color) COLOR=0; shift ;;
@@ -509,13 +521,14 @@ if have apt-get; then
 fi
 
 # server-prep itself: a newer release, and whether it fixes a security problem. INFO unless it does.
+# The newest 100 releases, the most one call gives: with a release a week, about two years.
 PREP_INSTALLED=$(prep_installed_version)
 if [[ $NETWORK -eq 0 ]]; then
     result upd.server_prep INFO "server-prep release" "Release check skipped (--no-network)${PREP_INSTALLED:+. This server uses v$PREP_INSTALLED}"
 elif ! have curl || ! have jq; then
     result upd.server_prep INFO "server-prep release" "Release check needs curl and jq"
 elif RELEASES=$(curl -fsS -m 8 -H 'Accept: application/vnd.github+json' \
-        "https://api.github.com/repos/${PROJECT_URL#https://github.com/}/releases?per_page=20" 2>/dev/null); then
+        "https://api.github.com/repos/${PROJECT_URL#https://github.com/}/releases?per_page=100" 2>/dev/null); then
     IFS=$'\x1f' read -r rel_st rel_msg rel_fix < <(release_status "$PREP_INSTALLED" <<<"$RELEASES")
     case "${rel_st:-}" in
         WARN) result upd.server_prep WARN "server-prep release" "$rel_msg" "$rel_fix" ;;

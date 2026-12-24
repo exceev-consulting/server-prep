@@ -15,6 +15,9 @@ LABELS="$SCRIPT_DIR/.github/labels.yml"
 # skip-changelog. scripts/check-pr.sh accepts the same five as a pull request's release-notes label:
 # tests/check-pr.sh checks that its RELEASE_LABELS line is the same as this one.
 RELEASE_LABELS=(security enhancement bug documentation skip-changelog)
+# The release workflow reads these (scripts/release-plan.sh): breaking stops the weekly release (a
+# major one is a maintainer's run) and release-blocker holds it. .github/release.yml lists breaking.
+TRAIN_LABELS=(breaking release-blocker)
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
@@ -110,6 +113,12 @@ check_labels() {   # check_labels FILE: prints each problem; returns 1 on any
             bad=1
         fi
     done
+    for l in "${TRAIN_LABELS[@]}"; do
+        if ! grep -qxF -- "$l" <<<"$names"; then
+            printf 'not ok: label "%s" is missing: the release workflow reads it, never rename or remove it\n' "$l"
+            bad=1
+        fi
+    done
     # A second reader when one is there: what yq reads must be what this check read.
     if (( ! bad )) && command -v jq >/dev/null && command -v yq >/dev/null \
         && yq --version 2>&1 | grep -q mikefarah; then
@@ -166,7 +175,7 @@ edit_label() {   # edit_label NAME KEY LINE OUT: the repo file with the KEY line
         { print }' "$LABELS" > "$4"
 }
 
-for l in "${RELEASE_LABELS[@]}"; do
+for l in "${RELEASE_LABELS[@]}" "${TRAIN_LABELS[@]}"; do
     drop_label "$l" "$tmp/no-$l.yml"
     expect_broken "a file without $l" "$tmp/no-$l.yml" "label \"$l\" is missing"
 done

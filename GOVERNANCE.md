@@ -22,7 +22,9 @@ The current maintainers are listed in [.github/CODEOWNERS](.github/CODEOWNERS). 
 
 ## Releases
 
-Only maintainers release, through the release workflow. See [Releases (maintainers)](CONTRIBUTING.md#releases-maintainers).
+The release workflow releases `main` every Friday on its own: the weekly release train
+([ADR 0004](docs/decisions/0004-weekly-release-train.md)). Only maintainers hold it, skip a week, release by hand
+(a hotfix, a security fix, a major release) or force a release. See [Releases (maintainers)](CONTRIBUTING.md#releases-maintainers).
 
 Nobody pushes to `main`. Every change goes through a pull request.
 
