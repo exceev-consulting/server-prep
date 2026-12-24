@@ -745,6 +745,8 @@ bash "$SCRIPT_DIR/tests/audit-repo-keys.sh" || exit 1
 
 # ... and the skills check: .agents/skills links to .claude/skills for Codex, SKILL.md frontmatter (issue #33).
 bash "$SCRIPT_DIR/tests/skills-sync.sh" || exit 1
+# ... and the agent hooks of .claude/hooks: the Bash guard on blocked and allowed commands, the lint after a .sh edit (issue #36).
+bash "$SCRIPT_DIR/tests/claude-hooks.sh" || exit 1
 # ... and the JSON report test (issue #15).
 bash "$SCRIPT_DIR/tests/report-json.sh" || exit 1
 # ... and the rollback.sh that write_rollback writes (issue #71).
