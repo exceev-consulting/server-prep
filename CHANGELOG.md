@@ -5,6 +5,30 @@ Highlights of each release. The full list of merged pull requests is in each
 
 ## [Unreleased]
 
+- Security: server-prep now follows more of ANSSI's Linux hardening guide (BP-028 v2.0). A new page,
+  [docs/anssi-bp028.md](docs/anssi-bp028.md), goes through its 80 recommendations: what a step applies, what the
+  audit checks, and what server-prep leaves out on a Docker and Tailscale server and why (`ip_forward`, strict
+  `rp_filter`, `modules_disabled`, boot parameters, partitions, `umask` 0077, sudo `noexec`...).
+- Security: the sysctl step sets 9 more kernel values from ANSSI R9, R12 and R13: `perf_cpu_time_max_percent`,
+  `perf_event_max_sample_rate`, `accept_local`, `shared_media`, `route_localnet`, `arp_filter`, `ip_local_port_range`
+  and source routing refused for new IPv6 interfaces too. A new audit check, `kern.sysctl_anssi`, warns when one of
+  them, or another ANSSI value the step already set, has another value. On a server prepared earlier, run
+  `sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only sysctl --yes`.
+- Security: the auth step closes an idle bash prompt, on the console or over SSH, after `SESSION_TIMEOUT` seconds
+  (ANSSI R32). The default is 900 (15 minutes), also for a re-run from saved answers that have no `SESSION_TIMEOUT`;
+  `0` turns it off and removes the file. It sets `TMOUT` in `/etc/profile.d/server-prep-timeout.sh` for interactive
+  shells only and does not export it, so scripts, `ssh HOST CMD` and the panel's commands never time out. A running
+  command is never stopped. A new audit check, `acc.session_timeout`, warns when no file sets it.
+- Security: the auditd step also logs kernel module loads and unloads (`init_module`, `finit_module`,
+  `delete_module`, and `kmod`), commands an admin runs as root through `execveat`, and on x86_64 the same calls from
+  32-bit programs, which the 64-bit rules missed (ANSSI R33 and R73). Re-run the auditd step to load them.
+- The audit has 5 more ANSSI checks: `acc.service_accounts` (no system account has a login shell, R34),
+  `acc.sensitive_files` (password hashes, SSH host keys and sudoers closed to other users, R50), `acc.password_hash`
+  (yescrypt, or SHA-512 with 65536 rounds or more, R68), `kern.sticky_dirs` (folders that every user can write to
+  have the sticky bit, R54) and `kern.unowned_files` (files whose user or group does not exist, R53). The last three
+  need root. `acc.sensitive_files` and `acc.password_hash` can give FAIL, so a server that
+  passed before can now make the audit exit with 1.
+
 ## [1.1.2] - 2026-12-12
 
 - Fix: the `EXTRA_PORTS` example (`"8000/tcp 5432/tcp"` in `server-prep.conf.example`, `8000/tcp` in the `--validate`

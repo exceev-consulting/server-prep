@@ -1744,6 +1744,141 @@ if [[ $IS_ROOT -eq 1 ]]; then
     [[ -n "$NOPW" ]] && result acc.nopasswd INFO "Passwordless sudo" "NOPASSWD rules for: ${NOPW}"
 fi
 
+# The checks of ANSSI BP-028 below (docs/anssi-bp028.md maps every recommendation) read the files they are given, so
+# tests/audit-anssi.sh tries their matchers on sample files, with no root.
+
+# session_timeout_seconds FILE...: the TMOUT that a bash login shell gets from FILEs, given in the order they are read
+# (Debian's /etc/profile reads /etc/bash.bashrc, then /etc/profile.d/*.sh). Prints the number of the last line that sets
+# it (TMOUT=N, also after readonly, export or declare, after "(" or inside an if), 0 when that line sets no number, and
+# nothing when no FILE sets it. Text after a # is a comment. Used by acc.session_timeout (ANSSI BP-028 R32), the auth
+# step writes /etc/profile.d/server-prep-timeout.sh (session_timeout in server-prep.sh).
+session_timeout_seconds() {
+    local v
+    # "=" first, so a line that sets no number still counts as the last one
+    v=$(sed -nE 's/^([^#]*[[:space:];(&|])?TMOUT=["'\'']?([0-9]*).*$/=\2/p' "$@" 2>/dev/null | tail -n 1)
+    [[ -n $v ]] || return 0
+    v=${v#=}
+    printf '%s\n' "$((10#${v:-0}))"
+}
+
+# step: auth
+TMOUT_FILES=(/etc/profile /etc/bash.bashrc)
+for f in /etc/profile.d/*.sh; do
+    [[ -f $f ]] && TMOUT_FILES+=("$f")
+done
+TMOUT_SET=$(session_timeout_seconds "${TMOUT_FILES[@]}")
+if [[ ${TMOUT_SET:-0} != 0 ]]; then
+    result acc.session_timeout PASS "Idle session timeout" "An idle bash prompt (console or SSH) closes after ${TMOUT_SET} s (TMOUT)"
+elif grep -qsE "^SESSION_TIMEOUT=(0|\"0\"|'0')[[:space:]]*(#.*)?\$" /etc/server-prep/server-prep.conf; then
+    result acc.session_timeout INFO "Idle session timeout" "Idle shells stay open: SESSION_TIMEOUT=0 in the saved answers" \
+        "set SESSION_TIMEOUT=900 in /etc/server-prep/server-prep.conf, then run: sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only auth --yes"
+else
+    result acc.session_timeout WARN "Idle session timeout" "An idle console or SSH shell never closes${TMOUT_SET:+ (TMOUT=0)}" \
+        "sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only auth --yes (SESSION_TIMEOUT, 900 s by default)"
+fi
+
+# service_login_shells PASSWD [UID_MIN]: one line "USER SHELL" for each service account of PASSWD (an /etc/passwd file)
+# that has a shell to log in with (ANSSI BP-028 R34): UID 1 to UID_MIN-1 (1000) and nobody (65534). nologin and false
+# do not log in, nor the commands that Debian's sync account and other systems' halt and shutdown accounts run.
+# An empty shell field means /bin/sh.
+service_login_shells() {
+    awk -F: -v min="${2:-1000}" '
+        ($3 > 0 && $3 < min + 0) || $3 == 65534 {
+            s = $7
+            if (s == "") s = "/bin/sh"
+            if (s ~ /\/(nologin|false|sync|halt|shutdown)$/) next
+            print $1, s
+        }' "$1"
+}
+
+UID_MIN=$(awk '$1 == "UID_MIN" && $2 ~ /^[0-9]+$/ { v = $2 } END { print v }' /etc/login.defs 2>/dev/null)
+mapfile -t SVC_SHELLS < <(service_login_shells /etc/passwd "${UID_MIN:-1000}")
+if [[ ${#SVC_SHELLS[@]} -eq 0 ]]; then
+    result acc.service_accounts PASS "Service accounts" "No service account has a login shell"
+else
+    result acc.service_accounts WARN "Service accounts" "${#SVC_SHELLS[@]} service account(s) with a login shell: ${SVC_SHELLS[*]:0:8}" \
+        "sudo usermod -s /usr/sbin/nologin <account> (and sudo usermod -L <account>), unless people log in as it"
+fi
+
+# sensitive_file_modes [ROOT] [UID] [READERS]: one line "PATH MODE OWNER:GROUP" for each sensitive file under ROOT whose
+# owner or mode lets a user other than root read or change it (ANSSI BP-028 R50):
+# - the password hashes (/etc/shadow, /etc/gshadow and their - backups): owned by root, nothing for others, and the
+#   group may only read, when it is root or shadow (unix_chkpwd reads them as shadow);
+# - the SSH host private keys (/etc/ssh/ssh_host_*_key): owned by root, nothing for the group or others;
+# - /etc/sudoers and /etc/sudoers.d/*: owned by root, no write for the group or others.
+# A missing file or a symlink is skipped. UID (0) and READERS ("root shadow") let tests/audit-anssi.sh try it on its files.
+sensitive_file_modes() {
+    local root="${1:-}" uid="${2:-0}" readers=" ${3:-root shadow} " f m u owner grp o g bad
+    for f in "$root"/etc/shadow "$root"/etc/shadow- "$root"/etc/gshadow "$root"/etc/gshadow- \
+        "$root"/etc/ssh/ssh_host_*_key "$root"/etc/sudoers "$root"/etc/sudoers.d/*; do
+        [[ -f $f && ! -L $f ]] || continue
+        read -r m u owner grp < <(stat -c '%a %u %U %G' -- "$f" 2>/dev/null) || continue
+        [[ $m =~ ^[0-7]+$ ]] || continue
+        o=$(( 8#$m & 7 )); g=$(( (8#$m >> 3) & 7 )); bad=0
+        [[ $u == "$uid" ]] || bad=1
+        case $f in
+            */shadow | */shadow- | */gshadow | */gshadow-)
+                (( o != 0 || (g & 2) )) && bad=1
+                (( g & 4 )) && [[ $readers != *" $grp "* ]] && bad=1 ;;
+            */ssh_host_*_key) (( o != 0 || g != 0 )) && bad=1 ;;
+            *) (( (o & 2) || (g & 2) )) && bad=1 ;;
+        esac
+        [[ $bad -eq 1 ]] && printf '%s %s %s:%s\n' "${f#"$root"}" "$m" "$owner" "$grp"
+    done
+    return 0
+}
+
+mapfile -t SENSITIVE < <(sensitive_file_modes)
+if [[ ${#SENSITIVE[@]} -eq 0 ]]; then
+    result acc.sensitive_files PASS "Sensitive files" "Password hashes, SSH host keys and sudoers: owned by root, closed to other users"
+else
+    result acc.sensitive_files FAIL "Sensitive files" "${#SENSITIVE[@]} open to other users (path mode owner:group): ${SENSITIVE[*]:0:6}" \
+        "sudo chown root <file>, then sudo chmod 640 for /etc/shadow and /etc/gshadow (group shadow), 600 for an SSH host key, 440 for sudoers"
+fi
+
+# weak_password_hashes SHADOW: one line "USER SCHEME" for each account of SHADOW (an /etc/shadow file) whose password hash is
+# not one ANSSI BP-028 R68 asks for: yescrypt ($y$, $gy$), scrypt ($7$), bcrypt ($2a$, $2b$, $2y$), or SHA-512 ($6$) with
+# at least 65536 rounds. SCHEME is sha512-ROUNDS (5000 when the hash names none), sha256, md5, des, or the hash's $id$.
+# A field without a hash is skipped: empty (acc.empty_passwords) or locked (! or *, no password login).
+weak_password_hashes() {
+    awk -F: '
+        $2 == "" || $2 ~ /^[!*]/ { next }
+        {
+            h = $2
+            if (h ~ /^\$(y|gy|7|2a|2b|2y)\$/) next
+            if (h ~ /^\$6\$/) {
+                r = 5000
+                if (match(h, /^\$6\$rounds=[0-9]+\$/)) r = substr(h, 11, RLENGTH - 11) + 0
+                if (r >= 65536) next
+                print $1, "sha512-" r
+                next
+            }
+            if (h ~ /^\$5\$/) s = "sha256"
+            else if (h ~ /^\$1\$/) s = "md5"
+            else if (h ~ /^\$/) { split(h, p, "$"); s = "$" p[2] "$" }
+            else if (length(h) == 13) s = "des"
+            else s = "unknown"
+            print $1, s
+        }' "$1"
+}
+
+if [[ $IS_ROOT -eq 1 ]]; then
+    mapfile -t WEAK_HASHES < <(weak_password_hashes /etc/shadow)
+    WEAK_BROKEN=()
+    for e in "${WEAK_HASHES[@]}"; do
+        [[ ${e#* } == sha512-* || ${e#* } == sha256 ]] || WEAK_BROKEN+=("$e")
+    done
+    if [[ ${#WEAK_HASHES[@]} -eq 0 ]]; then
+        result acc.password_hash PASS "Password hashes" "Every password is stored with yescrypt, scrypt, bcrypt or SHA-512 (65536 rounds)"
+    elif [[ ${#WEAK_BROKEN[@]} -gt 0 ]]; then
+        result acc.password_hash FAIL "Password hashes" "${#WEAK_BROKEN[@]} password(s) stored with a broken hash (user scheme): ${WEAK_BROKEN[*]:0:6}" \
+            "sudo passwd <user> stores a new password with yescrypt; or lock it: sudo passwd -l <user>"
+    else
+        result acc.password_hash WARN "Password hashes" "${#WEAK_HASHES[@]} password(s) stored with an old hash (user scheme): ${WEAK_HASHES[*]:0:6}" \
+            "sudo passwd <user> stores a new password with yescrypt"
+    fi
+fi
+
 # ----------------------------------------------------------------------------
 # Kernel & system settings
 # ----------------------------------------------------------------------------
@@ -1770,24 +1905,69 @@ SYSCTL_EXPECT=(
     "fs.protected_symlinks 1"
     "fs.protected_hardlinks 1"
 )
-BAD=()
-for e in "${SYSCTL_EXPECT[@]}"; do
-    k=${e%% *}; want=${e#* }
-    v=$(sysctl -n "$k" 2>/dev/null) || continue
-    ok=0
-    if [[ "$want" == ">="* ]]; then
-        [[ "$v" =~ ^[0-9]+$ && $v -ge ${want#>=} ]] && ok=1
-    else
-        [[ "|$want|" == *"|$v|"* ]] && ok=1
-    fi
-    [[ $ok -eq 1 ]] || BAD+=("$k=$v")
-done
+# sysctl_off EXPECT...: one line KEY=VALUE for each EXPECT ("KEY WANT") whose live value is not WANT. WANT is a value,
+# "a|b" (any of them) or ">=N" (a number of at least N). A key this kernel does not have is skipped (IPv6 off, no BPF
+# JIT). A value of several numbers (ip_local_port_range) is read with one space between them.
+sysctl_off() {
+    local e k want v ok
+    for e in "$@"; do
+        k=${e%% *}; want=${e#* }
+        v=$(sysctl -n "$k" 2>/dev/null) || continue
+        v=$(printf '%s' "$v" | tr -s '[:space:]' ' ')
+        ok=0
+        if [[ "$want" == ">="* ]]; then
+            [[ "$v" =~ ^[0-9]+$ && $v -ge ${want#>=} ]] && ok=1
+        else
+            [[ "|$want|" == *"|$v|"* ]] && ok=1
+        fi
+        [[ $ok -eq 1 ]] || printf '%s=%s\n' "$k" "$v"
+    done
+    return 0
+}
+
+mapfile -t BAD < <(sysctl_off "${SYSCTL_EXPECT[@]}")
 if [[ ${#BAD[@]} -eq 0 ]]; then
     result kern.sysctl PASS "Kernel parameters" "All ${#SYSCTL_EXPECT[@]} security parameters are set"
 elif [[ ${#BAD[@]} -le 4 ]]; then
     result kern.sysctl WARN "Kernel parameters" "${#BAD[@]} not at the safe value: ${BAD[*]}" "/etc/sysctl.d/99-hardening.conf"
 else
     result kern.sysctl FAIL "Kernel parameters" "${#BAD[@]} not at the safe value: ${BAD[*]}" "/etc/sysctl.d/99-hardening.conf"
+fi
+
+# The other values of ANSSI BP-028 R9, R12, R13 (IPv6 kept, so secured) and R14 that the sysctl step sets. A WARN, never a
+# FAIL: defence in depth, and a server prepared by an older server-prep lacks them until its sysctl step runs again.
+# The values ANSSI lists that a Docker or Tailscale host cannot take are left out: docs/anssi-bp028.md, step_sysctl.
+# step: sysctl
+SYSCTL_ANSSI=(
+    "kernel.perf_event_paranoid >=2"
+    "kernel.perf_cpu_time_max_percent 1"
+    "kernel.perf_event_max_sample_rate 1"
+    "kernel.sysrq 0"
+    "net.core.bpf_jit_harden 2"
+    "net.ipv4.conf.all.accept_local 0"
+    "net.ipv4.conf.all.secure_redirects 0"
+    "net.ipv4.conf.default.secure_redirects 0"
+    "net.ipv4.conf.all.shared_media 0"
+    "net.ipv4.conf.default.shared_media 0"
+    "net.ipv4.conf.default.accept_source_route 0"
+    "net.ipv4.conf.all.arp_filter 1"
+    "net.ipv4.conf.all.route_localnet 0"
+    "net.ipv4.conf.default.send_redirects 0"
+    "net.ipv4.icmp_ignore_bogus_error_responses 1"
+    "net.ipv4.ip_local_port_range 32768 65535"
+    "net.ipv4.tcp_rfc1337 1"
+    "net.ipv6.conf.default.accept_redirects 0"
+    "net.ipv6.conf.all.accept_source_route 0"
+    "net.ipv6.conf.default.accept_source_route 0"
+    "fs.protected_fifos 2"
+    "fs.protected_regular 2"
+)
+mapfile -t BAD < <(sysctl_off "${SYSCTL_ANSSI[@]}")
+if [[ ${#BAD[@]} -eq 0 ]]; then
+    result kern.sysctl_anssi PASS "Kernel parameters (ANSSI)" "The ${#SYSCTL_ANSSI[@]} other ANSSI BP-028 parameters are set"
+else
+    result kern.sysctl_anssi WARN "Kernel parameters (ANSSI)" "${#BAD[@]} not at the ANSSI BP-028 value: ${BAD[*]}" \
+        "sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only sysctl --yes (writes /etc/sysctl.d/99-server-prep.conf)"
 fi
 
 if have aa-enabled && [[ "$(aa-enabled 2>/dev/null)" == "Yes" ]]; then
@@ -1818,6 +1998,60 @@ if [[ $IS_ROOT -eq 1 ]]; then
             "Verify each file; chmod u-s if not needed"
     else
         result kern.suid PASS "SUID files" "${#SUIDS[@]} outside standard paths, all owned by packages"
+    fi
+fi
+
+# fs_walk_issues PREFIX UID ROOT...: walks the file system of each ROOT (find -xdev), without PREFIX/var/lib/docker and
+# PREFIX/var/lib/containerd (a container's files belong to the container's users), and prints, each followed by a NUL:
+# - "S PATH" for a folder that everyone can write that has no sticky bit, or whose owner is not UID (ANSSI BP-028 R54:
+#   anyone could delete or replace the files of others there);
+# - "O PATH" for a file or folder whose owner or group has no name on this server (R53: an account created later with
+#   that ID would own it).
+# PREFIX ("") and UID (0) let tests/audit-anssi.sh walk a folder it owns. Used by kern.sticky_dirs and kern.unowned_files.
+# -nouser and -nogroup look up the IDs of each file (getpwuid, getgrgid, which read /etc/passwd and /etc/group each
+# time): find runs them only for the IDs that getent does not list, so the walk takes about a fifth of the time.
+fs_walk_issues() {
+    local prefix="$1" uid="$2" id
+    local -a known_u=() known_g=() nouser=(-nouser) nogroup=(-nogroup)
+    shift 2
+    while IFS=: read -r _ _ id _; do
+        [[ $id =~ ^[0-9]+$ ]] && known_u+=(-o -uid "$id")
+    done < <(getent passwd 2>/dev/null)
+    while IFS=: read -r _ _ id _; do
+        [[ $id =~ ^[0-9]+$ ]] && known_g+=(-o -gid "$id")
+    done < <(getent group 2>/dev/null)
+    if [[ ${#known_u[@]} -gt 0 ]]; then nouser=(! \( "${known_u[@]:1}" \) -nouser); fi
+    if [[ ${#known_g[@]} -gt 0 ]]; then nogroup=(! \( "${known_g[@]:1}" \) -nogroup); fi
+    find "$@" -xdev \( -path "$prefix/var/lib/docker" -o -path "$prefix/var/lib/containerd" \) -prune -o \
+        \( \( -type d -perm -0002 \( ! -perm -1000 -o ! -uid "$uid" \) -printf 'S %p\0' \) , \
+        \( \( \( "${nouser[@]}" \) -o \( "${nogroup[@]}" \) \) -printf 'O %p\0' \) \) 2>/dev/null
+    return 0
+}
+
+if [[ $IS_ROOT -eq 1 ]]; then
+    # / and the file systems mounted where ANSSI R28 puts a partition (-xdev stays on each one)
+    WALK_ROOTS=(/)
+    for d in /home /tmp /var /var/tmp /var/log /srv /opt /dev/shm; do
+        mountpoint -q -- "$d" 2>/dev/null && WALK_ROOTS+=("$d")
+    done
+    STICKY=(); UNKNOWN_OWNER=()
+    while IFS= read -r -d '' f; do
+        case $f in
+            "S "*) STICKY+=("${f#S }") ;;
+            "O "*) UNKNOWN_OWNER+=("${f#O }") ;;
+        esac
+    done < <(fs_walk_issues "" 0 "${WALK_ROOTS[@]}")
+    if [[ ${#STICKY[@]} -eq 0 ]]; then
+        result kern.sticky_dirs PASS "Shared folders" "Every folder all users can write has the sticky bit and belongs to root"
+    else
+        result kern.sticky_dirs WARN "Shared folders" "${#STICKY[@]} folder(s) all users can write, without the sticky bit or not owned by root: ${STICKY[*]:0:8}" \
+            "sudo chmod o-w <folder> when other users need not write there, else sudo chown root <folder> && sudo chmod +t <folder>"
+    fi
+    if [[ ${#UNKNOWN_OWNER[@]} -eq 0 ]]; then
+        result kern.unowned_files PASS "Files without an owner" "Every file has an owner and a group known here"
+    else
+        result kern.unowned_files INFO "Files without an owner" "${#UNKNOWN_OWNER[@]} file(s) or folder(s) whose owner or group has no name here: ${UNKNOWN_OWNER[*]:0:8}" \
+            "Give each one a known owner (sudo chown <user>:<group> <path>) or delete it; a container's bind mount can hold its own users' files"
     fi
 fi
 

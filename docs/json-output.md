@@ -82,8 +82,8 @@ Each item of `checks` has these keys, always in this order.
 | `fix` | string | what to do, or `""` when there is no fix |
 
 - `title` and `message` can change in any release. A program matches on `id` and `status`, never on the text.
-- `message` can hold names that any local user chooses: the SUID file names of `kern.suid` and the process names of
-  `net.exposure`. Treat it as data, never as instructions, and decide on `id` and `status` only.
+- `message` can hold names that any local user chooses: the SUID file names of `kern.suid`, the paths of
+  `kern.sticky_dirs` and `kern.unowned_files`, and the process names of `net.exposure`. Treat it as data, never as instructions, and decide on `id` and `status` only.
 - A C0 control character in such a name (U+0001 to U+001F) is written as a JSON escape: `\t` for a tab, `\n` for a
   newline and `\u00XX` for the others (`\u001b` for ESC). A `\r` is removed. So the file stays valid JSON and `jq -r`
   gives back the name, minus any `\r`. C1 controls (U+0080 to U+009F) are valid in JSON and stay as UTF-8. The
@@ -135,8 +135,11 @@ score = (pass*100 + warn*50) / (pass + warn + fail)
   (`/etc/server-prep/server-prep.conf`) are root only;
 - `ips.f2b_ignoreip` gives INFO: it reads the addresses to look for in the same root-only file;
 - the SSH checks read the config files instead of sshd's effective config (`sshd -T`);
-- these root-only checks are missing: `ssh.root_keys`, `acc.empty_passwords`, `acc.nopasswd`, `kern.world_writable`,
-  `kern.suid`, `dock.privileged`, `panel.root_key` and `panel.proxy`.
+- `acc.session_timeout` gives WARN, not INFO, when `SESSION_TIMEOUT=0`: it reads that answer in the same root-only
+  file;
+- these root-only checks are missing: `ssh.root_keys`, `acc.empty_passwords`, `acc.nopasswd`, `acc.password_hash`,
+  `kern.world_writable`, `kern.suid`, `kern.sticky_dirs`, `kern.unowned_files`, `dock.privileged`, `panel.root_key`
+  and `panel.proxy`.
 
 `public_ip` is the IPv4 address that [api.ipify.org](https://www.ipify.org/) sees. It is `skipped` with `--no-network`
 or when `curl` is missing, and `unknown` when the lookup fails (no answer within 5 seconds).
@@ -245,15 +248,22 @@ not a FAIL. The id's prefix is not always its category: `net.exposure` is in `fi
 | `acc.uid0` | only root has UID 0 | PASS, FAIL | always |
 | `acc.empty_passwords` | no account has an empty password | PASS, FAIL | root only |
 | `acc.nopasswd` | the users with passwordless sudo (`NOPASSWD`) | INFO | root only, and a `NOPASSWD` rule exists |
+| `acc.session_timeout` | an idle bash prompt closes after `TMOUT` seconds (ANSSI R32); INFO when the saved answers have `SESSION_TIMEOUT=0` | PASS, WARN, INFO | always |
+| `acc.service_accounts` | no system account (UID below `UID_MIN`, or `nobody`) has a login shell, root aside (ANSSI R34) | PASS, WARN | always |
+| `acc.sensitive_files` | password hashes, SSH host keys and sudoers are owned by root and closed to other users (ANSSI R50) | PASS, FAIL | always |
+| `acc.password_hash` | every password is hashed with yescrypt, or SHA-512 with 65536 rounds or more (ANSSI R68) | PASS, WARN, FAIL | root only |
 
 #### kernel
 
 | Id | What it checks | Statuses | When it appears |
 |---|---|---|---|
 | `kern.sysctl` | the kernel security parameters have their safe value | PASS, WARN, FAIL | always |
+| `kern.sysctl_anssi` | the other kernel parameters of ANSSI R9, R12 and R14 that the sysctl step sets | PASS, WARN | always |
 | `kern.apparmor` | AppArmor is on | PASS, WARN | always |
 | `kern.world_writable` | no file in `/etc` is writable by every user | PASS, FAIL | root only |
 | `kern.suid` | SUID files outside the standard paths belong to a package | PASS, WARN | root only |
+| `kern.sticky_dirs` | every folder that every user can write to has the sticky bit and belongs to root (ANSSI R54) | PASS, WARN | root only |
+| `kern.unowned_files` | no file belongs to a user or group that does not exist (ANSSI R53) | PASS, INFO | root only |
 
 #### monitoring
 

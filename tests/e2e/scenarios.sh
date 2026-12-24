@@ -257,7 +257,8 @@ check_audit_clean() {   # 0 FAIL, and the checks a prepared server must pass
     for id in ssh.root_login ssh.password_auth ssh.port ssh.max_auth ssh.allow_users ssh.dropin_override fw.status \
         fw.docker_bypass net.exposure net.sensitive_ports ips.fail2ban ips.crowdsec ips.crowdsec_bouncer ips.f2b_sshd_jail ips.f2b_ignoreip \
         upd.unattended upd.third_party upd.repo_keys acc.sudo_log acc.password_policy acc.password_dict kern.sysctl mon.auditd \
-        mon.rkhunter mon.rkhunter_config dock.log_rotation res.swap panel.root_key; do
+        mon.rkhunter mon.rkhunter_config dock.log_rotation res.swap panel.root_key \
+        acc.session_timeout acc.service_accounts acc.sensitive_files acc.password_hash kern.sysctl_anssi kern.sticky_dirs; do
         st="$(audit_status "$id")"
         check_eq "$id passes" "$st" PASS
     done
@@ -578,6 +579,16 @@ sc_prep_run() {
     as_root 'f=/etc/aide/aide.conf.d/99_server-prep; r=/etc/audit/rules.d/50-server-prep.rules
         test -f "$f" && test -f "$r" && ! grep -qiE "openship|openresty|letsencrypt" "$f" "$r"' < /dev/null
     check "a Coolify run adds no Openship lines to AIDE or auditd" $?
+    # ANSSI BP-028 R33 and R73: every kernel module load is logged, and on x86_64 the 32-bit admin root commands too
+    v="$(as_root 'uname -m; auditctl -l' < /dev/null 2>&1)"
+    [[ $v == *'finit_module'*'key=modules'* && ($v != x86_64* || $v == *'arch=b32 -S execve,execveat'*'key=admin_root_cmd'*) ]]
+    check "auditd loads the kernel module syscall rules and, on x86_64, the 32-bit admin root command rule" $? "${v:0:600}"
+    # ANSSI BP-028 R32: a login shell gets the idle timeout of SESSION_TIMEOUT (900 s by default)
+    # bash -i with no terminal warns about job control on stderr: only stdout counts
+    v="$(as_root 'bash -lic "echo \${TMOUT:-unset}" 2>/dev/null' < /dev/null)"
+    check_eq "an interactive bash login shell gets TMOUT=900 from /etc/profile.d/server-prep-timeout.sh" "$v" 900
+    v="$(as_root 'bash -lc "echo \${TMOUT:-unset}"' < /dev/null 2>&1)"
+    check_eq "a bash login shell that is not interactive (scripts) gets no TMOUT" "$v" unset
     # issue #256: rkhunter's package scans only from cron, and Debian's cloud images have no cron
     v="$(as_root 'if test -x /usr/sbin/cron || test -x /usr/sbin/anacron; then echo cron
         else systemctl is-enabled server-prep-rkhunter.timer; fi' < /dev/null 2>&1)"
