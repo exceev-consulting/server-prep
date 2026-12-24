@@ -26,6 +26,44 @@ expect_usage_error "--config needs a value" --config
 expect_usage_error "--validate needs --config" --validate
 expect_usage_error "Cannot read" --config "$tmp" --validate   # a folder is not a config file
 
+# server-audit.sh and server-preconfig.sh: an option that takes a value exits 2 when it is the last argument or another
+# option follows it, before anything runs (issue #292). Each command runs in an empty folder with no input, and the
+# arguments are ordered so that a regression stays harmless: the audit then runs offline, read-only, and writes only in
+# that folder; server-preconfig.sh gets --check last, so it runs only its read-only checks.
+mkdir -p "$tmp/no-value"
+expect_no_value() {   # expect_no_value SCRIPT OPTION ARGS...: SCRIPT ARGS... exits 2 and says "OPTION needs a value"
+    local script="$1" opt="$2" out status=0
+    shift 2
+    out="$(cd "$tmp/no-value" && env -i PATH="$PATH" HOME="$tmp/no-value" bash "$SCRIPT_DIR/$script" "$@" </dev/null 2>&1)" ||
+        status=$?
+    if [[ "$status" -ne 2 || "$out" != *"$opt needs a value (see --help)"* ]]; then
+        printf 'not ok: %s %s exited %s, want 2 and "%s needs a value"\n' "$script" "$*" "$status" "$opt"
+        printf '%s\n' "$out" | head -5 >&2
+        exit 1
+    fi
+    printf 'ok: %s %s exits 2\n' "$script" "$*"
+}
+for opt in --out --txt --md --json --tsv; do
+    expect_no_value server-audit.sh "$opt" --no-network --no-txt --quiet "$opt"
+done
+expect_no_value server-audit.sh --json --no-network --no-txt --quiet --json --no-network
+expect_no_value server-audit.sh --tsv --no-network --no-txt --quiet --tsv --quiet
+# An empty value is refused too: --out "" wrote the text report to /. --no-txt comes first: a regression writes nothing.
+for opt in --out --txt --md --json --tsv; do
+    expect_no_value server-audit.sh "$opt" --no-network --no-txt --quiet "$opt" ""
+done
+if [[ -n "$(ls -A "$tmp/no-value")" ]]; then
+    printf 'not ok: server-audit.sh wrote a file although an option had no value: %s\n' "$(ls -A "$tmp/no-value")"
+    exit 1
+fi
+printf 'ok: server-audit.sh writes no file when an option has no value\n'
+for opt in --hostname --static-ip --gateway --iface --user --github-keys; do
+    expect_no_value server-preconfig.sh "$opt" "$opt"
+done
+expect_no_value server-preconfig.sh --github-keys --github-keys --dry-run --yes --check
+expect_no_value server-preconfig.sh --hostname --hostname --dry-run --check
+expect_no_value server-preconfig.sh --user --user --check --check
+
 # A panel dashboard in EXTRA_PORTS is a warning: --validate still exits 0 (issue #262)
 printf 'EXTRA_PORTS="8000/tcp"\n' > "$tmp/config"
 status=0
