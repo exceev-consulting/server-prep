@@ -521,13 +521,14 @@ if have apt-get; then
 fi
 
 # server-prep itself: a newer release, and whether it fixes a security problem. INFO unless it does.
+# The newest 100 releases, the most one call gives: with a release a week, about two years.
 PREP_INSTALLED=$(prep_installed_version)
 if [[ $NETWORK -eq 0 ]]; then
     result upd.server_prep INFO "server-prep release" "Release check skipped (--no-network)${PREP_INSTALLED:+. This server uses v$PREP_INSTALLED}"
 elif ! have curl || ! have jq; then
     result upd.server_prep INFO "server-prep release" "Release check needs curl and jq"
 elif RELEASES=$(curl -fsS -m 8 -H 'Accept: application/vnd.github+json' \
-        "https://api.github.com/repos/${PROJECT_URL#https://github.com/}/releases?per_page=20" 2>/dev/null); then
+        "https://api.github.com/repos/${PROJECT_URL#https://github.com/}/releases?per_page=100" 2>/dev/null); then
     IFS=$'\x1f' read -r rel_st rel_msg rel_fix < <(release_status "$PREP_INSTALLED" <<<"$RELEASES")
     case "${rel_st:-}" in
         WARN) result upd.server_prep WARN "server-prep release" "$rel_msg" "$rel_fix" ;;

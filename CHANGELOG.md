@@ -5,6 +5,11 @@ Highlights of each release. The full list of merged pull requests is in each
 
 ## [Unreleased]
 
+- Releases now go out every Friday, from 14:00 Paris time, made by the release workflow on its own: fixes reach your
+  servers within a week (`./server-prep.sh --upgrade`). A fix for a security problem that can be exploited is still
+  released at once. Each week's `Release YYYY-MM-DD` milestone on GitHub shows what ships that Friday. No release on
+  the holiday Fridays 2026-12-25 and 2027-01-01. The audit check `upd.server_prep` now reads the newest 100 releases
+  (it read 20): with a release a week, it still warns about a security fix released in the last two years or so.
 - Fix: an option of `server-preconfig.sh` or `server-audit.sh` given without its value took the next option as its
   value. `sudo ./server-preconfig.sh --github-keys --dry-run --yes` took `--dry-run` as the GitHub login and made real
   changes, and `./server-audit.sh --json --no-network` wrote the JSON to a file named `--no-network` and still used the
