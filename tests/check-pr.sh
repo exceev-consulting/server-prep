@@ -355,15 +355,22 @@ if [[ -z "$script_line" || "$script_line" != "$test_line" ]]; then
     exit 1
 fi
 printf 'ok: scripts/check-pr.sh and tests/labels.sh list the same release-notes labels\n'
+# .github/release.yml also gives breaking a group of its own. Like release-blocker, it is a label of the release
+# workflow (TRAIN_LABELS in tests/labels.sh), not one of the five, so those labels are left out here.
+read -ra train_labels <<<"$(sed -n 's/^TRAIN_LABELS=(\(.*\))$/\1/p' "$SCRIPT_DIR/tests/labels.sh")"
+not_release=(-e '*')
+for l in "${train_labels[@]}"; do
+    not_release+=(-e "$l")
+done
 from_release="$(sed -n 's/^ *labels: \[\(.*\)\]$/\1/p' "$SCRIPT_DIR/.github/release.yml" \
-    | tr ',' '\n' | sed "s/^ *//; s/ *\$//; s/^['\"]//; s/['\"]\$//" | grep -vxF '*' | sort -u)"
+    | tr ',' '\n' | sed "s/^ *//; s/ *\$//; s/^['\"]//; s/['\"]\$//" | grep -vxF "${not_release[@]}" | sort -u)"
 from_script="$(printf '%s\n' security enhancement bug documentation skip-changelog | sort -u)"
 if [[ "$from_release" != "$from_script" ]]; then
     printf 'not ok: .github/release.yml uses other labels than scripts/check-pr.sh:\n%s\n' \
         "$(diff <(printf '%s\n' "$from_script") <(printf '%s\n' "$from_release"))"
     exit 1
 fi
-printf 'ok: .github/release.yml sorts the release notes by the same five labels\n'
+printf 'ok: .github/release.yml sorts the release notes by the same five labels, besides the release workflow'"'"'s\n'
 
 # --- (8) .github/labeler.yml ---------------------------------------------------------------------
 
