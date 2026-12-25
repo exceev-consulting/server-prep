@@ -1950,6 +1950,11 @@ fi
 # The other values of ANSSI BP-028 R9, R12, R13 (IPv6 kept, so secured) and R14 that the sysctl step sets. A WARN, never a
 # FAIL: defence in depth, and a server prepared by an older server-prep lacks them until its sysctl step runs again.
 # The values ANSSI lists that a Docker or Tailscale host cannot take are left out: docs/anssi-bp028.md, step_sysctl.
+# arp_filter is the reverse-path test of rp_filter for ARP answers: the step sets it to 1 only with strict rp_filter (1),
+# and to 0 on a Docker or Tailscale host (rp_filter 2), where policy routing could make the server stop answering its
+# gateway. So 1 is asked only where rp_filter is 1.
+ARP_FILTER_WANT="0|1"
+[[ "$(sysctl -n net.ipv4.conf.all.rp_filter 2>/dev/null)" == 1 ]] && ARP_FILTER_WANT=1
 # step: sysctl
 SYSCTL_ANSSI=(
     "kernel.perf_event_paranoid >=2"
@@ -1963,7 +1968,7 @@ SYSCTL_ANSSI=(
     "net.ipv4.conf.all.shared_media 0"
     "net.ipv4.conf.default.shared_media 0"
     "net.ipv4.conf.default.accept_source_route 0"
-    "net.ipv4.conf.all.arp_filter 1"
+    "net.ipv4.conf.all.arp_filter ${ARP_FILTER_WANT}"
     "net.ipv4.conf.all.route_localnet 0"
     "net.ipv4.conf.default.send_redirects 0"
     "net.ipv4.icmp_ignore_bogus_error_responses 1"

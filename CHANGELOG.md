@@ -21,8 +21,9 @@ Highlights of each release. The full list of merged pull requests is in each
   audit checks, and what server-prep leaves out on a Docker and Tailscale server and why (`ip_forward`, strict
   `rp_filter`, `modules_disabled`, boot parameters, partitions, `umask` 0077, sudo `noexec`...).
 - Security: the sysctl step sets 9 more kernel values from ANSSI R9, R12 and R13: `perf_cpu_time_max_percent`,
-  `perf_event_max_sample_rate`, `accept_local`, `shared_media`, `route_localnet`, `arp_filter`, `ip_local_port_range`
-  and source routing refused for new IPv6 interfaces too. A new audit check, `kern.sysctl_anssi`, warns when one of
+  `perf_event_max_sample_rate`, `accept_local`, `shared_media`, `route_localnet`, `arp_filter` (only without Docker
+  or Tailscale, like strict `rp_filter`), `ip_local_port_range` and source routing refused for new IPv6 interfaces
+  too. A new audit check, `kern.sysctl_anssi`, warns when one of
   them, or another ANSSI value the step already set, has another value. On a server prepared earlier, run
   `sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only sysctl --yes`.
 - Security: the auth step closes an idle bash prompt, on the console or over SSH, after `SESSION_TIMEOUT` seconds

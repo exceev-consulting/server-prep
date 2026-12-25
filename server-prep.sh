@@ -5503,14 +5503,17 @@ EOF
 # step_sysctl: the kernel settings of ANSSI BP-028 R9, R11, R12, R13 (IPv6 kept, so secured) and R14, as far as
 # a Docker and Tailscale host allows. Left out on purpose (docs/anssi-bp028.md says why): net.ipv4.ip_forward=0
 # (Docker routes to its containers), rp_filter=1 with Docker or Tailscale (2, loose: Tailscale's subnet routes and
-# exit nodes), arp_ignore=2 (a VPS with a /32 address answers no ARP from its gateway and loses its network),
+# exit nodes), arp_filter=1 there too (0: the same reverse-path test for ARP answers, so with policy routing, such as
+# an exit node, the server could stop answering its gateway's ARP), arp_ignore=2 (a VPS with a /32 address answers no ARP from its gateway and loses its network),
 # drop_gratuitous_arp=1 (a provider's gateway failover), kernel.pid_max=65536 (many containers),
 # kernel.panic_on_oops=1 (one driver oops stops every app until someone restarts the server) and
 # kernel.modules_disabled=1 (Docker loads modules on demand). server-audit.sh checks these values: kern.sysctl
 # and kern.sysctl_anssi.
 step_sysctl() {
-    local rp=1
-    [[ $HAS_TAILSCALE -eq 1 || $HAS_DOCKER -eq 1 ]] && rp=2   # loose mode: tailscale/docker friendly
+    local rp=1 arp=1
+    if [[ $HAS_TAILSCALE -eq 1 || $HAS_DOCKER -eq 1 ]]; then
+        rp=2; arp=0   # loose mode: tailscale/docker friendly; arp_filter follows strict rp_filter only
+    fi
     write_file /etc/sysctl.d/99-server-prep.conf 644 <<EOF
 # Managed by server-prep.sh - ANSSI BP-028 R9, R11, R12, R13 and R14 (docs/anssi-bp028.md)
 # --- network ---
@@ -5534,7 +5537,7 @@ net.ipv4.conf.all.accept_local = 0
 net.ipv4.conf.all.shared_media = 0
 net.ipv4.conf.default.shared_media = 0
 net.ipv4.conf.all.route_localnet = 0
-net.ipv4.conf.all.arp_filter = 1
+net.ipv4.conf.all.arp_filter = ${arp}
 net.ipv4.conf.all.log_martians = 1
 net.ipv4.conf.default.log_martians = 1
 net.ipv4.icmp_echo_ignore_broadcasts = 1
