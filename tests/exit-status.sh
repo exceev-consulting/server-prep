@@ -813,6 +813,9 @@ bash "$SCRIPT_DIR/tests/labels.sh" || exit 1
 # the steps of .github/workflows/release.yml it feeds, then the Release milestones, with a fake gh.
 bash "$SCRIPT_DIR/tests/release-plan.sh" || exit 1
 bash "$SCRIPT_DIR/tests/release-milestones.sh" || exit 1
+# ... and the pull request hygiene checks of scripts/check-pr.sh (title, release-notes label, changelog line)
+# and the labels of .github/labeler.yml (issue #41).
+bash "$SCRIPT_DIR/tests/check-pr.sh" || exit 1
 # ... and the e2e scenario prep-rerun on fake second runs: package upgrades alone pass (issue #207).
 bash "$SCRIPT_DIR/tests/e2e-prep-rerun.sh" || exit 1
 # ... and the e2e audits' catch-up of security updates published while the tests run (issue #246).
