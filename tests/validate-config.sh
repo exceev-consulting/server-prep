@@ -53,6 +53,7 @@ good=(
     "TIMEZONE=Europe/Paris"
     "SWAP_SIZE=2G"
     "PTRACE_SCOPE=2"
+    "SESSION_TIMEOUT=900"
 )
 
 # Setup console style: double quotes with \" \\ \$ \` escapes and aligned # notes
@@ -130,6 +131,8 @@ broken "an ADMIN_USER with an @" 'ADMIN_USER="admin@web-01"' "not a user name"
 broken "a bad EXTRA_PORTS item" 'EXTRA_PORTS="8000/sctp"' '"8000/sctp"'
 broken "AUTO_REBOOT_TIME=25:00" 'AUTO_REBOOT_TIME="25:00"' "HH:MM"
 broken "PTRACE_SCOPE=4" 'PTRACE_SCOPE="4"' "0, 1, 2 or 3"
+broken "a SESSION_TIMEOUT with a unit" 'SESSION_TIMEOUT="15m"' "a number of seconds"
+broken "a SESSION_TIMEOUT with a leading zero" 'SESSION_TIMEOUT="0900"' "a number of seconds"
 broken "a SWAP_SIZE with a space" 'SWAP_SIZE="2 G"' "like 2G or 512M"
 broken "an unknown step in ONLY" 'ONLY="ssh firewal"' '"firewal"'
 if [[ -d /usr/share/zoneinfo ]]; then

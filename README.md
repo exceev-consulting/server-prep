@@ -39,7 +39,7 @@ An audit runs before and after, so you see exactly what changed.
 - **A firewall that also covers Docker.** UFW denies by default, and published container ports obey it too.
 - **Intrusion blocking and updates.** fail2ban, CrowdSec and automatic security updates.
 - **Ready for your panel.** Root logs in only with the panel's key, and only from its route: Tailscale, a Cloudflare Tunnel or its IP.
-- **Proof, not promises.** A read-only audit with 68 checks, a score, and an exit code for CI or cron.
+- **Proof, not promises.** A read-only audit with 75 checks, a score, and an exit code for CI or cron.
 - **Safe to run.** A dry run, a backup of every file it changes, a rollback script and a Markdown report. Every step can run twice.
 
 ## Quick start
@@ -104,6 +104,7 @@ means `--config` is missing or the file cannot be read.
 | [Monitoring](docs/monitoring.md) | Server and Docker metrics: Telegraf, InfluxDB and Grafana |
 | [End-to-end tests](docs/e2e-tests.md) | How every system is tested in a VM like a real server, where the reports are, run it yourself |
 | [JSON output](docs/json-output.md) | The audit's JSON report for agents and scripts: every field, the statuses, the score, every check id and the JSON Schema |
+| [ANSSI BP-028](docs/anssi-bp028.md) | Each recommendation of ANSSI's Linux hardening guide: what server-prep applies, what the audit checks, and what it leaves out and why |
 | [Troubleshooting](https://github.com/exceev-consulting/server-prep/wiki/Troubleshooting) | Known problems, their cause and the fix |
 | [FAQ](https://github.com/exceev-consulting/server-prep/wiki/FAQ) | Lockouts, re-runs, undo, logs, ports and panels |
 | [Working with AI agents](https://github.com/exceev-consulting/server-prep/wiki/Working-with-AI-agents) | Guided setups with the same skills in Claude Code and Codex, and the project rules every agent reads |
@@ -140,12 +141,12 @@ Both work the same way. Only a few details change:
 | `ssh` | port 822 (`Port` lines in other files commented out, so SSH listens only there), keys only, `PermitRootLogin no` + `Match Address <panel sources>` → root key login only from the panel, `AllowUsers`, MaxAuthTries 3, no X11/agent forwarding. Warns when a file sshd reads first (Dokploy's `00-dokploy.conf`) changes these settings. **10-minute auto-rollback** until you confirm a new login works; with `--yes`, the old port closes only after an automatic login check on the server |
 | `ips` | fail2ban (sshd jail on the right port) + CrowdSec with firewall bouncer (INPUT + DOCKER-USER) from CrowdSec's official packagecloud repo (key fingerprint checked, pinned at 900, never the old distro/ESM build), panel/admin IPs whitelisted (the fail2ban whitelist is kept when a panel adds its own fail2ban file, such as Dokploy's `dokploy.local`), LAPI moved off 8080 |
 | `unattended` | daily security updates (+ Docker CE, CrowdSec, cloudflared, Telegraf, Tailscale), optional auto-reboot |
-| `sysctl` | ~30 kernel/network parameters, rare protocols blacklisted (Docker/Tailscale compatible) |
-| `auth` | sudo log file (`/var/log/sudo.log`), pwquality minlen 12 + complexity, password dictionary built (`cracklib-runtime`) so `passwd` works |
+| `sysctl` | ~40 kernel/network parameters, most of [ANSSI BP-028](docs/anssi-bp028.md) R9, R11, R12 and R14 (perf events, BPF JIT, source routing, redirects, ARP, FIFOs...), rare protocols blacklisted (Docker/Tailscale compatible) |
+| `auth` | sudo log file (`/var/log/sudo.log`), pwquality minlen 12 + complexity, password dictionary built (`cracklib-runtime`) so `passwd` works, idle bash prompts close after `SESSION_TIMEOUT` (900 s, `TMOUT`) |
 | `services` | disable the desktop services you choose (avahi, cups, bluetooth, ModemManager, apport); mask Ctrl-Alt-Del; optional headless boot |
 | `laptop` | laptop used as a server: ignore lid close, mask sleep/suspend |
 | `logging` | persistent journald (1 GB cap), swap file if none |
-| `auditd` | audit rules: identity files, sudoers, SSH, Docker, cron, firewall, admin root commands; with `PANEL=openship`, Openship's SSH key folders where they exist |
+| `auditd` | audit rules: identity files, sudoers, SSH, Docker, cron, firewall, kernel module loads, admin root commands (`execve` and `execveat`, 32-bit calls too); with `PANEL=openship`, Openship's SSH key folders where they exist |
 | `rkhunter` / `aide` | rootkit scan + file-integrity baseline, daily (rkhunter runs from cron, or from `server-prep-rkhunter.timer` on a server without cron, such as Debian's cloud images; its settings allow systemd's hidden files in `/etc` and match the `PermitRootLogin` line rkhunter reads in `sshd_config`); with `PANEL=openship`, AIDE leaves out Openship's deploy files (`/var/lib/openship` except its SSH keys, the OpenResty configs, certbot's certificates) |
 | `endlessh` | SSH tarpit on port 22 once SSH has moved |
 | `telegraf` | Telegraf metrics agent from the official InfluxData repo (key fingerprint checked, pinned at 900); installed but left stopped until you configure it with `extras/telegraf/telegraf.conf.example` ([docs/monitoring.md](docs/monitoring.md)) |

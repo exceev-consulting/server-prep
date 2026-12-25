@@ -66,13 +66,13 @@ window.SERVER_PREP_DATA = {
       "name": "sysctl",
       "title": "Kernel & network settings",
       "gate": null,
-      "details": "~30 kernel/network parameters, rare protocols blacklisted (Docker/Tailscale compatible)"
+      "details": "~40 kernel/network parameters, most of [ANSSI BP-028](docs/anssi-bp028.md) R9, R11, R12 and R14 (perf events, BPF JIT, source routing, redirects, ARP, FIFOs...), rare protocols blacklisted (Docker/Tailscale compatible)"
     },
     {
       "name": "auth",
       "title": "Sudo logging & password policy",
       "gate": null,
-      "details": "sudo log file (`/var/log/sudo.log`), pwquality minlen 12 + complexity, password dictionary built (`cracklib-runtime`) so `passwd` works"
+      "details": "sudo log file (`/var/log/sudo.log`), pwquality minlen 12 + complexity, password dictionary built (`cracklib-runtime`) so `passwd` works, idle bash prompts close after `SESSION_TIMEOUT` (900 s, `TMOUT`)"
     },
     {
       "name": "services",
@@ -96,7 +96,7 @@ window.SERVER_PREP_DATA = {
       "name": "auditd",
       "title": "auditd",
       "gate": "INSTALL_AUDITD",
-      "details": "audit rules: identity files, sudoers, SSH, Docker, cron, firewall, admin root commands; with `PANEL=openship`, Openship's SSH key folders where they exist"
+      "details": "audit rules: identity files, sudoers, SSH, Docker, cron, firewall, kernel module loads, admin root commands (`execve` and `execveat`, 32-bit calls too); with `PANEL=openship`, Openship's SSH key folders where they exist"
     },
     {
       "name": "rkhunter",
@@ -520,6 +520,16 @@ window.SERVER_PREP_DATA = {
     },
     {
       "section": "Misc",
+      "name": "SESSION_TIMEOUT",
+      "example": "900",
+      "default": "900",
+      "comment": "seconds before an idle bash prompt closes (ANSSI R32); 0 = off",
+      "help": null,
+      "saved": true,
+      "secret": false
+    },
+    {
+      "section": "Misc",
       "name": "AUDIT_SCRIPT",
       "example": null,
       "default": null,
@@ -733,7 +743,7 @@ window.SERVER_PREP_DATA = {
     }
   ],
   "audit": {
-    "checks": 68,
+    "checks": 75,
     "sections": [
       {
         "key": "system",
@@ -1076,6 +1086,40 @@ window.SERVER_PREP_DATA = {
             "statuses": [
               "INFO"
             ]
+          },
+          {
+            "id": "acc.session_timeout",
+            "title": "Idle session timeout",
+            "statuses": [
+              "PASS",
+              "INFO",
+              "WARN"
+            ]
+          },
+          {
+            "id": "acc.service_accounts",
+            "title": "Service accounts",
+            "statuses": [
+              "PASS",
+              "WARN"
+            ]
+          },
+          {
+            "id": "acc.sensitive_files",
+            "title": "Sensitive files",
+            "statuses": [
+              "PASS",
+              "FAIL"
+            ]
+          },
+          {
+            "id": "acc.password_hash",
+            "title": "Password hashes",
+            "statuses": [
+              "PASS",
+              "FAIL",
+              "WARN"
+            ]
           }
         ]
       },
@@ -1090,6 +1134,14 @@ window.SERVER_PREP_DATA = {
               "PASS",
               "WARN",
               "FAIL"
+            ]
+          },
+          {
+            "id": "kern.sysctl_anssi",
+            "title": "Kernel parameters (ANSSI)",
+            "statuses": [
+              "PASS",
+              "WARN"
             ]
           },
           {
@@ -1114,6 +1166,22 @@ window.SERVER_PREP_DATA = {
             "statuses": [
               "WARN",
               "PASS"
+            ]
+          },
+          {
+            "id": "kern.sticky_dirs",
+            "title": "Shared folders",
+            "statuses": [
+              "PASS",
+              "WARN"
+            ]
+          },
+          {
+            "id": "kern.unowned_files",
+            "title": "Files without an owner",
+            "statuses": [
+              "PASS",
+              "INFO"
             ]
           }
         ]
@@ -1432,6 +1500,11 @@ window.SERVER_PREP_DATA = {
       "title": "JSON output",
       "path": "docs/json-output.md",
       "details": "The audit's JSON report for agents and scripts: every field, the statuses, the score, every check id and the JSON Schema"
+    },
+    {
+      "title": "ANSSI BP-028",
+      "path": "docs/anssi-bp028.md",
+      "details": "Each recommendation of ANSSI's Linux hardening guide: what server-prep applies, what the audit checks, and what it leaves out and why"
     },
     {
       "title": "Troubleshooting",

@@ -264,6 +264,74 @@ reset_bookkeeping() {
     [[ $(rkhunter_ssh_root_user "$BATS_TEST_TMPDIR/missing") == unset ]]
 }
 
+# --- session_timeout (ANSSI BP-028 R32: TMOUT in /etc/profile.d) -------------------
+
+@test "session_timeout writes TMOUT for interactive bash shells, and a second run changes nothing" {
+    SESSION_TIMEOUT_FILE="$BATS_TEST_TMPDIR/profile.d/server-prep-timeout.sh"
+    SESSION_TIMEOUT=900
+    as_script session_timeout
+    [[ ${NEW_FILES[*]} == "$SESSION_TIMEOUT_FILE" && $STEP_CHANGED -eq 1 ]]
+    [[ $(stat -c %a "$SESSION_TIMEOUT_FILE") == 644 ]]
+    [[ $STEP_NOTES == *"idle shells close after 900 s"* ]]
+    reset_bookkeeping
+    as_script session_timeout
+    [[ $STEP_CHANGED -eq 0 && ${#NEW_FILES[@]} -eq 0 && ${#CHANGED_FILES[@]} -eq 0 ]]
+    # another value rewrites it, with a backup
+    SESSION_TIMEOUT=600
+    as_script session_timeout
+    [[ ${CHANGED_FILES[*]} == "$SESSION_TIMEOUT_FILE" && -f $BACKUP_DIR$SESSION_TIMEOUT_FILE ]]
+    [[ $(bash --norc -i -c '. "$1"; echo "$TMOUT"' x "$SESSION_TIMEOUT_FILE" 2>/dev/null) == 600 ]]
+}
+
+@test "the timeout file: interactive bash gets TMOUT, not exported, a readonly TMOUT stays, scripts and sh ignore it" {
+    SESSION_TIMEOUT_FILE="$BATS_TEST_TMPDIR/server-prep-timeout.sh"
+    SESSION_TIMEOUT=900
+    as_script session_timeout
+    local f="$SESSION_TIMEOUT_FILE" out
+    # bash -i with no terminal warns about job control on stderr: only the other lines count
+    ibash() { bash --norc -i -c "$@" 2>&1 | grep -v -e 'no job control' -e 'terminal process group'; }
+    [[ $(ibash '. "$1"; echo "$TMOUT"' x "$f") == 900 ]]
+    # not exported: a script started from that shell keeps no read timeout
+    [[ $(ibash '. "$1"; bash -c "echo \${TMOUT:-none}"' x "$f") == none ]]
+    # a shell that is not interactive (ssh HOST CMD, bash -lc): no TMOUT, so its reads never time out
+    [[ $(bash -c '. "$1"; echo "${TMOUT:-none}"' x "$f" 2>&1) == none ]]
+    # a TMOUT another tool made readonly: kept, and no error at each login
+    out="$(ibash 'readonly TMOUT=60; . "$1"; echo "$TMOUT"' x "$f")"
+    [[ $out == 60 ]]
+    # sh (dash) reads /etc/profile.d too: nothing set, no error
+    out="$(sh -c '. "$1"; echo "${TMOUT:-none}"' x "$f" 2>&1)"
+    [[ $out == none ]]
+}
+
+@test "session_timeout with SESSION_TIMEOUT=0 removes the file, backed up and listed for rollback" {
+    SESSION_TIMEOUT_FILE="$BATS_TEST_TMPDIR/profile.d/server-prep-timeout.sh"
+    SESSION_TIMEOUT=900
+    as_script session_timeout
+    reset_bookkeeping
+    SESSION_TIMEOUT=0
+    as_script session_timeout
+    [[ ! -e $SESSION_TIMEOUT_FILE && -f $BACKUP_DIR$SESSION_TIMEOUT_FILE ]]
+    [[ ${CHANGED_FILES[*]} == "$SESSION_TIMEOUT_FILE" && $STEP_CHANGED -eq 1 ]]
+    # nothing left to remove: no change
+    reset_bookkeeping
+    as_script session_timeout
+    [[ $STEP_CHANGED -eq 0 && ${#CHANGED_FILES[@]} -eq 0 ]]
+    [[ $STEP_NOTES == *"idle shells stay open"* ]]
+}
+
+@test "session_timeout: a value that is not a number of seconds writes nothing and fails with a to-do" {
+    SESSION_TIMEOUT_FILE="$BATS_TEST_TMPDIR/profile.d/server-prep-timeout.sh"
+    local v
+    for v in 15m '900; touch x' -1 0900; do
+        reset_bookkeeping
+        MANUAL_TODO=()
+        SESSION_TIMEOUT=$v
+        refute as_script session_timeout
+        [[ ! -e $SESSION_TIMEOUT_FILE && $STEP_CHANGED -eq 0 ]]
+        [[ ${MANUAL_TODO[*]} == *"SESSION_TIMEOUT"* ]]
+    done
+}
+
 # --- compute_root_sources (the from= restriction of the panel's root key) ----------
 
 @test "compute_root_sources: one access mode at a time" {

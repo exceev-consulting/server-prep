@@ -776,6 +776,9 @@ bash "$SCRIPT_DIR/tests/audit-console.sh" || exit 1
 bash "$SCRIPT_DIR/tests/upgrade.sh" || exit 1
 # ... and the audit's third-party update matcher (issue #155).
 bash "$SCRIPT_DIR/tests/audit-third-party.sh" || exit 1
+# ... and the matchers of the audit's ANSSI BP-028 checks: idle shell timeout, service accounts, sensitive files,
+# password hashes, kernel parameters and shared folders (docs/anssi-bp028.md).
+bash "$SCRIPT_DIR/tests/audit-anssi.sh" || exit 1
 # ... and the third-party apt repository key check of the docker, ips, telegraf and cloudflared steps, and the
 # audit's upd.repo_keys helpers (issue #70).
 bash "$SCRIPT_DIR/tests/apt-repo-keys.sh" || exit 1

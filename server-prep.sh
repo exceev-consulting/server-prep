@@ -74,6 +74,7 @@ TELEGRAM_CHAT_ID="${TELEGRAM_CHAT_ID:-}"
 TELEGRAM_IGNORE_USERS="${TELEGRAM_IGNORE_USERS:-root}"   # the panel logs in as root constantly
 SWAP_SIZE="${SWAP_SIZE:-2G}"
 PTRACE_SCOPE="${PTRACE_SCOPE:-2}"
+SESSION_TIMEOUT="${SESSION_TIMEOUT:-900}"     # seconds before an idle bash shell closes (TMOUT); 0 = off
 AUDIT_SCRIPT="${AUDIT_SCRIPT:-}"
 AUDIT_URL="${AUDIT_URL:-}"                    # raw URL of server-audit.sh (single-file installs)
 PROJECT_URL="https://github.com/exceev-consulting/server-prep"   # guides linked from messages (release downloads have no docs/)
@@ -86,7 +87,7 @@ KNOWN_SETTINGS="ADMIN_USER ADMIN_PUBKEY PANEL PANEL_PUBKEY PANEL_ACCESS PANEL_IP
 EXPOSE_WEB EXTRA_PORTS TIMEZONE INSTALL_FAIL2BAN INSTALL_CROWDSEC CROWDSEC_ENROLL_KEY CROWDSEC_LAPI_PORT INSTALL_DOCKER \
 DOCKER_AUTO_UPDATE THIRD_PARTY_AUTO_UPDATE AUTO_REBOOT AUTO_REBOOT_TIME DISABLE_SERVICES HEADLESS LAPTOP_MODE INSTALL_AUDITD INSTALL_RKHUNTER \
 INSTALL_AIDE INSTALL_ENDLESSH INSTALL_TELEGRAF TELEGRAM_ENABLE TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID TELEGRAM_IGNORE_USERS \
-SWAP_SIZE PTRACE_SCOPE AUDIT_SCRIPT AUDIT_URL ONLY SKIP COOLIFY_PUBKEY COOLIFY_ACCESS COOLIFY_IP"
+SWAP_SIZE PTRACE_SCOPE SESSION_TIMEOUT AUDIT_SCRIPT AUDIT_URL ONLY SKIP COOLIFY_PUBKEY COOLIFY_ACCESS COOLIFY_IP"
 
 SERVICE_CANDIDATES="avahi-daemon cups cups-browsed bluetooth ModemManager apport"
 
@@ -582,6 +583,8 @@ validate_values() {
         vsay ERROR "$(vline AUTO_REBOOT_TIME)" "AUTO_REBOOT_TIME is $(vq "$AUTO_REBOOT_TIME"): write HH:MM, e.g. 04:00"
     [[ "$PTRACE_SCOPE" =~ ^[0-3]$ ]] ||
         vsay ERROR "$(vline PTRACE_SCOPE)" "PTRACE_SCOPE is $(vq "$PTRACE_SCOPE"): write 0, 1, 2 or 3 (2 is the default)"
+    [[ "$SESSION_TIMEOUT" =~ ^(0|[1-9][0-9]{0,5})$ ]] ||
+        vsay ERROR "$(vline SESSION_TIMEOUT)" "SESSION_TIMEOUT is $(vq "$SESSION_TIMEOUT"): write a number of seconds, like 900, or 0 to keep idle shells open"
     [[ "$SWAP_SIZE" =~ ^(0|[1-9][0-9]*[KMGTkmgt](iB|B)?)?$ ]] ||
         vsay ERROR "$(vline SWAP_SIZE)" "SWAP_SIZE is $(vq "$SWAP_SIZE"): write a size like 2G or 512M, or 0 for no swap"
     if [[ -n "$TIMEZONE" ]]; then
@@ -1657,7 +1660,7 @@ save_answers() {
         for v in ADMIN_USER ADMIN_PUBKEY PANEL PANEL_PUBKEY PANEL_ACCESS PANEL_IP SSH_PORT ADMIN_IPS EXPOSE_WEB EXTRA_PORTS \
                  TIMEZONE INSTALL_FAIL2BAN INSTALL_CROWDSEC CROWDSEC_LAPI_PORT INSTALL_DOCKER DOCKER_AUTO_UPDATE THIRD_PARTY_AUTO_UPDATE AUTO_REBOOT \
                  AUTO_REBOOT_TIME DISABLE_SERVICES HEADLESS LAPTOP_MODE INSTALL_AUDITD INSTALL_RKHUNTER INSTALL_AIDE INSTALL_ENDLESSH INSTALL_TELEGRAF \
-                 TELEGRAM_ENABLE TELEGRAM_CHAT_ID TELEGRAM_IGNORE_USERS SWAP_SIZE PTRACE_SCOPE; do
+                 TELEGRAM_ENABLE TELEGRAM_CHAT_ID TELEGRAM_IGNORE_USERS SWAP_SIZE PTRACE_SCOPE SESSION_TIMEOUT; do
             if [[ $v == DISABLE_SERVICES ]]; then printf '%s=%q\n' "$v" "$services"; else printf '%s=%q\n' "$v" "${!v}"; fi
         done
         echo "# secrets (CLOUDFLARED_TOKEN, TELEGRAM_BOT_TOKEN, CROWDSEC_ENROLL_KEY) are not saved here"
@@ -5497,11 +5500,22 @@ EOF
     return 0
 }
 
+# step_sysctl: the kernel settings of ANSSI BP-028 R9, R11, R12, R13 (IPv6 kept, so secured) and R14, as far as
+# a Docker and Tailscale host allows. Left out on purpose (docs/anssi-bp028.md says why): net.ipv4.ip_forward=0
+# (Docker routes to its containers), rp_filter=1 with Docker or Tailscale (2, loose: Tailscale's subnet routes and
+# exit nodes), arp_filter=1 there too (0: the same reverse-path test for ARP answers, so with policy routing, such as
+# an exit node, the server could stop answering its gateway's ARP), arp_ignore=2 (a VPS with a /32 address answers no ARP from its gateway and loses its network),
+# drop_gratuitous_arp=1 (a provider's gateway failover), kernel.pid_max=65536 (many containers),
+# kernel.panic_on_oops=1 (one driver oops stops every app until someone restarts the server) and
+# kernel.modules_disabled=1 (Docker loads modules on demand). server-audit.sh checks these values: kern.sysctl
+# and kern.sysctl_anssi.
 step_sysctl() {
-    local rp=1
-    [[ $HAS_TAILSCALE -eq 1 || $HAS_DOCKER -eq 1 ]] && rp=2   # loose mode: tailscale/docker friendly
+    local rp=1 arp=1
+    if [[ $HAS_TAILSCALE -eq 1 || $HAS_DOCKER -eq 1 ]]; then
+        rp=2; arp=0   # loose mode: tailscale/docker friendly; arp_filter follows strict rp_filter only
+    fi
     write_file /etc/sysctl.d/99-server-prep.conf 644 <<EOF
-# Managed by server-prep.sh
+# Managed by server-prep.sh - ANSSI BP-028 R9, R11, R12, R13 and R14 (docs/anssi-bp028.md)
 # --- network ---
 net.ipv4.tcp_syncookies = 1
 net.ipv4.tcp_rfc1337 = 1
@@ -5518,10 +5532,17 @@ net.ipv4.conf.default.send_redirects = 0
 net.ipv4.conf.all.accept_source_route = 0
 net.ipv4.conf.default.accept_source_route = 0
 net.ipv6.conf.all.accept_source_route = 0
+net.ipv6.conf.default.accept_source_route = 0
+net.ipv4.conf.all.accept_local = 0
+net.ipv4.conf.all.shared_media = 0
+net.ipv4.conf.default.shared_media = 0
+net.ipv4.conf.all.route_localnet = 0
+net.ipv4.conf.all.arp_filter = ${arp}
 net.ipv4.conf.all.log_martians = 1
 net.ipv4.conf.default.log_martians = 1
 net.ipv4.icmp_echo_ignore_broadcasts = 1
 net.ipv4.icmp_ignore_bogus_error_responses = 1
+net.ipv4.ip_local_port_range = 32768 65535
 # Docker needs forwarding
 net.ipv4.ip_forward = 1
 # --- kernel ---
@@ -5532,6 +5553,8 @@ kernel.yama.ptrace_scope = ${PTRACE_SCOPE}
 kernel.unprivileged_bpf_disabled = 1
 net.core.bpf_jit_harden = 2
 kernel.perf_event_paranoid = 3
+kernel.perf_cpu_time_max_percent = 1
+kernel.perf_event_max_sample_rate = 1
 kernel.sysrq = 0
 # --- filesystem ---
 fs.suid_dumpable = 0
@@ -5614,6 +5637,49 @@ EOF
             note "password dictionary missing: dictionary check turned off so passwords can still be changed"
             todo "Build the password dictionary: sudo apt install --reinstall cracklib-runtime && sudo update-cracklib, then remove 'dictcheck = 0' from $f"
         fi
+    fi
+    session_timeout || return 1
+    return 0
+}
+
+# session_timeout: ANSSI BP-028 R32, a local session left idle is closed. Writes SESSION_TIMEOUT_FILE, which sets
+# bash's TMOUT in every interactive login shell (console and SSH): an idle prompt exits after SESSION_TIMEOUT seconds.
+# A running command is never stopped. A shell that is not interactive (ssh HOST CMD, bash -lc, scripts) gets no TMOUT,
+# and TMOUT is not exported: in a script, bash takes it as the timeout of every read, server-prep's questions
+# included. A TMOUT made readonly before (another hardening tool) is kept, without an error at each login.
+# SESSION_TIMEOUT=0 removes the file (backed up, so rollback.sh puts it back). server-audit.sh checks it
+# (acc.session_timeout, session_timeout_seconds).
+SESSION_TIMEOUT_FILE=/etc/profile.d/server-prep-timeout.sh
+session_timeout() {
+    local f=$SESSION_TIMEOUT_FILE
+    if ! [[ $SESSION_TIMEOUT =~ ^(0|[1-9][0-9]{0,5})$ ]]; then
+        note "SESSION_TIMEOUT is not a number of seconds: idle shells left as they are"
+        todo "Set SESSION_TIMEOUT to a number of seconds (900) or 0 in /etc/server-prep/server-prep.conf, then run: sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only auth"
+        return 1
+    fi
+    if [[ $SESSION_TIMEOUT != 0 ]]; then
+        write_file "$f" 644 <<EOF
+# Managed by server-prep.sh - ANSSI BP-028 R32: an idle bash prompt closes after ${SESSION_TIMEOUT} seconds.
+# Interactive shells only, and not exported, so scripts keep their own read timeouts.
+# Change it with SESSION_TIMEOUT in /etc/server-prep/server-prep.conf (0 = off), then re-run the auth step.
+case \$- in
+    *i*)
+        if [ -n "\${BASH_VERSION:-}" ] && (TMOUT=${SESSION_TIMEOUT}) 2>/dev/null; then
+            TMOUT=${SESSION_TIMEOUT}
+        fi
+        ;;
+esac
+EOF
+        note "idle shells close after ${SESSION_TIMEOUT} s (TMOUT in ${f})"
+    elif [[ -e $f ]]; then
+        backup_file "$f"
+        run rm -f "$f" || { note "cannot remove ${f}"; return 1; }
+        # listed with the changed files, so rollback.sh copies the backup back and the report lists it
+        [[ $DRY_RUN -eq 1 ]] || CHANGED_FILES+=("$f")
+        changed
+        note "idle shells stay open (SESSION_TIMEOUT=0): ${f} removed"
+    else
+        note "idle shells stay open (SESSION_TIMEOUT=0)"
     fi
     return 0
 }
@@ -5764,13 +5830,24 @@ step_auditd() {
 -w /etc/ufw/ -p wa -k firewall
 -w /sbin/insmod -p x -k modules
 -w /sbin/modprobe -p x -k modules
--a always,exit -F arch=b64 -S execve -F euid=0 -F auid>=1000 -F auid!=unset -k admin_root_cmd
+-w /usr/bin/kmod -p x -k modules
+-a always,exit -F arch=b64 -S init_module,finit_module,delete_module -k modules
+-a always,exit -F arch=b64 -S execve,execveat -F euid=0 -F auid>=1000 -F auid!=unset -k admin_root_cmd
 EOF
+        # ANSSI BP-028 R33: a 32-bit x86 program run as root by an admin, or loading a module, is logged too. Only on
+        # x86_64, the one supported machine whose kernel runs them (auditctl may refuse b32 on another machine, and
+        # augenrules then loads no rule after that line). The panel watches stay last, for the same reason.
+        if [[ $(uname -m) == x86_64 ]]; then
+            cat <<'EOF'
+-a always,exit -F arch=b32 -S init_module,finit_module,delete_module -k modules
+-a always,exit -F arch=b32 -S execve,execveat -F euid=0 -F auid>=1000 -F auid!=unset -k admin_root_cmd
+EOF
+        fi
         printf '%s' "$panel_rules"
     } | write_file /etc/audit/rules.d/50-server-prep.rules 640
     run systemctl enable --now auditd
     run augenrules --load
-    note "auditd rules: identity, sudoers, ssh, docker, cron, firewall, admin root commands${panel_rules:+, Openship SSH keys (panel)} (ausearch -k <key>)"
+    note "auditd rules: identity, sudoers, ssh, docker, cron, firewall, kernel modules, admin root commands${panel_rules:+, Openship SSH keys (panel)} (ausearch -k <key>)"
     return 0
 }
 
