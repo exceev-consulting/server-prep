@@ -169,14 +169,18 @@ same "an ID getent does not list but the system knows: no O line" "$(owned)" ""
 getent() { return 2; }
 same "getent lists nothing: find looks up every file, no O line" "$(owned)" ""
 unset -f getent
-# A file whose owner or group has no name, made in a user namespace (ID 5 there is a subordinate ID here). Skipped
-# where unprivileged user namespaces or subordinate IDs are not available.
-if unshare --map-auto --map-root-user sh -c 'touch "$1/ghost" "$1/ghostgrp" && chown 5:5 "$1/ghost" && chown 0:5 "$1/ghostgrp"' \
+# A file whose owner or group has no name, made in a user namespace (ID 5 there is a subordinate ID here), and a folder
+# with no owner that holds such a file (a container's bind mount). Skipped where unprivileged user namespaces or
+# subordinate IDs are not available. That folder belongs to a subordinate ID: only the namespace's root can empty it.
+trap 'unshare --map-auto --map-root-user rm -rf -- "$w/ghostdir" 2>/dev/null; rm -rf "$tmp"' EXIT
+if unshare --map-auto --map-root-user sh -c 'touch "$1/ghost" "$1/ghostgrp" && chown 5:5 "$1/ghost" && chown 0:5 "$1/ghostgrp" &&
+    mkdir -p "$1/ghostdir/sub" && touch "$1/ghostdir/sub/file" && chown -R 5:5 "$1/ghostdir"' \
     x "$w" 2>/dev/null && ! getent passwd "$(stat -c %u "$w/ghost")" >/dev/null &&
     ! getent group "$(stat -c %g "$w/ghostgrp")" >/dev/null; then
-    same "an owner with no name, or only a group with no name: one O line each" "$(owned)" "$w/ghost|$w/ghostgrp|"
+    same "an owner with no name, or only a group with no name: one O line each; a folder with no owner once, not what it holds" \
+        "$(owned)" "$w/ghost|$w/ghostdir|$w/ghostgrp|"
     getent() { case $1 in passwd) echo 'root:x:0:0:root:/root:/bin/sh' ;; group) echo 'root:x:0:' ;; esac; }
-    same "the same with getent listing only root" "$(owned)" "$w/ghost|$w/ghostgrp|"
+    same "the same with getent listing only root" "$(owned)" "$w/ghost|$w/ghostdir|$w/ghostgrp|"
     unset -f getent
 else
     printf 'skip: no user namespace with subordinate IDs here, so no file without an owner to walk\n'

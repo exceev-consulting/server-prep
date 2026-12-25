@@ -92,7 +92,7 @@ The `sysctl` step writes `/etc/sysctl.d/99-server-prep.conf`. The audit checks i
 | R50 | I | Sensitive files | Checked | `acc.sensitive_files`: `/etc/shadow`, `/etc/gshadow` and their `-` backups, the SSH host private keys and `sudoers` are owned by root and closed to other users. `kern.world_writable`: no file in `/etc` that every user can write |
 | R51 | E | Change secrets early | Practice | server-prep never saves a token or key in its saved answers. Change a Tailscale key, CrowdSec enroll key or tunnel token in its own console. Cloud images make new SSH host keys at first boot |
 | R52 | I | Sockets and pipes | Partly | `fs.protected_fifos=2` (R14). The Docker socket stays `root:docker` 660, and `dock.group` lists the members of the `docker` group, who are root in all but name |
-| R53 | M | Files without an owner | Checked | `kern.unowned_files` lists the files whose user or group does not exist (INFO) |
+| R53 | M | Files without an owner | Checked | `kern.unowned_files` lists the files whose user or group does not exist (INFO). A folder without an owner counts once, not the files in it, such as a container's bind mount |
 | R54 | M | Sticky bit on shared folders | Checked | `kern.sticky_dirs`: every folder that every user can write to has the sticky bit and belongs to root |
 | R55 | I | A temporary folder per user | Not applied | A server with one admin gains little from it. Services that set `PrivateTmp=yes` get their own |
 | R56 | M | Few setuid and setgid files | Checked | `kern.suid`: the setuid files outside the usual paths belong to a package. The `suid` step lists them for review |

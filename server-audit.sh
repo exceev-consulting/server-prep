@@ -2019,7 +2019,8 @@ fi
 # - "S PATH" for a folder that everyone can write that has no sticky bit, or whose owner is not UID (ANSSI BP-028 R54:
 #   anyone could delete or replace the files of others there);
 # - "O PATH" for a file or folder whose owner or group has no name on this server (R53: an account created later with
-#   that ID would own it).
+#   that ID would own it). Such a folder is listed once and not entered: a container's bind mount (database data,
+#   uploads) can hold millions of files of the container's users, and the folders below it are not checked for R54.
 # PREFIX ("") and UID (0) let tests/audit-anssi.sh walk a folder it owns. Used by kern.sticky_dirs and kern.unowned_files.
 # -nouser and -nogroup look up the IDs of each file (getpwuid, getgrgid, which read /etc/passwd and /etc/group each
 # time): find runs them only for the IDs that getent does not list, so the walk takes about a fifth of the time.
@@ -2037,7 +2038,7 @@ fs_walk_issues() {
     if [[ ${#known_g[@]} -gt 0 ]]; then nogroup=(! \( "${known_g[@]:1}" \) -nogroup); fi
     find "$@" -xdev \( -path "$prefix/var/lib/docker" -o -path "$prefix/var/lib/containerd" \) -prune -o \
         \( \( -type d -perm -0002 \( ! -perm -1000 -o ! -uid "$uid" \) -printf 'S %p\0' \) , \
-        \( \( \( "${nouser[@]}" \) -o \( "${nogroup[@]}" \) \) -printf 'O %p\0' \) \) 2>/dev/null
+        \( \( \( "${nouser[@]}" \) -o \( "${nogroup[@]}" \) \) -printf 'O %p\0' -prune \) \) 2>/dev/null
     return 0
 }
 
@@ -2047,23 +2048,26 @@ if [[ $IS_ROOT -eq 1 ]]; then
     for d in /home /tmp /var /var/tmp /var/log /srv /opt /dev/shm; do
         mountpoint -q -- "$d" 2>/dev/null && WALK_ROOTS+=("$d")
     done
-    STICKY=(); UNKNOWN_OWNER=()
+    # Every path is counted, but only the first WALK_KEEP of each kind are kept (8 are shown): a bind mount that a
+    # container's users fill with files must not make the audit hold millions of paths in memory.
+    WALK_KEEP=1000
+    STICKY=(); UNKNOWN_OWNER=(); STICKY_N=0; UNKNOWN_N=0
     while IFS= read -r -d '' f; do
         case $f in
-            "S "*) STICKY+=("${f#S }") ;;
-            "O "*) UNKNOWN_OWNER+=("${f#O }") ;;
+            "S "*) ((STICKY_N++ < WALK_KEEP)) && STICKY+=("${f#S }") ;;
+            "O "*) ((UNKNOWN_N++ < WALK_KEEP)) && UNKNOWN_OWNER+=("${f#O }") ;;
         esac
     done < <(fs_walk_issues "" 0 "${WALK_ROOTS[@]}")
-    if [[ ${#STICKY[@]} -eq 0 ]]; then
+    if [[ $STICKY_N -eq 0 ]]; then
         result kern.sticky_dirs PASS "Shared folders" "Every folder all users can write has the sticky bit and belongs to root"
     else
-        result kern.sticky_dirs WARN "Shared folders" "${#STICKY[@]} folder(s) all users can write, without the sticky bit or not owned by root: ${STICKY[*]:0:8}" \
+        result kern.sticky_dirs WARN "Shared folders" "${STICKY_N} folder(s) all users can write, without the sticky bit or not owned by root: ${STICKY[*]:0:8}" \
             "sudo chmod o-w <folder> when other users need not write there, else sudo chown root <folder> && sudo chmod +t <folder>"
     fi
-    if [[ ${#UNKNOWN_OWNER[@]} -eq 0 ]]; then
+    if [[ $UNKNOWN_N -eq 0 ]]; then
         result kern.unowned_files PASS "Files without an owner" "Every file has an owner and a group known here"
     else
-        result kern.unowned_files INFO "Files without an owner" "${#UNKNOWN_OWNER[@]} file(s) or folder(s) whose owner or group has no name here: ${UNKNOWN_OWNER[*]:0:8}" \
+        result kern.unowned_files INFO "Files without an owner" "${UNKNOWN_N} file(s) or folder(s) whose owner or group has no name here (a folder counts once, not the files in it): ${UNKNOWN_OWNER[*]:0:8}" \
             "Give each one a known owner (sudo chown <user>:<group> <path>) or delete it; a container's bind mount can hold its own users' files"
     fi
 fi
