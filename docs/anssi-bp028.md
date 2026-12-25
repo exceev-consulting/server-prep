@@ -93,7 +93,7 @@ The `sysctl` step writes `/etc/sysctl.d/99-server-prep.conf`. The audit checks i
 | R51 | E | Change secrets early | Practice | server-prep never saves a token or key in its saved answers. Change a Tailscale key, CrowdSec enroll key or tunnel token in its own console. Cloud images make new SSH host keys at first boot |
 | R52 | I | Sockets and pipes | Partly | `fs.protected_fifos=2` (R14). The Docker socket stays `root:docker` 660, and `dock.group` lists the members of the `docker` group, who are root in all but name |
 | R53 | M | Files without an owner | Checked | `kern.unowned_files` lists the files whose user or group does not exist (INFO). A folder without an owner counts once, not the files in it, such as a container's bind mount |
-| R54 | M | Sticky bit on shared folders | Checked | `kern.sticky_dirs`: every folder that every user can write to has the sticky bit and belongs to root |
+| R54 | M | Sticky bit on shared folders | Checked | `kern.sticky_dirs`: every folder that every user can write to has the sticky bit and belongs to root. It does not look inside a folder whose owner or group has no name (`kern.unowned_files` lists that folder): give it an owner, then run the audit again |
 | R55 | I | A temporary folder per user | Not applied | A server with one admin gains little from it. Services that set `PrivateTmp=yes` get their own |
 | R56 | M | Few setuid and setgid files | Checked | `kern.suid`: the setuid files outside the usual paths belong to a package. The `suid` step lists them for review |
 | R57 | E | Few setuid root files | Checked | As R56. Remove the bit where nothing needs it: `sudo chmod u-s <file>` |
