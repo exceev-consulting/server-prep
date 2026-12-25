@@ -118,9 +118,11 @@ sha256:$5$salt$hash:20000:0:99999:7:::
 md5:$1$salt$hash:20000:0:99999:7:::
 des:abJnggxhB/yWI:20000:0:99999:7:::
 nt:$3$$hash:20000:0:99999:7:::
+nodollar:$sometext:20000:0:99999:7:::
+longid:$averyveryverylongid$salt$hash:20000:0:99999:7:::
 EOF
 same "weak hashes and their scheme" "$(weak_password_hashes "$tmp/shadow" | tr '\n' '|')" \
-    'sha512 sha512-5000|sha512few sha512-10000|sha256 sha256|md5 md5|des des|nt $3$|'
+    'sha512 sha512-5000|sha512few sha512-10000|sha256 sha256|md5 md5|des des|nt $3$|nodollar unknown|longid unknown|'
 
 # --- sysctl_off (kern.sysctl, kern.sysctl_anssi) ---------------------------------------------------------
 sysctl() {   # a fake sysctl -n KEY: the values of a sample server

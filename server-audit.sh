@@ -1851,7 +1851,8 @@ fi
 
 # weak_password_hashes SHADOW: one line "USER SCHEME" for each account of SHADOW (an /etc/shadow file) whose password hash is
 # not one ANSSI BP-028 R68 asks for: yescrypt ($y$, $gy$), scrypt ($7$), bcrypt ($2a$, $2b$, $2y$), or SHA-512 ($6$) with
-# at least 65536 rounds. SCHEME is sha512-ROUNDS (5000 when the hash names none), sha256, md5, des, or the hash's $id$.
+# at least 65536 rounds. SCHEME is sha512-ROUNDS (5000 when the hash names none), sha256, md5, des, the hash's $id$ when
+# it is a short id (letters, digits, -), or unknown: a malformed field is never printed, it could hold the hash.
 # A field without a hash is skipped: empty (acc.empty_passwords) or locked (! or *, no password login).
 weak_password_hashes() {
     awk -F: '
@@ -1868,7 +1869,11 @@ weak_password_hashes() {
             }
             if (h ~ /^\$5\$/) s = "sha256"
             else if (h ~ /^\$1\$/) s = "md5"
-            else if (h ~ /^\$/) { split(h, p, "$"); s = "$" p[2] "$" }
+            else if (h ~ /^\$/) {
+                split(h, p, "$")
+                # length() rather than {1,12}: older mawk builds read braces in a regex as text
+                s = (h ~ /^\$[A-Za-z0-9-]+\$/ && length(p[2]) <= 12) ? "$" p[2] "$" : "unknown"
+            }
             else if (length(h) == 13) s = "des"
             else s = "unknown"
             print $1, s
