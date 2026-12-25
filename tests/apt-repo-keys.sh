@@ -508,6 +508,23 @@ grep -q 'installing from the lists already on the server' "$tmp/out" || fail "cl
 UPDATE_SYNC=0
 pass 'cloudflared: a failed apt-get update leaves no note to re-run the step'
 
+# No tunnel token (issue #277): the to-do must not name 'cloudflared service install <TOKEN>', which is not
+# installed yet and would put the token in sudo's journal and the shell history.
+CLOUDFLARED_TOKEN=""
+expect_step 'cloudflared: an empty token points at a hidden-prompt re-run' step_cloudflared 20 'no tunnel token given'
+[[ "${MANUAL_TODO[*]}" == *'--only cloudflared'* ]] || fail "cloudflared: to-do '${MANUAL_TODO[*]}' does not name --only cloudflared"
+[[ "${MANUAL_TODO[*]}" != *'service install'* ]] || fail "cloudflared: to-do '${MANUAL_TODO[*]}' still names service install"
+[[ "${MANUAL_TODO[*]}" != *'<TOKEN>'* ]] || fail "cloudflared: to-do '${MANUAL_TODO[*]}' still names <TOKEN>"
+pass 'cloudflared: no token points at the hidden prompt, not at service install'
+
+# Installed but stopped: re-running service install would fail because the unit already exists.
+systemctl() { [[ ${1:-} == show ]] && { printf 'loaded\n'; return 0; }; [[ ${1:-} == is-active ]] && return 3; return 0; }
+expect_step 'cloudflared: a stopped unit points at systemctl enable --now' step_cloudflared 20
+[[ "${MANUAL_TODO[*]}" == *'systemctl enable --now cloudflared'* ]] || fail "cloudflared: to-do '${MANUAL_TODO[*]}' does not name systemctl enable --now cloudflared"
+systemctl() { [[ ${1:-} == is-active ]] && return 3; return 0; }
+CLOUDFLARED_TOKEN=test-token
+pass 'cloudflared: an existing unit points at systemctl enable --now'
+
 # cloudflared installed by an earlier run (key in /usr/share/keyrings, no pin): checked and pinned on a re-run
 have() { [[ $1 == cloudflared ]]; }
 INSTALLED=("cloudflared 2026.1.0")
