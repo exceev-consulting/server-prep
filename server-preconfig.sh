@@ -46,14 +46,24 @@ Env: TS_AUTHKEY=tskey-...  log Tailscale in without opening the login URL
 EOF
 }
 
+# need_value OPTION ARGC NEXT: exit 2 when OPTION is the last argument or another option follows it.
+# Without it, `--github-keys --dry-run --yes` took --dry-run as the GitHub login and ran for real (issue #292).
+# No hostname, network, gateway, interface, user name or GitHub login starts with -.
+need_value() {
+    if [[ $2 -lt 2 || $3 == -* ]]; then
+        echo "$1 needs a value (see --help)" >&2
+        exit 2
+    fi
+}
+
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --hostname) HOSTNAME_NEW="$2"; shift 2 ;;
-        --static-ip) STATIC_IP="$2"; shift 2 ;;
-        --gateway) GATEWAY="$2"; shift 2 ;;
-        --iface) IFACE="$2"; shift 2 ;;
-        --user) ADMIN="$2"; shift 2 ;;
-        --github-keys) GH_KEYS="$2"; shift 2 ;;
+        --hostname) need_value "$1" $# "${2-}"; HOSTNAME_NEW="$2"; shift 2 ;;
+        --static-ip) need_value "$1" $# "${2-}"; STATIC_IP="$2"; shift 2 ;;
+        --gateway) need_value "$1" $# "${2-}"; GATEWAY="$2"; shift 2 ;;
+        --iface) need_value "$1" $# "${2-}"; IFACE="$2"; shift 2 ;;
+        --user) need_value "$1" $# "${2-}"; ADMIN="$2"; shift 2 ;;
+        --github-keys) need_value "$1" $# "${2-}"; GH_KEYS="$2"; shift 2 ;;
         --no-tailscale) DO_TAILSCALE=no; shift ;;
         --check) CHECK_ONLY=1; shift ;;
         --json) JSON=1; shift ;;
