@@ -178,7 +178,7 @@ expect 1 'flags a secret in the save_answers() list' "secret 'CLOUDFLARED_TOKEN'
 fresh
 edit server-prep.sh '{ print } /^AUDIT_URL=/ { print "TAILSCALE_AUTHKEY=\"${TAILSCALE_AUTHKEY:-}\"" }'
 edit server-prep.conf.example '{ print } END { print "TAILSCALE_AUTHKEY=\"\"" }'
-replace server-prep.sh ' PTRACE_SCOPE; do' ' PTRACE_SCOPE TAILSCALE_AUTHKEY; do'
+replace server-prep.sh ' SESSION_TIMEOUT; do' ' SESSION_TIMEOUT TAILSCALE_AUTHKEY; do'
 expect 1 'flags a saved setting that looks like a secret' "setting 'TAILSCALE_AUTHKEY' looks like a secret" \
     "comment of save_answers() in server-prep.sh does not name it"
 
@@ -186,7 +186,7 @@ for name in SMTP_PASS MAIL_APIKEY BACKUP_CREDENTIALS; do
     fresh
     NAME="$name" edit server-prep.sh '{ print } /^AUDIT_URL=/ { n = ENVIRON["NAME"]; print n "=\"${" n ":-}\"" }'
     NAME="$name" edit server-prep.conf.example '{ print } END { print ENVIRON["NAME"] "=\"\"" }'
-    replace server-prep.sh ' PTRACE_SCOPE; do' " PTRACE_SCOPE $name; do"
+    replace server-prep.sh ' SESSION_TIMEOUT; do' " SESSION_TIMEOUT $name; do"
     expect 1 "flags a saved setting named like a secret ($name)" "setting '$name' looks like a secret"
 done
 
@@ -204,7 +204,7 @@ expect 1 'flags a secret missing from validate_values()' "secret 'CROWDSEC_ENROL
 fresh
 edit server-prep.sh '{ print } /^AUDIT_URL=/ { print "BACKUP_KEY=\"${BACKUP_KEY:-}\"" }'
 edit server-prep.conf.example '{ print } END { print "BACKUP_KEY=\"\"" }'
-replace server-prep.sh ' PTRACE_SCOPE; do' ' PTRACE_SCOPE BACKUP_KEY; do'
+replace server-prep.sh ' SESSION_TIMEOUT; do' ' SESSION_TIMEOUT BACKUP_KEY; do'
 edit scripts/check-consistency.sh '{ print } /^NOT_SECRET=[(]/ { print "    \"BACKUP_KEY|the path of a public key file\"" }'
 expect 0 'accepts a NOT_SECRET entry for a setting that only looks like a secret' ': consistent'
 
@@ -213,7 +213,7 @@ edit scripts/check-consistency.sh '{ print } /^NOT_SECRET=[(]/ { print "    \"SW
 expect 1 'flags a NOT_SECRET entry that does not look like a secret' "NOT_SECRET in scripts/check-consistency.sh lists 'SWAP_SIZE', whose name does not look like a secret"
 
 fresh
-replace server-prep.sh ' PTRACE_SCOPE; do' ' PTRACE_SCOPE AUDIT_URL; do'
+replace server-prep.sh ' SESSION_TIMEOUT; do' ' SESSION_TIMEOUT AUDIT_URL; do'
 expect 1 'flags a stale NOT_SAVED entry' "NOT_SAVED in scripts/check-consistency.sh lists 'AUDIT_URL', but save_answers() saves it now"
 
 fresh
@@ -230,7 +230,7 @@ fresh
 edit server-prep.sh '{ print } /^AUDIT_URL=/ { print "FOO_PIN=\"${FOO_PIN:-}\"" }
     /ask_secret TELEGRAM_BOT_TOKEN/ { print "        ask_secret FOO_PIN \"Foo PIN (input hidden)\"" }'
 edit server-prep.conf.example '{ print } END { print "FOO_PIN=\"\"" }'
-replace server-prep.sh ' PTRACE_SCOPE; do' ' PTRACE_SCOPE FOO_PIN; do'
+replace server-prep.sh ' SESSION_TIMEOUT; do' ' SESSION_TIMEOUT FOO_PIN; do'
 expect 1 'flags a saved name asked with ask_secret that is not a secret' "'FOO_PIN' is asked with ask_secret in questions()" \
     "comment of save_answers() does not name it" 'keep it out of the for v in list'
 

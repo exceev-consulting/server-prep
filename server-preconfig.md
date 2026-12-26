@@ -63,6 +63,12 @@ sudo ./server-preconfig.sh --hostname web-01 --static-ip current --github-keys o
 Other options: `--dry-run` previews the changes, `--check` only runs the checks, `--check --json` gives the checks as JSON
 for an agent or a script (section 3), and `--help` lists everything.
 
+`--hostname`, `--static-ip`, `--gateway`, `--iface`, `--user` and `--github-keys` each need a value right after them.
+When it is missing (`--github-keys --dry-run`), the script says `--github-keys needs a value (see --help)`, changes
+nothing and exits with code 2. An empty value (`--hostname ""`) is still accepted: the script then does what it does
+without that option, so it asks, or takes the default with `--yes`. `server-audit.sh` is stricter: it refuses an empty
+value for its file options ([exit codes](docs/json-output.md#exit-codes)).
+
 ## 3. Read the result
 
 When a `WARN` or `FAIL` has a known fix, a `fix:` line under it says what to do.
