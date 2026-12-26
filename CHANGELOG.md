@@ -5,6 +5,15 @@ Highlights of each release. The full list of merged pull requests is in each
 
 ## [Unreleased]
 
+- Fix: `server-audit.sh` counted a Docker-published port as firewalled when the UFW route rule that opens it was
+  written on a range (`sudo ufw route allow 7990:8010/tcp`) or a list, was a `limit` rule (`sudo ufw route limit
+  8000/tcp`), or named no port (`sudo ufw route allow proto tcp from any to any`, or a rule with interfaces only). The
+  Docker branch of `net.exposure` now reads route rules as it reads local rules, so a container port they open
+  (Coolify's dashboard on 8000, for one) is exposed, and `net.sensitive_ports` warns. A rule written by the firewall
+  step, one exact port per rule, behaves as before.
+
+## [1.2.0] - 2026-12-26
+
 - Releases now go out every Friday, from 14:00 Paris time, made by the release workflow on its own: fixes reach your
   servers within a week (`./server-prep.sh --upgrade`). A fix for a security problem that can be exploited is still
   released at once. Each week's `Release YYYY-MM-DD` milestone on GitHub shows what ships that Friday. No release on
@@ -40,12 +49,6 @@ Highlights of each release. The full list of merged pull requests is in each
   have the sticky bit, R54) and `kern.unowned_files` (files whose user or group does not exist, R53). The last three
   need root. `acc.sensitive_files` and `acc.password_hash` can give FAIL, so a server that
   passed before can now make the audit exit with 1.
-- Fix: `server-audit.sh` counted a Docker-published port as firewalled when the UFW route rule that opens it was
-  written on a range (`sudo ufw route allow 7990:8010/tcp`) or a list, was a `limit` rule (`sudo ufw route limit
-  8000/tcp`), or named no port (`sudo ufw route allow proto tcp from any to any`, or a rule with interfaces only). The
-  Docker branch of `net.exposure` now reads route rules as it reads local rules, so a container port they open
-  (Coolify's dashboard on 8000, for one) is exposed, and `net.sensitive_ports` warns. A rule written by the firewall
-  step, one exact port per rule, behaves as before.
 
 ## [1.1.2] - 2026-12-12
 
