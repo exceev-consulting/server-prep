@@ -3,7 +3,7 @@
 # which ShellCheck does not follow:
 # shellcheck disable=SC2034
 #
-# Unit tests of the server-prep.sh helpers: the source guard, --list-steps, yes_, step_selected,
+# Unit tests of the server-prep.sh helpers: the source guard, --list-steps, yes_, split_steps, step_selected,
 # valid_pubkey, extra_ports_sensitive, write_file, set_kv, compute_root_sources, add_key, apt_update,
 # apt_get (pkg_install), rkhunter_ssh_root_user and the config loading. No root:
 # every file they write is under $BATS_TEST_TMPDIR, and nothing on the host changes (helpers.bash).
@@ -698,4 +698,61 @@ $DPKG_ERROR") APT_RCS=(100)
     [[ $PANEL_PUBKEY == "$new" ]]
     [[ $PANEL_ACCESS == cloudflared ]]
     [[ $PANEL_IP == 203.0.113.20 ]]
+}
+
+@test "the command line --only replaces ONLY from the config (issue #276)" {
+    local conf="$BATS_TEST_TMPDIR/only.conf"
+    write_conf "$conf" "ONLY=update users"
+    load_prep --config "$conf" --only telegram
+    [[ $ONLY == telegram ]]
+    step_selected telegram
+    refute step_selected update
+}
+
+@test "the command line --skip adds to SKIP from the config (issue #276)" {
+    local conf="$BATS_TEST_TMPDIR/skip.conf"
+    write_conf "$conf" SKIP=endlessh
+    load_prep --config "$conf" --skip ssh
+    [[ $SKIP == "endlessh ssh" ]]
+    refute step_selected ssh
+    refute step_selected endlessh
+    step_selected update
+}
+
+@test "a config without ONLY or SKIP still follows --only (issue #276)" {
+    local conf="$BATS_TEST_TMPDIR/plain.conf"
+    write_conf "$conf" SSH_PORT=822
+    load_prep --config "$conf" --only ssh
+    [[ $ONLY == ssh && -z $SKIP ]]
+    step_selected ssh
+    refute step_selected update
+}
+
+@test "split_steps splits at blanks and line breaks, keeps each name once and never globs" {
+    [[ $(split_steps $'endlessh\n  aide\tssh endlessh') == "endlessh aide ssh" ]]
+    [[ -z $(split_steps '') && -z $(split_steps $' \n\t ') ]]
+    # commas separate names on the command line only, which turns them into spaces first
+    [[ $(split_steps 'endlessh,aide ssh') == "endlessh,aide ssh" ]]
+    [[ $(split_steps '*') == '*' ]]
+}
+
+@test "a two-line SKIP in the config keeps every line and the command line --skip (review of #276)" {
+    local conf="$BATS_TEST_TMPDIR/skip-lines.conf"
+    write_conf "$conf" $'SKIP=endlessh\naide'
+    load_prep --config "$conf" --skip ssh
+    [[ $SKIP == "endlessh aide ssh" ]]
+    refute step_selected ssh
+    refute step_selected endlessh
+    refute step_selected aide
+    step_selected update
+    load_prep --config "$conf"
+    [[ $SKIP == "endlessh aide" ]]
+    refute step_selected aide
+}
+
+@test "--only with the same steps as a two-line ONLY in another order replaces it without a warning (review of #276)" {
+    local conf="$BATS_TEST_TMPDIR/only-lines.conf"
+    write_conf "$conf" $'ONLY=update\nusers'
+    load_prep --config "$conf" --only users,update 2>"$BATS_TEST_TMPDIR/err"
+    [[ $ONLY == "users update" && ! -s $BATS_TEST_TMPDIR/err ]]
 }

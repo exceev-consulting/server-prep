@@ -97,6 +97,8 @@ ASSUME_YES=0
 FORCE=0   # --force: with --yes, yes to the questions whose default is no (confirm)
 ONLY=""
 SKIP=""
+CLI_ONLY=""       # the --only value: it replaces ONLY once the config file is sourced (issue #276)
+CLI_SKIP=""       # the --skip value: it is added to the config's SKIP
 CONFIG_FILE=""
 SAVED_ANSWERS=0   # 1 when --config is an answers file that save_answers wrote
 OLD_EMPTY_SERVICES=0   # 1 when those answers hold an empty DISABLE_SERVICES, as 1.1.1 or older saved "keep every service"
@@ -118,8 +120,8 @@ Usage: sudo $0 [options]
   --force              with --yes: also yes to the default-no questions (Docker restart, no SSH key for the
                        admin: the login check skips its key check, console login only). Without --yes: nothing
   --dry-run            show what would change, change nothing
-  --only a,b,c         run only these steps
-  --skip a,b,c         skip these steps
+  --only a,b,c         run only these steps (replaces ONLY from --config)
+  --skip a,b,c         skip these steps (adds to SKIP from --config)
   --list-steps         print the step names
   -h, --help           this help
 
@@ -141,6 +143,17 @@ invalid_steps() {   # invalid_steps NAMES...: print names not in ALL_STEPS
     done
 }
 
+# split_steps VALUE: the names of VALUE split at blanks and line breaks, as --validate reads ONLY and SKIP,
+# each name once, one space apart. A comma stays in the name, so the step check rejects it.
+split_steps() {
+    local words word out=""
+    read -rd '' -a words <<< "$1" || :   # -d '': every line; read returns 1 at the end of the input
+    for word in "${words[@]}"; do
+        [[ " $out " == *" $word "* ]] || out="${out:+$out }$word"
+    done
+    printf '%s\n' "$out"
+}
+
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --config) [[ $# -ge 2 ]] || { echo "--config needs a value" >&2; exit 2; }; CONFIG_FILE="$2"; shift 2 ;;
@@ -149,8 +162,8 @@ while [[ $# -gt 0 ]]; do
         --dry-run) DRY_RUN=1; shift ;;
         --validate) VALIDATE=1; shift ;;
         --upgrade) UPGRADE=1; shift ;;
-        --only) [[ $# -ge 2 ]] || { echo "--only needs a value" >&2; exit 2; }; ONLY="${2//,/ }"; shift 2 ;;
-        --skip) [[ $# -ge 2 ]] || { echo "--skip needs a value" >&2; exit 2; }; SKIP="${2//,/ }"; shift 2 ;;
+        --only) [[ $# -ge 2 && -n "${2//[,[:space:]]/}" ]] || { echo "--only needs a value" >&2; exit 2; }; CLI_ONLY="$(split_steps "${2//,/ }")"; shift 2 ;;
+        --skip) [[ $# -ge 2 ]] || { echo "--skip needs a value" >&2; exit 2; }; CLI_SKIP="$(split_steps "${2//,/ }")"; shift 2 ;;
         --list-steps) echo "$ALL_STEPS"; exit 0 ;;
         -h|--help) usage; exit 0 ;;
         *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
@@ -167,8 +180,8 @@ check_step_names() {   # check_step_names NAMES...
     fi
 }
 
-read -ra parsed_only <<< "$ONLY"
-read -ra parsed_skip <<< "$SKIP"
+read -ra parsed_only <<< "$CLI_ONLY"
+read -ra parsed_skip <<< "$CLI_SKIP"
 check_step_names "${parsed_only[@]}" "${parsed_skip[@]}"
 if [[ $FORCE -eq 1 && $ASSUME_YES -eq 0 && $VALIDATE -eq 0 && $UPGRADE -eq 0 ]]; then
     echo "--force does nothing without --yes: each question still asks." >&2
@@ -791,6 +804,17 @@ if [[ -n "$CONFIG_FILE" ]]; then
     # save_answers writes none or a list since #74: empty saved answers come from 1.1.1 or older
     [[ $SAVED_ANSWERS -eq 1 && -z "${DISABLE_SERVICES//[[:space:]]/}" ]] && OLD_EMPTY_SERVICES=1
 fi
+# The command line wins over the file (issue #276): --only replaces ONLY, and --skip adds to SKIP,
+# so a step the operator skipped anywhere never runs. Every line of the file's values counts, as for
+# --validate. The parser refuses an empty --only (a wrapper's empty variable), which would mean every step.
+ONLY="$(split_steps "$ONLY")"
+if [[ -n "$CLI_ONLY" ]]; then
+    if [[ -n "$ONLY" && "$(tr ' ' '\n' <<< "$ONLY" | sort)" != "$(tr ' ' '\n' <<< "$CLI_ONLY" | sort)" ]]; then
+        echo "WARN: --only \"$CLI_ONLY\" is used, not ONLY=\"$ONLY\" from $CONFIG_FILE" >&2
+    fi
+    ONLY="$CLI_ONLY"
+fi
+SKIP="$(split_steps "$SKIP $CLI_SKIP")"
 # Configs written before 1.1 used COOLIFY_* names
 PANEL_PUBKEY="${PANEL_PUBKEY:-${COOLIFY_PUBKEY:-}}"
 PANEL_ACCESS="${PANEL_ACCESS:-${COOLIFY_ACCESS:-}}"

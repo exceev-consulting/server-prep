@@ -619,12 +619,12 @@ window.SERVER_PREP_DATA = {
     {
       "script": "server-prep.sh",
       "flag": "--only a,b,c",
-      "help": "run only these steps"
+      "help": "run only these steps (replaces ONLY from --config)"
     },
     {
       "script": "server-prep.sh",
       "flag": "--skip a,b,c",
-      "help": "skip these steps"
+      "help": "skip these steps (adds to SKIP from --config)"
     },
     {
       "script": "server-prep.sh",
