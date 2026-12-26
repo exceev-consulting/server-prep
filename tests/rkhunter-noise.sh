@@ -161,6 +161,8 @@ printf 'WEB_CMD=""\n' > "$tmp/root/etc/rkhunter.conf.local"
 expect_download 'WEB_CMD="" in rkhunter.conf.local (what the step wrote before the fix)' "$EMPTY_CMD"
 printf 'WEB_CMD="/bin/false"\n' > "$tmp/root/etc/rkhunter.conf.local"
 expect_download 'WEB_CMD="/bin/false" (quotes)' ''
+printf 'WEB_CMD=/bin/false  # locked\n' > "$tmp/root/etc/rkhunter.conf.local"
+expect_download 'WEB_CMD=/bin/false with a comment after it' ''
 # The fix hint (rkhunter_download_fix): re-running the step, unless a WEB_CMD line in rkhunter.d/ is what wins.
 # expect_fix LABEL WANT_TEXT
 FIX='sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only rkhunter --yes'

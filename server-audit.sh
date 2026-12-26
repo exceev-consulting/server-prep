@@ -2190,6 +2190,7 @@ rkhunter_download() {
         [[ -e $f ]] && confs+=("$f")
     done
     cmd=$(grep -hs '^WEB_CMD=' "${confs[@]}" | tail -n 1 | sed 's/^WEB_CMD=//' | tr -d "\"'")
+    cmd=${cmd%%[[:space:]]*}   # rkhunter runs the first word, so a comment after it changes nothing
     if [[ $cmd != /bin/false ]]; then
         printf 'WEB_CMD is %s, not /bin/false: rkhunter --update would use wget or curl\n' "${cmd:-empty}"
     fi
