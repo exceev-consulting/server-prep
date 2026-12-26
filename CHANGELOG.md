@@ -45,8 +45,9 @@ Highlights of each release. The full list of merged pull requests is in each
   (GHSA-qxjv-6cvh-32c6, CVE-2026-129315): any local user can rename its entries, and Dokploy runs the scripts there
   as root. The result is now titled "World-writable files and directories in /etc" and lists the directories before
   the files. Its fix is `sudo chmod o-w <path>`, for a file or a directory: it removes write access for other users
-  and adds nothing. A world-writable directory with the sticky bit (as in `/tmp`) is not reported. To check a server,
-  run the audit again: `sudo ./server-audit.sh`.
+  and adds nothing. A world-writable directory with the sticky bit (as in `/tmp`) is not reported. The new
+  `kern.sticky_dirs` check warns about a directory without the sticky bit anywhere on the server; under `/etc`,
+  `kern.world_writable` FAILs for it too. To check a server, run the audit again: `sudo ./server-audit.sh`.
 
 ## [1.1.2] - 2026-12-12
 
