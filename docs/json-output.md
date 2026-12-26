@@ -262,7 +262,7 @@ not a FAIL. The id's prefix is not always its category: `net.exposure` is in `fi
 | `kern.sysctl` | the kernel security parameters have their safe value | PASS, WARN, FAIL | always |
 | `kern.sysctl_anssi` | the other kernel parameters of ANSSI R9, R12 and R14 that the sysctl step sets | PASS, WARN | always |
 | `kern.apparmor` | AppArmor is on | PASS, WARN | always |
-| `kern.world_writable` | no file in `/etc` is writable by every user | PASS, FAIL | root only |
+| `kern.world_writable` | no file or directory in `/etc` is writable by every user; a directory with the sticky bit is allowed | PASS, FAIL | root only |
 | `kern.suid` | SUID files outside the standard paths belong to a package | PASS, WARN | root only |
 | `kern.sticky_dirs` | every folder that every user can write to has the sticky bit and belongs to root (ANSSI R54) | PASS, WARN | root only |
 | `kern.unowned_files` | no file belongs to a user or group that does not exist (ANSSI R53) | PASS, INFO | root only |

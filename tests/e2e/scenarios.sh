@@ -13,6 +13,7 @@ prep-run|server-prep|Real run with the CI config (Coolify, SSH on 822)
 ssh-access|ssh|SSH as a user sees it after server-prep
 docker-firewall|firewall|Docker vs firewall: a published port stays closed from outside
 audit-prepared|audit|Audit the prepared server: 0 FAIL
+audit-world-writable|audit|Audit flags a world-writable directory in /etc, not a sticky one, and passes once chmod o-w fixes it
 prep-rerun|server-prep|Second run changes nothing
 dokploy-overrides|server-prep|The files of the Dokploy Security dialog: the audit and the SSH step warn, the ips step restores the whitelist
 firewall-rerun|firewall|Firewall re-run with other answers: only the rules they ask for stay
@@ -258,7 +259,8 @@ check_audit_clean() {   # 0 FAIL, and the checks a prepared server must pass
         fw.docker_bypass net.exposure net.sensitive_ports ips.fail2ban ips.crowdsec ips.crowdsec_bouncer ips.f2b_sshd_jail ips.f2b_ignoreip \
         upd.unattended upd.third_party upd.repo_keys acc.sudo_log acc.password_policy acc.password_dict kern.sysctl mon.auditd \
         mon.rkhunter mon.rkhunter_config dock.log_rotation res.swap panel.root_key \
-        acc.session_timeout acc.service_accounts acc.sensitive_files acc.password_hash kern.sysctl_anssi kern.sticky_dirs; do
+        acc.session_timeout acc.service_accounts acc.sensitive_files acc.password_hash kern.sysctl_anssi kern.sticky_dirs \
+        kern.world_writable; do
         st="$(audit_status "$id")"
         check_eq "$id passes" "$st" PASS
     done
@@ -688,6 +690,38 @@ sc_audit_prepared() {
     [[ $msg == *"over IPv4 and IPv6"* ]]
     check "Docker vs firewall covers IPv4 and IPv6" $? "$msg"
     check_regressions
+    finish
+}
+
+# GHSA-qxjv-6cvh-32c6 (issue #211): /etc/dokploy at 0777 from Dokploy's installer before 2026-11-12.
+sc_audit_world_writable() {
+    begin audit-world-writable
+    local rc log="$WORK/world-writable.log"
+    as_root 'rm -rf /etc/server-prep-e2e-world-writable /etc/server-prep-e2e-sticky &&
+        mkdir -p /etc/server-prep-e2e-world-writable /etc/server-prep-e2e-sticky &&
+        chmod 777 /etc/server-prep-e2e-world-writable && chmod 1777 /etc/server-prep-e2e-sticky' < /dev/null
+    check_eq "a world-writable directory and a sticky one are created in /etc" "$?" 0
+    SSH_LIMIT=600 as_root "cd $VM_REPO && bash ./server-audit.sh --no-color --no-network" < /dev/null > "$log" 2>&1
+    rc=$?
+    log_to < "$log" > /dev/null
+    check_eq "the audit exits 1" "$rc" 1
+    grep -qF 'FAIL] World-writable files and directories in /etc - /etc/server-prep-e2e-world-writable' "$log"
+    check "kern.world_writable FAILs and names the world-writable directory" $?
+    grep -qF 'fix: sudo chmod o-w <path>' "$log"
+    check "its fix is sudo chmod o-w <path>" $?
+    ! grep -q 'World-writable files and directories in /etc - .*server-prep-e2e-sticky' "$log"
+    check "a world-writable directory with the sticky bit is not reported" $?
+    # The audit's fix on the world-writable directory (0777 becomes 0775); the sticky one stays for the next audit.
+    as_root 'chmod o-w /etc/server-prep-e2e-world-writable' < /dev/null
+    check_eq "chmod o-w runs on the world-writable directory" "$?" 0
+    SSH_LIMIT=600 as_root "cd $VM_REPO && bash ./server-audit.sh --no-color --no-network" < /dev/null > "$log" 2>&1
+    rc=$?
+    log_to < "$log" > /dev/null
+    check_eq "the audit exits 0 again" "$rc" 0
+    grep -qF 'PASS] World-writable files and directories in /etc - None' "$log"
+    check "kern.world_writable PASSes with none, the sticky directory still there" $?
+    as_root 'rm -rf /etc/server-prep-e2e-world-writable /etc/server-prep-e2e-sticky' < /dev/null
+    check_eq "the test directories are removed" "$?" 0
     finish
 }
 

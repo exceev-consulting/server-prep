@@ -5,6 +5,15 @@ Highlights of each release. The full list of merged pull requests is in each
 
 ## [Unreleased]
 
+- **Security fix:** the audit's `kern.world_writable` now reports world-writable directories under `/etc` that lack
+  the sticky bit, such as `/etc/dokploy` at 0777 on hosts installed with Dokploy's installer before 2026-11-12
+  (GHSA-qxjv-6cvh-32c6, CVE-2026-129315): any local user can rename its entries, and Dokploy runs the scripts there
+  as root. The result is now titled "World-writable files and directories in /etc" and lists the directories before
+  the files. Its fix is `sudo chmod o-w <path>`, for a file or a directory: it removes write access for other users
+  and adds nothing. A world-writable directory with the sticky bit (as in `/tmp`) is not reported. Since 1.2.0,
+  `kern.sticky_dirs` warns about a directory without the sticky bit anywhere on the server; under `/etc`,
+  `kern.world_writable` FAILs for it too. To check a server, run the audit again: `sudo ./server-audit.sh`.
+
 ## [1.2.0] - 2026-12-26
 
 - Releases now go out every Friday, from 14:00 Paris time, made by the release workflow on its own: fixes reach your
