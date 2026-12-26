@@ -6209,6 +6209,7 @@ Pin-Priority: 900
 EOF
 }
 
+CLOUDFLARED_UNIT=/etc/systemd/system/cloudflared.service   # the unit 'cloudflared service install' writes; tests point it elsewhere
 step_cloudflared() {
     [[ "$PANEL_ACCESS" == *cloudflared* ]] || return $SKIP_RC
     # cloudflared from Cloudflare's repository (an earlier run, which kept the key in /usr/share/keyrings, or
@@ -6219,7 +6220,13 @@ step_cloudflared() {
     if systemctl is-active --quiet cloudflared 2>/dev/null; then
         note "cloudflared tunnel service already running"
     elif [[ -z "$CLOUDFLARED_TOKEN" ]]; then
-        todo "Install the Cloudflare Tunnel: create a tunnel in Zero Trust and run 'sudo cloudflared service install <TOKEN>'"
+        # Never put the token on a command line: sudo, the journal and the shell history keep the whole command,
+        # token included. The step takes the token at a hidden prompt instead.
+        if [[ -f "$CLOUDFLARED_UNIT" || "$(systemctl show -p LoadState --value cloudflared 2>/dev/null)" == loaded ]]; then
+            todo "Start the Cloudflare Tunnel: run 'sudo systemctl enable --now cloudflared', then check 'journalctl -u cloudflared' if it stops again"
+            note "cloudflared service installed but not running"; return $SKIP_RC
+        fi
+        todo "Install the Cloudflare Tunnel: create a tunnel in Cloudflare Zero Trust, then re-run this step and type its token at the hidden prompt: sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only cloudflared (keep cloudflared in the access methods)"
         note "no tunnel token given"; return $SKIP_RC
     else
         if ! have cloudflared; then
