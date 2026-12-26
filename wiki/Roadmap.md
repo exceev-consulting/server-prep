@@ -24,21 +24,20 @@ And these views: All items, Board, Agent-ready, Phase 0: Foundation, Bugs, and N
 
 ## Phases (milestones)
 
-Each phase is a GitHub [milestone](https://github.com/exceev-consulting/server-prep/milestones). The phases are in order: Phase 0 unblocks the rest. Bug fixes go in their own milestone, released as a patch.
+Each phase is a GitHub [milestone](https://github.com/exceev-consulting/server-prep/milestones). The phases are in order: Phase 0 unblocks the rest. Fixes go in the weekly `Release` milestones instead (see *Weekly releases* below).
 
-### Next patch release
+### Weekly releases
 
-[Milestone](https://github.com/exceev-consulting/server-prep/milestone/6) · Epic [#12](https://github.com/exceev-consulting/server-prep/issues/12)
+A release goes out every Friday from 14:00 Paris time, made by the release workflow on its own. Each shipping Friday has a `Release YYYY-MM-DD` [milestone](https://github.com/exceev-consulting/server-prep/milestones), due that day, and the next two are always open:
 
-Fixes from a code review of the scripts, the docs and CI (October 2026). Each defect was found by reading the code. **None was reproduced on a server yet**, so confirm it on a throwaway VM first. Examples:
+- bug, security and documentation fixes go in the current one (after Thursday 18:00 Paris time, the next one);
+- every open pull request that is not a draft goes in the current one too, while its issue keeps its phase;
+- features and epics stay in their phase, and sub-issues in their parent's phase;
+- proposals that no maintainer has reviewed get no milestone.
 
-- **done:** secrets in a log file that other users can read ([#64](https://github.com/exceev-consulting/server-prep/issues/64));
-- **done:** `--yes` answering the SSH safety prompt by itself ([#65](https://github.com/exceev-consulting/server-prep/issues/65));
-- **done:** `rollback.sh` that can lock you out ([#71](https://github.com/exceev-consulting/server-prep/issues/71));
-- **done:** the audit's "Docker vs firewall" check passing too easily ([#69](https://github.com/exceev-consulting/server-prep/issues/69));
-- **done:** `server-prep.sh` exiting 0 when a step failed ([#76](https://github.com/exceev-consulting/server-prep/issues/76)).
+On Friday the workflow closes the week's milestone with its result (the version released, or why there was none) and moves what is still open to the next one. There is no release on the holiday Fridays 2026-12-25 and 2027-01-01. How it works: [Releases (maintainers)](https://github.com/exceev-consulting/server-prep/blob/main/CONTRIBUTING.md#releases-maintainers).
 
-Many of these are small and labelled `good first issue` or `agent-ready`.
+The weekly milestones replace the *Next patch release* milestone. Its fixes, from a code review of October 2026 (epic [#12](https://github.com/exceev-consulting/server-prep/issues/12)), are released.
 
 ### Phase 0: Foundation
 
@@ -98,6 +97,12 @@ Today server-prep is written for a fresh server. This phase makes it safe on a s
 - step fixes so nothing in use is cut or restarted: the firewall ([#114](https://github.com/exceev-consulting/server-prep/issues/114), [#115](https://github.com/exceev-consulting/server-prep/issues/115)), SSH ([#116](https://github.com/exceev-consulting/server-prep/issues/116), [#117](https://github.com/exceev-consulting/server-prep/issues/117)), updates and Docker ([#113](https://github.com/exceev-consulting/server-prep/issues/113), [#118](https://github.com/exceev-consulting/server-prep/issues/118)), fail2ban and CrowdSec ([#119](https://github.com/exceev-consulting/server-prep/issues/119)), and other settings ([#120](https://github.com/exceev-consulting/server-prep/issues/120));
 - a full-state backup with a verified rollback ([#122](https://github.com/exceev-consulting/server-prep/issues/122)), and a run that fixes only what the audit marks as failed ([#123](https://github.com/exceev-consulting/server-prep/issues/123));
 - an end-to-end test on a server in use ([#124](https://github.com/exceev-consulting/server-prep/issues/124)), a guide ([#125](https://github.com/exceev-consulting/server-prep/issues/125)) and a `/new-server` path for these servers ([#126](https://github.com/exceev-consulting/server-prep/issues/126)).
+
+### Phase 6: Keep prepared servers secure over time
+
+[Milestone](https://github.com/exceev-consulting/server-prep/milestone/10) · Proposal [#229](https://github.com/exceev-consulting/server-prep/issues/229)
+
+A prepared server stays hardened after day one: OS release upgrades and end of support, audit drift, panel versions with known flaws, and the supply chain of the scripts and their apt repositories.
 
 ## How to pick an item
 

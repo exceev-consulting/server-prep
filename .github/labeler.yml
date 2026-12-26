@@ -1,0 +1,80 @@
+# Area labels added to pull requests from the paths they change (issue #41), read by actions/labeler
+# (v5 or later: changed-files and any-glob-to-any-file).
+#
+# - The labeler workflow of #41 (pull_request_target, no checkout) reads this file from the base
+#   branch at each event, so a change here applies to every pull request from its next event on.
+# - Every label here must exist, with the same name, in .github/labels.yml: tests/check-pr.sh checks
+#   it (CI runs it through tests/exit-status.sh).
+# - The workflow keeps sync-labels off: labels are only added, never removed, so a label set by hand
+#   stays.
+# - Quote every value: the names hold ": " and some globs start with *. tests/check-pr.sh reads this
+#   file with a strict reader: comments, blank lines, and the four line shapes below.
+# - The globs match dot folders too (.github/, .claude/): the labeler's dot input is on by default.
+# - Beyond the list of #41, the other paths go to the area that their label's description in
+#   .github/labels.yml points to (server-prep.conf.example to prep, wiki/ to community, site/ to
+#   site...). Today only LICENSE, .editorconfig, .gitignore and .github/assets/ get no area label.
+
+"area: prep":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "server-prep.sh"
+          - "server-prep.conf.example"
+
+"area: audit":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "server-audit.sh"
+
+"area: preconfig":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "server-preconfig.sh"
+
+"area: docs":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "docs/**"
+          - "*.md"
+
+"area: ci":
+  - changed-files:
+      - any-glob-to-any-file:
+          - ".github/workflows/**"
+          - "scripts/**"
+          - "tests/**"
+          - ".github/*.yml"
+          - ".gitleaks.toml"
+          - ".markdownlint-cli2.yaml"
+          - ".yamllint.yml"
+          - "lychee.toml"
+
+"area: agents":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "AGENTS.md"
+          - "CLAUDE.md"
+          - ".claude/**"
+          - ".agents/**"
+          - ".codex/**"
+          - ".github/AGENTS.md"
+          - ".github/CLAUDE.md"
+          - "CLAUDE.local.md.example"
+
+"area: extras":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "extras/**"
+
+"area: community":
+  - changed-files:
+      - any-glob-to-any-file:
+          - ".github/ISSUE_TEMPLATE/**"
+          - ".github/DISCUSSION_TEMPLATE/**"
+          - ".github/pull_request_template.md"
+          - ".github/CODEOWNERS"
+          - "wiki/**"
+
+"area: site":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "site/**"
