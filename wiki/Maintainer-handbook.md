@@ -8,12 +8,12 @@ Every new issue gets, within a few days:
 - one or more **area** labels: `area: prep`, `area: audit`, `area: preconfig`, `area: docs`, `area: ci`, `area: agents`, `area: community`, `area: site`, `area: extras`;
 - a **priority** (`priority: critical` to `priority: low`) and a **size** (`size: S` under a day, `M` one to three days, `L` more);
 - a **panel** label when it is panel-specific: `panel: coolify`, `panel: dokploy`, `panel: openship`;
-- a **milestone** (the phase it belongs to, or *Next patch release* for fixes);
+- a **milestone**: this week's `Release YYYY-MM-DD` for a bug, security or documentation fix (after Thursday 18:00 Paris time, next week's), the phase for a feature or an epic, the parent's phase for a sub-issue, and none for a proposal you have not reviewed yet;
 - a parent epic when it is part of one, as a sub-issue.
 
 Use `status: needs-repro` when the report lacks the steps or the output, and `status: blocked` when it waits on something else. Add `agent-ready` only when the issue has acceptance criteria and verification commands. `good first issue` marks small, well-scoped tasks.
 
-The release notes group merged pull requests by the `security`, `enhancement`, `bug` and `documentation` labels. `skip-changelog` leaves a pull request out.
+The release notes group merged pull requests by the `breaking`, `security`, `enhancement`, `bug` and `documentation` labels. `skip-changelog` leaves a pull request out. The same labels choose the next version.
 
 ## Pull requests
 
@@ -27,10 +27,10 @@ The release notes group merged pull requests by the `security`, `enhancement`, `
 
 ## Releases
 
-One button: **Actions → release → Run workflow**, then choose `patch`, `minor` or `major`. From a terminal:
+The release workflow releases `main` on its own every Friday from 14:00 Paris time: the weekly release train ([ADR 0004](https://github.com/exceev-consulting/server-prep/blob/main/docs/decisions/0004-weekly-release-train.md)). The labels of the pull requests merged since the last tag choose the version: `breaking` stops the train (you run a major release by hand when it is ready), `enhancement` gives a minor release, anything else a patch. It skips the week when nothing user-visible was merged. To release by hand any day, for a hotfix, a security fix or a major release (**Actions → release → Run workflow** does the same):
 
 ```bash
-gh workflow run release -f bump=patch
+gh workflow run release -f bump=auto
 ```
 
 The workflow bumps `PREP_VERSION`, moves the `[Unreleased]` notes under the new version, regenerates the setup console data and puts that commit straight on `main`, then tags and publishes the release with the scripts, the Telegraf template and `SHA256SUMS`. Everything else reaches `main` through an approved pull request: the release GitHub App, used only by this workflow, is the one exception.
@@ -48,9 +48,19 @@ To rotate the release app's private key (for example when it may have leaked, or
 
 3. Back on the app's settings page, delete the old key. The next release uses the new one.
 
+### Hold, block or skip a week
+
+- **Hold** the train while you wait for something: `gh variable set RELEASE_HOLD -b "waiting for #<n>"`. Release it with `gh variable delete RELEASE_HOLD`. If it is still held on Saturday at 12:00 Paris time, that week has no release. A hold also stops a release whose `release: vX.Y.Z` commit is on `main` but whose run stopped before the release was published: the train finishes it only once the hold is gone.
+- **Block** it on one issue or pull request: add the `release-blocker` label. The train waits while one is open, and skips the week if one is still open at the last call.
+- **Force** a release past a hold, a blocker, the e2e tests (running or red) or "nothing user-visible" (never past lint): `gh workflow run release -f bump=auto -f force=true`.
+- **Holidays:** no release and no milestone on the Fridays of `RELEASE_SKIP_FRIDAYS` (in `.github/workflows/release.yml`; today 2026-12-25 and 2027-01-01). To change the list without a pull request, set the repository variable: `gh variable set RELEASE_SKIP_FRIDAYS -b "2027-12-24 2027-12-31"`.
+- **What would Friday do?** `REPO=exceev-consulting/server-prep scripts/release-plan.sh --event preview` prints the decision, the version and the reason, without changing anything.
+- **The week's milestone:** the workflow closes it on Friday with its result and moves what is still open to the next `Release` milestone. Do not move them by hand.
+- **No run at all on a Friday:** GitHub turns off a schedule after 60 days without activity in the repository. Turn it back on with `gh workflow enable release`.
+
 ## Hotfixes
 
-A hotfix is a fix that cannot wait for the next patch release. The full decision is
+A hotfix is a fix that cannot wait for Friday's release. The full decision is
 [ADR 0003](https://github.com/exceev-consulting/server-prep/blob/main/docs/decisions/0003-hotfix-lane.md).
 
 - **S1, blocking:** a step fails with the default answers on a supported system, a release is unusable, the audit passes
@@ -64,10 +74,14 @@ When you are told about a critical issue:
    before every milestone, on a `claude/hotfix-<n>-...` branch. Without the label nothing is developed: the label is
    your go-ahead. You can also fix it yourself on a `hotfix/<topic>` branch.
 3. Review the pull request. It goes first in the review, fix and conflict routines.
-4. Merge it, then release:
+4. Merge it, then release. Without `force`, the release waits for the `lint` check of the merge commit and, when the
+   fix changes a script, for the e2e run that the merge starts on `main` (about 30 minutes): the run says so, so start
+   it again once they pass. To release at once, without waiting for the e2e tests, force it. `force` never skips
+   lint, so wait for the `lint` check first:
 
    ```bash
-   gh workflow run release -f bump=patch
+   gh workflow run release -f bump=auto                  # after lint and the e2e run on main
+   gh workflow run release -f bump=auto -f force=true    # at once: an exploitable security defect
    ```
 
 5. For a security fix, start the CHANGELOG line with `**Security fix:**` and say which step to re-run. The audit check
