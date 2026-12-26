@@ -162,14 +162,14 @@ You should see the rules, each ending with a key such as `-k identity` or `-k ss
 
 ## What the audit score means
 
-`server-audit.sh` has 75 checks (some run only where they apply) and gives each one a status:
+`server-audit.sh` has 76 checks (some run only where they apply) and gives each one a status:
 
 - **PASS**: good.
 - **WARN**: worth a look, not always a problem.
 - **FAIL**: a real security gap. The script exits with code 1 when there is at least one FAIL.
 - **INFO**: a fact, not scored.
 
-The score is `(PASS × 100 + WARN × 50) / (PASS + WARN + FAIL)`, so 100 means all PASS. A prepared server usually has about 43 PASS and 0 FAIL. Some WARNs are normal: many services on a desktop (GNOME), regular updates waiting, or a reboot pending after a kernel update. Aim for **0 FAIL**, not for 100.
+The score is `(PASS × 100 + WARN × 50) / (PASS + WARN + FAIL)`, so 100 means all PASS. A prepared server usually has about 51 PASS and 0 FAIL. Some WARNs are normal: many services on a desktop (GNOME), regular updates waiting, or a reboot pending after a kernel update. Aim for **0 FAIL**, not for 100.
 
 ```bash
 sudo ./server-audit.sh

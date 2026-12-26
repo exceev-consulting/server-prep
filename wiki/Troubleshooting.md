@@ -14,7 +14,7 @@ Known problems with server-prep, grouped by area: what you see, why it happens, 
   ```bash
   sudo ./server-audit.sh
   ```
-  A prepared server shows about 43 PASS and 0 FAIL.
+  A prepared server shows about 51 PASS and 0 FAIL.
 
 ## Read the log and the report
 

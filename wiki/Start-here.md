@@ -161,7 +161,7 @@ If the report says a reboot is needed (for example after a kernel update), reboo
 sudo ./server-audit.sh
 ```
 
-You want `0 FAIL`. A prepared server usually shows around 40 PASS. Some WARNs are normal:
+You want `0 FAIL`. A prepared server usually shows about 51 PASS. Some WARNs are normal:
 
 - regular (non-security) updates are pending;
 - a reboot is pending right after an upgrade;
