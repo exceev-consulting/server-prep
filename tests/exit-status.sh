@@ -52,20 +52,49 @@ for step in ssh endlessh update telegram; do
 done
 printf '\n'
 EOF
+expect_selected() {   # expect_selected "WANT" "LABEL" ARGS...: the steps --yes ARGS select; stderr goes to $tmp/stderr
+    local want="$1" label="$2" out
+    shift 2
+    out="$(bash "$tmp/selected-steps" "$SCRIPT" --yes "$@" 2>"$tmp/stderr")"
+    if [[ "$out" != "$want" ]]; then
+        printf 'not ok: %s: selected "%s", want "%s"\n' "$label" "$out" "$want"
+        cat "$tmp/stderr" >&2
+        exit 1
+    fi
+    printf 'ok: %s\n' "$label"
+}
 printf 'ONLY="update users"\nSKIP="endlessh"\n' > "$tmp/config"
-out="$(bash "$tmp/selected-steps" "$SCRIPT" --yes --config "$tmp/config" --only telegram --skip ssh 2>/dev/null)"
-if [[ "$out" != 'ssh=skip endlessh=skip update=skip telegram=run ' ]]; then
-    printf 'not ok: --only and --skip lost to the config, got "%s"\n' "$out"
+expect_selected 'ssh=skip endlessh=skip update=skip telegram=run ' \
+    '--only replaces the config ONLY and --skip adds to its SKIP' --config "$tmp/config" --only telegram --skip ssh
+if ! grep -qF 'WARN: --only "telegram" is used, not ONLY="update users" from' "$tmp/stderr"; then
+    printf 'not ok: no warning that --only telegram replaced ONLY="update users"\n'
+    cat "$tmp/stderr" >&2
     exit 1
 fi
-printf 'ok: --only replaces the config ONLY and --skip adds to its SKIP\n'
+printf 'ok: --only warns when the config ONLY names other steps\n'
+expect_selected 'ssh=skip endlessh=skip update=run telegram=skip ' \
+    '--only naming the config ONLY steps in another order' --config "$tmp/config" --only users,update
+if [[ -s "$tmp/stderr" ]]; then
+    printf 'not ok: --only users,update printed a warning about ONLY="update users"\n'
+    cat "$tmp/stderr" >&2
+    exit 1
+fi
+printf 'ok: --only naming the same steps in another order does not warn\n'
+# An empty --only (a wrapper's empty variable) keeps the config ONLY: it never means every step.
+expect_selected 'ssh=skip endlessh=skip update=run telegram=skip ' \
+    '--only "" keeps the config ONLY' --config "$tmp/config" --only ''
+# Every line of a SKIP written on two lines counts, and --skip still adds to it.
+printf 'SKIP="endlessh\ntelegram"\n' > "$tmp/config"
+expect_selected 'ssh=skip endlessh=skip update=run telegram=skip ' \
+    'a two-line SKIP in the config and --skip ssh skip all three' --config "$tmp/config" --skip ssh
+expect_selected 'ssh=run endlessh=skip update=run telegram=skip ' \
+    'a two-line SKIP in the config skips the steps of both lines' --config "$tmp/config"
 printf 'SSH_PORT="822"\n' > "$tmp/config"
-out="$(bash "$tmp/selected-steps" "$SCRIPT" --yes --config "$tmp/config" --only ssh 2>/dev/null)"
-if [[ "$out" != 'ssh=run endlessh=skip update=skip telegram=skip ' ]]; then
-    printf 'not ok: --only with a config without ONLY selected "%s"\n' "$out"
-    exit 1
-fi
-printf 'ok: --only with a config without ONLY still selects only that step\n'
+expect_selected 'ssh=run endlessh=skip update=skip telegram=skip ' \
+    '--only with a config without ONLY still selects only that step' --config "$tmp/config" --only ssh
+# Commas separate names on the command line only: in the config the step check rejects them, as --validate does.
+printf 'SKIP="endlessh,telegram"\n' > "$tmp/config"
+expect_usage_error "Unknown step: endlessh,telegram" --config "$tmp/config" --skip ssh
 
 # A glob in a step name is reported literally, not expanded to local filenames.
 expect_usage_error "Unknown step: *" --only '*'

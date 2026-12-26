@@ -659,3 +659,38 @@ $DPKG_ERROR") APT_RCS=(100)
     step_selected ssh
     refute step_selected update
 }
+
+@test "step_words splits at blanks and line breaks, keeps each name once and never globs" {
+    [[ $(step_words $'endlessh\n  aide\tssh endlessh') == "endlessh aide ssh" ]]
+    [[ -z $(step_words '') && -z $(step_words $' \n\t ') ]]
+    # commas separate names on the command line only, which turns them into spaces first
+    [[ $(step_words 'endlessh,aide ssh') == "endlessh,aide ssh" ]]
+    [[ $(step_words '*') == '*' ]]
+}
+
+@test "a two-line SKIP in the config keeps every line and the command line --skip (review of #276)" {
+    local conf="$BATS_TEST_TMPDIR/skip-lines.conf"
+    write_conf "$conf" $'SKIP=endlessh\naide'
+    load_prep --config "$conf" --skip ssh
+    [[ $SKIP == "endlessh aide ssh" ]]
+    refute step_selected ssh
+    refute step_selected endlessh
+    refute step_selected aide
+    step_selected update
+    load_prep --config "$conf"
+    [[ $SKIP == "endlessh aide" ]]
+    refute step_selected aide
+}
+
+@test "an empty --only keeps ONLY from the config, and the same steps in another order replace it (review of #276)" {
+    local conf="$BATS_TEST_TMPDIR/only-lines.conf"
+    write_conf "$conf" $'ONLY=update\nusers'
+    load_prep --config "$conf" --only ''
+    [[ $ONLY == "update users" ]]
+    step_selected users
+    refute step_selected ssh
+    load_prep --config "$conf" --only ' , '
+    [[ $ONLY == "update users" ]]
+    load_prep --config "$conf" --only users,update 2>"$BATS_TEST_TMPDIR/err"
+    [[ $ONLY == "users update" && ! -s $BATS_TEST_TMPDIR/err ]]
+}
