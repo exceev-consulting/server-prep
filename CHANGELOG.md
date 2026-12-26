@@ -41,10 +41,11 @@ Highlights of each release. The full list of merged pull requests is in each
   need root. `acc.sensitive_files` and `acc.password_hash` can give FAIL, so a server that
   passed before can now make the audit exit with 1.
 - Fix: `server-audit.sh` counted a Docker-published port as firewalled when the UFW route rule that opens it was
-  written on a range (`sudo ufw route allow 7990:8010/tcp`) or a list. The Docker branch of `net.exposure` now matches
-  the route rule's port spec with the same matcher as local rules, so a container port inside the range (Coolify's
-  dashboard on 8000, for one) is exposed, and `net.sensitive_ports` warns. A rule written by the firewall step, one
-  exact port per rule, behaves as before.
+  written on a range (`sudo ufw route allow 7990:8010/tcp`) or a list, was a `limit` rule (`sudo ufw route limit
+  8000/tcp`), or named no port (`sudo ufw route allow proto tcp from any to any`, or a rule with interfaces only). The
+  Docker branch of `net.exposure` now reads route rules as it reads local rules, so a container port they open
+  (Coolify's dashboard on 8000, for one) is exposed, and `net.sensitive_ports` warns. A rule written by the firewall
+  step, one exact port per rule, behaves as before.
 
 ## [1.1.2] - 2026-12-12
 

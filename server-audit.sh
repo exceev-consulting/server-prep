@@ -1006,24 +1006,17 @@ fi
 # when it is not a prefix (203.0.113.0/255.255.0.255): such a To value is left whole and matches nothing.
 ufw_rule_fields() {
     local line="$1" rule_re='^([^#]*[^#[:space:]])[[:space:]]+(ALLOW|LIMIT)[[:space:]]+(IN[[:space:]]+)?(.+)$'
-    local iface_re='^(.+) on ([^[:space:]()]+)$' label_re='^(.+[^[:space:]]) \([A-Za-z0-9][A-Za-z0-9 _.+-]*( \(v6\))?\)$'
     # Groups: 1 the address (IPv4, or IPv6 with two colons or more), 2 an optional /prefix (digits),
     # 3 a /proto (starts with a letter, so it is never a prefix) or " SPEC", 4 that SPEC.
     local dst_re='^([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+|[0-9A-Fa-f]*:[0-9A-Fa-f:]*:[0-9A-Fa-f.:]*)(/[0-9]+)?(/[a-z][a-z0-9]*| (.+))?$'
     [[ "$line" =~ $rule_re ]] || return 1
     # A glob, not =~, so BASH_REMATCH keeps the groups read below.
     [[ -z "${BASH_REMATCH[3]}" && ( "${BASH_REMATCH[4]}" == FWD[[:space:]]* || "${BASH_REMATCH[4]}" == OUT[[:space:]]* ) ]] && return 1
-    UFW_R_TO="${BASH_REMATCH[1]}"; UFW_R_FROM="${BASH_REMATCH[4]}"; UFW_R_IFACE=""; UFW_R_DST=""
+    UFW_R_FROM="${BASH_REMATCH[4]}"; UFW_R_DST=""
+    # Sets UFW_R_TO and UFW_R_IFACE. It runs =~, so BASH_REMATCH is read before it.
+    ufw_to_strip "${BASH_REMATCH[1]}"
     UFW_R_FROM="${UFW_R_FROM%"${UFW_R_FROM##*[![:space:]]}"}"
-    # " on <iface>" comes last, after the label and after " (v6)". Anchored at the end with no spaces
-    # or parentheses, so a profile name such as "Web on Demand" stays inside its label.
-    if [[ "$UFW_R_TO" =~ $iface_re ]]; then
-        UFW_R_TO="${BASH_REMATCH[1]}"; UFW_R_IFACE="${BASH_REMATCH[2]}"
-    fi
-    UFW_R_TO="${UFW_R_TO% (v6)}"; UFW_R_FROM="${UFW_R_FROM% (v6)}"
-    if [[ "$UFW_R_TO" =~ $label_re ]]; then
-        UFW_R_TO="${BASH_REMATCH[1]}"
-    fi
+    UFW_R_FROM="${UFW_R_FROM% (v6)}"
     # After the label, so 203.0.113.10 22/tcp (OpenSSH) gives 203.0.113.10 and 22/tcp.
     if [[ "$UFW_R_TO" =~ $dst_re ]]; then
         UFW_R_DST="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
@@ -1032,6 +1025,24 @@ ufw_rule_fields() {
             ' '*) UFW_R_TO="${BASH_REMATCH[4]}" ;;
             *) UFW_R_TO=Anywhere ;;
         esac
+    fi
+    return 0
+}
+
+# ufw_to_strip TO: removes what ufw prints after the port spec of a To value, as ufw_rule_fields (local
+# rules) and ufw_fwd_open (route rules) both need it: " on <iface>", which comes last, after the label
+# and after " (v6)", and goes to UFW_R_IFACE; then " (v6)"; then a profile label (22/tcp (OpenSSH) and
+# 22/tcp (OpenSSH (v6)) give 22/tcp). The rest goes to UFW_R_TO. The interface is anchored at the end
+# with no spaces or parentheses, so a profile name such as "Web on Demand" stays inside its label.
+ufw_to_strip() {
+    local iface_re='^(.+) on ([^[:space:]()]+)$' label_re='^(.+[^[:space:]]) \([A-Za-z0-9][A-Za-z0-9 _.+-]*( \(v6\))?\)$'
+    UFW_R_TO="$1"; UFW_R_IFACE=""
+    if [[ "$UFW_R_TO" =~ $iface_re ]]; then
+        UFW_R_TO="${BASH_REMATCH[1]}"; UFW_R_IFACE="${BASH_REMATCH[2]}"
+    fi
+    UFW_R_TO="${UFW_R_TO% (v6)}"
+    if [[ "$UFW_R_TO" =~ $label_re ]]; then
+        UFW_R_TO="${BASH_REMATCH[1]}"
     fi
     return 0
 }
@@ -1244,23 +1255,24 @@ ufw_port_access() {
     echo "$best"
 }
 
-# ufw_fwd_open PORT: does a route rule (ALLOW FWD) in UFW_STATUS forward PORT to everyone? A route
-# rule filters forwarded traffic (Docker's published ports), not the server's own sockets, so
-# ufw_port_access skips it. To is a port spec, matched like a local rule (ufw_spec_match): an exact
-# port, a range (7990:8010/tcp) and a list (8000,8443/tcp) all count. From must start with Anywhere,
-# and a rule on one interface still counts, as the exact-port match it replaces did. The firewall step
-# writes one port per rule; a range or a list comes from a rule written by hand (issue #273).
+# ufw_fwd_open PORT: does a route rule (ALLOW FWD or LIMIT FWD) in UFW_STATUS forward PORT/tcp to
+# everyone? A route rule filters forwarded traffic (Docker's published ports), not the server's own
+# sockets, so ufw_port_access skips it. LIMIT only slows down new connections, so it counts as open,
+# as it does for a local rule. To is read as for a local rule (ufw_to_strip, then ufw_spec_match): an
+# exact port, a range (7990:8010/tcp) and a list (8000,8443/tcp) count, and so do Anywhere (a rule with
+# no port, or with interfaces only) and Anywhere/tcp (`ufw route allow proto tcp from any to any`).
+# From must start with Anywhere. A rule on one interface still counts, as the exact-port match it
+# replaces did. The firewall step writes one port per rule; the other forms come from rules written
+# by hand (issue #273). It sets UFW_R_TO and UFW_R_IFACE, like ufw_rule_fields.
 ufw_fwd_open() {
-    local port="$1" line to from iface_re='^(.+) on ([^[:space:]()]+)$'
-    local label_re='^(.+[^[:space:]]) \([A-Za-z0-9][A-Za-z0-9 _.+-]*( \(v6\))?\)$'
+    local port="$1" line
     while IFS= read -r line; do
-        [[ "$line" =~ ^([^#]*[^#[:space:]])[[:space:]]+ALLOW[[:space:]]+FWD[[:space:]]+(.+)$ ]] || continue
-        to="${BASH_REMATCH[1]}"; from="${BASH_REMATCH[2]}"
-        [[ "$from" == Anywhere* ]] || continue
-        [[ "$to" =~ $iface_re ]] && to="${BASH_REMATCH[1]}"
-        to="${to% (v6)}"
-        [[ "$to" =~ $label_re ]] && to="${BASH_REMATCH[1]}"
-        ufw_spec_match "$to" "$port" tcp && return 0
+        [[ "$line" =~ ^([^#]*[^#[:space:]])[[:space:]]+(ALLOW|LIMIT)[[:space:]]+FWD[[:space:]]+(.+)$ ]] || continue
+        # A glob, not =~, so BASH_REMATCH keeps To for ufw_to_strip.
+        [[ "${BASH_REMATCH[3]}" == Anywhere* ]] || continue
+        ufw_to_strip "${BASH_REMATCH[1]}"
+        [[ "$UFW_R_TO" == Anywhere || "$UFW_R_TO" == Anywhere/tcp ]] && return 0
+        ufw_spec_match "$UFW_R_TO" "$port" tcp && return 0
     done < <(sed -n '/^--/,$p' <<<"$UFW_STATUS" | tail -n +2)
     return 1
 }
