@@ -4,6 +4,9 @@
 
 proposed
 
+Point 6 (*Release*) is superseded by [0004](0004-weekly-release-train.md): releases go out every Friday on their own,
+and a hotfix is still released by hand, at once.
+
 ## Date
 
 2026-11-03

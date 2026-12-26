@@ -19,9 +19,42 @@
     ],
     "deny": [
       "Read(./*.conf)",
-      "Read(/etc/default/telegraf)",
-      "Read(/etc/telegraf/telegraf.d/**)",
+      "Read(**/*.conf)",
+      "Read(**/server-audit-*)",
+      "Read(**/server-prep-report-*)",
+      "Read(**/.env)",
+      "Read(**/*.pem)",
+      "Read(**/*.key)",
+      "Read(//etc/default/telegraf)",
+      "Read(//etc/telegraf/telegraf.d/**)",
+      "Read(//etc/server-prep/**)",
       "Bash(git push --force:*)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/guard-bash.sh",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/lint-sh.sh",
+            "timeout": 120
+          }
+        ]
+      }
     ]
   }
 }
