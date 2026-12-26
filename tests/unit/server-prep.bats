@@ -750,15 +750,9 @@ $DPKG_ERROR") APT_RCS=(100)
     refute step_selected aide
 }
 
-@test "an empty --only keeps ONLY from the config, and the same steps in another order replace it (review of #276)" {
+@test "--only with the same steps as a two-line ONLY in another order replaces it without a warning (review of #276)" {
     local conf="$BATS_TEST_TMPDIR/only-lines.conf"
     write_conf "$conf" $'ONLY=update\nusers'
-    load_prep --config "$conf" --only ''
-    [[ $ONLY == "update users" ]]
-    step_selected users
-    refute step_selected ssh
-    load_prep --config "$conf" --only ' , '
-    [[ $ONLY == "update users" ]]
     load_prep --config "$conf" --only users,update 2>"$BATS_TEST_TMPDIR/err"
     [[ $ONLY == "users update" && ! -s $BATS_TEST_TMPDIR/err ]]
 }

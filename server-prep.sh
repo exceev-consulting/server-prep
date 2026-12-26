@@ -162,7 +162,7 @@ while [[ $# -gt 0 ]]; do
         --dry-run) DRY_RUN=1; shift ;;
         --validate) VALIDATE=1; shift ;;
         --upgrade) UPGRADE=1; shift ;;
-        --only) [[ $# -ge 2 ]] || { echo "--only needs a value" >&2; exit 2; }; CLI_ONLY="$(split_steps "${2//,/ }")"; shift 2 ;;
+        --only) [[ $# -ge 2 && -n "${2//[,[:space:]]/}" ]] || { echo "--only needs a value" >&2; exit 2; }; CLI_ONLY="$(split_steps "${2//,/ }")"; shift 2 ;;
         --skip) [[ $# -ge 2 ]] || { echo "--skip needs a value" >&2; exit 2; }; CLI_SKIP="$(split_steps "${2//,/ }")"; shift 2 ;;
         --list-steps) echo "$ALL_STEPS"; exit 0 ;;
         -h|--help) usage; exit 0 ;;
@@ -806,7 +806,7 @@ if [[ -n "$CONFIG_FILE" ]]; then
 fi
 # The command line wins over the file (issue #276): --only replaces ONLY, and --skip adds to SKIP,
 # so a step the operator skipped anywhere never runs. Every line of the file's values counts, as for
-# --validate. An empty --only (a wrapper's empty variable) keeps the file's ONLY: it never means every step.
+# --validate. The parser refuses an empty --only (a wrapper's empty variable), which would mean every step.
 ONLY="$(split_steps "$ONLY")"
 if [[ -n "$CLI_ONLY" ]]; then
     if [[ -n "$ONLY" && "$(tr ' ' '\n' <<< "$ONLY" | sort)" != "$(tr ' ' '\n' <<< "$CLI_ONLY" | sort)" ]]; then

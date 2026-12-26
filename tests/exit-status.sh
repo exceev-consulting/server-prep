@@ -118,9 +118,9 @@ if [[ -s "$tmp/stderr" ]]; then
     exit 1
 fi
 printf 'ok: --only naming the same steps in another order does not warn\n'
-# An empty --only (a wrapper's empty variable) keeps the config ONLY: it never means every step.
-expect_selected 'ssh=skip endlessh=skip update=run telegram=skip ' \
-    '--only "" keeps the config ONLY' --config "$tmp/config" --only ''
+# An empty --only (a wrapper's empty variable) is refused, with and without a config: it would mean every step.
+expect_usage_error "--only needs a value" --config "$tmp/config" --only ''
+expect_usage_error "--only needs a value" --only ' , '
 # Every line of a SKIP written on two lines counts, and --skip still adds to it.
 printf 'SKIP="endlessh\ntelegram"\n' > "$tmp/config"
 expect_selected 'ssh=skip endlessh=skip update=run telegram=skip ' \

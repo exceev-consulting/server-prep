@@ -9,7 +9,7 @@ Highlights of each release. The full list of merged pull requests is in each
   after the arguments, so a run that asked for `--skip ssh` could run the SSH step unattended when the file held
   another `SKIP`. The command line now wins: `--only` replaces `ONLY` (with one warning when the file names other
   steps) and `--skip` adds to the file's `SKIP`, so a step skipped in either place never runs. An empty value
-  (`--only ""`, from a wrapper's empty variable) keeps the file's `ONLY` instead of running every step. An `ONLY` or
+  (`--only ""`, from a wrapper's empty variable) now exits 2 instead of running every step. An `ONLY` or
   `SKIP` written on several lines of the file now counts every line, as `--validate` reads it: before, a two-line
   `SKIP` skipped no step and a two-line `ONLY` ran none.
 
