@@ -5,6 +5,15 @@ Highlights of each release. The full list of merged pull requests is in each
 
 ## [Unreleased]
 
+- Fix: `server-audit.sh` counted a Docker-published port as firewalled when the UFW route rule that opens it was
+  written on a range (`sudo ufw route allow 7990:8010/tcp`) or a list, was a `limit` rule (`sudo ufw route limit
+  8000/tcp`), or named no port (`sudo ufw route allow proto tcp from any to any`, or a rule with interfaces only). The
+  Docker branch of `net.exposure` now reads route rules as it reads local rules, so a container port they open
+  (Coolify's dashboard on 8000, for one) is exposed, and `net.sensitive_ports` warns. A rule that lets in
+  the tailnet or containers only (`sudo ufw route allow in on tailscale0 to any port 8000 proto tcp`) is no longer
+  counted as open. A rule written by the firewall
+  step, one exact port per rule, behaves as before.
+
 ## [1.2.0] - 2026-12-26
 
 - Releases now go out every Friday, from 14:00 Paris time, made by the release workflow on its own: fixes reach your

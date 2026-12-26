@@ -1006,24 +1006,17 @@ fi
 # when it is not a prefix (203.0.113.0/255.255.0.255): such a To value is left whole and matches nothing.
 ufw_rule_fields() {
     local line="$1" rule_re='^([^#]*[^#[:space:]])[[:space:]]+(ALLOW|LIMIT)[[:space:]]+(IN[[:space:]]+)?(.+)$'
-    local iface_re='^(.+) on ([^[:space:]()]+)$' label_re='^(.+[^[:space:]]) \([A-Za-z0-9][A-Za-z0-9 _.+-]*( \(v6\))?\)$'
     # Groups: 1 the address (IPv4, or IPv6 with two colons or more), 2 an optional /prefix (digits),
     # 3 a /proto (starts with a letter, so it is never a prefix) or " SPEC", 4 that SPEC.
     local dst_re='^([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+|[0-9A-Fa-f]*:[0-9A-Fa-f:]*:[0-9A-Fa-f.:]*)(/[0-9]+)?(/[a-z][a-z0-9]*| (.+))?$'
     [[ "$line" =~ $rule_re ]] || return 1
     # A glob, not =~, so BASH_REMATCH keeps the groups read below.
     [[ -z "${BASH_REMATCH[3]}" && ( "${BASH_REMATCH[4]}" == FWD[[:space:]]* || "${BASH_REMATCH[4]}" == OUT[[:space:]]* ) ]] && return 1
-    UFW_R_TO="${BASH_REMATCH[1]}"; UFW_R_FROM="${BASH_REMATCH[4]}"; UFW_R_IFACE=""; UFW_R_DST=""
+    UFW_R_FROM="${BASH_REMATCH[4]}"; UFW_R_DST=""
+    # Sets UFW_R_TO and UFW_R_IFACE. It runs =~, so BASH_REMATCH is read before it.
+    ufw_to_strip "${BASH_REMATCH[1]}"
     UFW_R_FROM="${UFW_R_FROM%"${UFW_R_FROM##*[![:space:]]}"}"
-    # " on <iface>" comes last, after the label and after " (v6)". Anchored at the end with no spaces
-    # or parentheses, so a profile name such as "Web on Demand" stays inside its label.
-    if [[ "$UFW_R_TO" =~ $iface_re ]]; then
-        UFW_R_TO="${BASH_REMATCH[1]}"; UFW_R_IFACE="${BASH_REMATCH[2]}"
-    fi
-    UFW_R_TO="${UFW_R_TO% (v6)}"; UFW_R_FROM="${UFW_R_FROM% (v6)}"
-    if [[ "$UFW_R_TO" =~ $label_re ]]; then
-        UFW_R_TO="${BASH_REMATCH[1]}"
-    fi
+    UFW_R_FROM="${UFW_R_FROM% (v6)}"
     # After the label, so 203.0.113.10 22/tcp (OpenSSH) gives 203.0.113.10 and 22/tcp.
     if [[ "$UFW_R_TO" =~ $dst_re ]]; then
         UFW_R_DST="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
@@ -1032,6 +1025,24 @@ ufw_rule_fields() {
             ' '*) UFW_R_TO="${BASH_REMATCH[4]}" ;;
             *) UFW_R_TO=Anywhere ;;
         esac
+    fi
+    return 0
+}
+
+# ufw_to_strip TO: removes what ufw prints after the port spec of a To value, as ufw_rule_fields (local
+# rules) and ufw_fwd_open (route rules) both need it: " on <iface>", which comes last, after the label
+# and after " (v6)", and goes to UFW_R_IFACE; then " (v6)"; then a profile label (22/tcp (OpenSSH) and
+# 22/tcp (OpenSSH (v6)) give 22/tcp). The rest goes to UFW_R_TO. The interface is anchored at the end
+# with no spaces or parentheses, so a profile name such as "Web on Demand" stays inside its label.
+ufw_to_strip() {
+    local iface_re='^(.+) on ([^[:space:]()]+)$' label_re='^(.+[^[:space:]]) \([A-Za-z0-9][A-Za-z0-9 _.+-]*( \(v6\))?\)$'
+    UFW_R_TO="$1"; UFW_R_IFACE=""
+    if [[ "$UFW_R_TO" =~ $iface_re ]]; then
+        UFW_R_TO="${BASH_REMATCH[1]}"; UFW_R_IFACE="${BASH_REMATCH[2]}"
+    fi
+    UFW_R_TO="${UFW_R_TO% (v6)}"
+    if [[ "$UFW_R_TO" =~ $label_re ]]; then
+        UFW_R_TO="${BASH_REMATCH[1]}"
     fi
     return 0
 }
@@ -1244,6 +1255,35 @@ ufw_port_access() {
     echo "$best"
 }
 
+# ufw_fwd_open PORT: does a route rule (ALLOW FWD or LIMIT FWD) in UFW_STATUS forward PORT/tcp to
+# everyone? A route rule filters forwarded traffic (Docker's published ports), not the server's own
+# sockets, so ufw_port_access skips it. LIMIT only slows down new connections, so it counts as open,
+# as it does for a local rule. To is read as for a local rule (ufw_to_strip, then ufw_spec_match): an
+# exact port, a range (7990:8010/tcp) and a list (8000,8443/tcp) count, and so do Anywhere (a rule with
+# no port, or with interfaces only) and Anywhere/tcp (`ufw route allow proto tcp from any to any`).
+# From must start with Anywhere. ufw prints a route rule's incoming interface in From and its outgoing
+# one in To. A rule on one incoming interface counts (eth0 can face the internet, and a WireGuard tunnel
+# can relay public traffic), but not on tailscale0 (the tailnet only) or a bridge named by Docker (what
+# containers send). A rule with no port counts unless it goes out on another interface than a Docker
+# bridge: "in on wg0 out on eth0" reaches no container. The firewall step writes one port per rule; the
+# other forms come from rules written by hand (issue #273). It sets UFW_R_TO and UFW_R_IFACE, like
+# ufw_rule_fields.
+ufw_fwd_open() {
+    local port="$1" line from private_in=' on (tailscale0|docker0|docker_gwbridge|br-[0-9a-f]{12})([[:space:]]|$)'
+    while IFS= read -r line; do
+        [[ "$line" =~ ^([^#]*[^#[:space:]])[[:space:]]+(ALLOW|LIMIT)[[:space:]]+FWD[[:space:]]+(.+)$ ]] || continue
+        from="${BASH_REMATCH[3]%%#*}"   # without the rule's comment, which can hold any text
+        ufw_to_strip "${BASH_REMATCH[1]}"
+        [[ "$from" == Anywhere* && ! "$from" =~ $private_in ]] || continue
+        if [[ "$UFW_R_TO" == Anywhere || "$UFW_R_TO" == Anywhere/tcp ]]; then
+            [[ -z "$UFW_R_IFACE" || "$UFW_R_IFACE" == docker* || "$UFW_R_IFACE" == br-* ]] && return 0
+        elif ufw_spec_match "$UFW_R_TO" "$port" tcp; then
+            return 0
+        fi
+    done < <(sed -n '/^--/,$p' <<<"$UFW_STATUS" | tail -n +2)
+    return 1
+}
+
 # The usual ports of panel dashboards and databases (issue #262). Whoever reaches a fresh panel's
 # sign-up page first becomes its admin, with root on the server, and bots scan these ports all day.
 # The same list and function in server-prep.sh (EXTRA_PORTS warnings): tests/sensitive-ports.sh checks it.
@@ -1309,7 +1349,7 @@ if have ss; then
             [[ -n "${XRANK[$port]:-}" ]] && continue
             label=docker
             if [[ $DOCKER_PROTECTED -eq 0 ]]; then rank=3; label="docker,bypasses fw"
-            elif grep -qE "^${port}(/tcp)?[[:space:]].*ALLOW FWD[[:space:]]+Anywhere" <<<"$UFW_STATUS"; then rank=3
+            elif ufw_fwd_open "$port"; then rank=3
             else rank=1
             fi
         else
