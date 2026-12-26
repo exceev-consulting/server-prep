@@ -2,7 +2,7 @@
 # shellcheck disable=SC2034   # WW, R_ARGS, FAKE_FILES and FAKE_DIRS are read by the eval'd code and the fake find
 # Tests kern.world_writable (server-audit.sh, issue #211): world-writable files under /etc, and world-writable
 # directories without the sticky bit (such as /etc/dokploy at 0777, GHSA-qxjv-6cvh-32c6), are reported as FAIL
-# with their fix hints; a world-writable directory with the sticky bit is not reported. No root needed and
+# with their fix hint, directories first; a world-writable directory with the sticky bit is not reported. No root needed and
 # nothing on the host changes: find and result are shell functions, with canned output, and the real commands
 # run on a temp tree where the file system keeps POSIX modes.
 set -u
@@ -15,7 +15,9 @@ trap 'chmod -R u+rwX "$tmp" 2>/dev/null; rm -rf "$tmp"' EXIT
 fail() { printf 'not ok: %s\n' "$*"; exit 1; }
 
 # server-audit.sh runs its checks on load, so it cannot be sourced: load only the helper and the check block.
-eval "$(sed -n '/^etc_world_writable() {/,/^}/p' "$AUDIT")"
+# helper_src is kept: section 2 replaces the helper with a fake, and section 3 loads the real one again.
+helper_src=$(sed -n '/^etc_world_writable() {/,/^}/p' "$AUDIT")
+eval "$helper_src"
 declare -F etc_world_writable >/dev/null || fail "etc_world_writable not found in server-audit.sh"
 ww_src=$(sed -n '/^    WW=\$(etc_world_writable/,/^    fi$/p' "$AUDIT")
 [[ $ww_src == *'result kern.world_writable'* ]] || fail "kern.world_writable block not found in server-audit.sh"
@@ -26,7 +28,7 @@ R_ARGS=()
 result() { R_ARGS=("$@"); }
 
 # ---------------------------------------------------------------------------
-# 1. The helper's find calls: files, and directories that are world-writable without the sticky bit.
+# 1. The helper's find calls: directories that are world-writable without the sticky bit, then files.
 # ---------------------------------------------------------------------------
 FIND_CALLS="$tmp/find-calls"
 FAKE_FILES=()
@@ -52,17 +54,17 @@ printf 'ok: files are found with -type f -perm -0002, directories with -type d -
 FAKE_FILES=("/etc/foo.conf")
 FAKE_DIRS=("/etc/dokploy")
 out="$(etc_world_writable "$tmp/root")"
-[[ $out == $'/etc/foo.conf\n/etc/dokploy' ]] || fail "files then directories: got '$out'"
-printf 'ok: the helper prints the files and the directories, one per line\n'
+[[ $out == $'/etc/dokploy\n/etc/foo.conf' ]] || fail "directories then files: got '$out'"
+printf 'ok: the helper prints the directories, then the files, one per line\n'
 
 FAKE_FILES=()
 FAKE_DIRS=()
 for i in 1 2 3 4 5 6 7 8 9 10 11; do FAKE_FILES+=("/etc/f$i"); done
 FAKE_DIRS=("/etc/dokploy")
 out="$(etc_world_writable "$tmp/root")"
-want=$'/etc/f1\n/etc/f2\n/etc/f3\n/etc/f4\n/etc/f5\n/etc/f6\n/etc/f7\n/etc/f8\n/etc/f9\n/etc/f10'
-[[ $out == "$want" ]] || fail "at most 10 entries: got '$out'"
-printf 'ok: the helper prints at most 10 entries\n'
+want=$'/etc/dokploy\n/etc/f1\n/etc/f2\n/etc/f3\n/etc/f4\n/etc/f5\n/etc/f6\n/etc/f7\n/etc/f8\n/etc/f9'
+[[ $out == "$want" ]] || fail "at most 10 entries, the directory first: got '$out'"
+printf 'ok: the helper prints at most 10 entries, and eleven world-writable files do not hide the directory\n'
 
 # ---------------------------------------------------------------------------
 # 2. The kern.world_writable result: PASS with none, FAIL with the list and the fix hint.
@@ -83,7 +85,7 @@ expect_result() {   # expect_result LABEL WANT_ARG...
     printf 'ok: %s\n' "$label"
 }
 TITLE='World-writable files and directories in /etc'
-FIX='sudo chmod 755 <dir>; sudo chmod o-w <file>'
+FIX='sudo chmod o-w <path>'
 
 ww_lines=()
 world_writable_check
@@ -97,9 +99,9 @@ ww_lines=("/etc/dokploy")
 world_writable_check
 expect_result "a world-writable directory gives FAIL with it" kern.world_writable FAIL "$TITLE" "/etc/dokploy" "$FIX"
 
-ww_lines=("/etc/foo.conf" "/etc/dokploy")
+ww_lines=("/etc/dokploy" "/etc/foo.conf")
 world_writable_check
-expect_result "files and directories are listed together" kern.world_writable FAIL "$TITLE" "/etc/foo.conf /etc/dokploy" "$FIX"
+expect_result "directories and files are listed together" kern.world_writable FAIL "$TITLE" "/etc/dokploy /etc/foo.conf" "$FIX"
 
 ww_lines=("/etc/f1" "/etc/f2" "/etc/f3" "/etc/f4" "/etc/f5" "/etc/f6" "/etc/f7" "/etc/f8" "/etc/f9" "/etc/f10")
 world_writable_check
@@ -109,15 +111,17 @@ expect_result "ten entries are joined with spaces" kern.world_writable FAIL "$TI
 # ---------------------------------------------------------------------------
 # 3. The real helper with the real find, where the file system keeps POSIX modes (Linux CI; not Git Bash).
 # ---------------------------------------------------------------------------
+umask 022   # the plain entries and $d itself must not be world-writable whatever the caller's umask
 d="$tmp/real"
 mkdir -p "$d/ww-dir" "$d/sticky-dir" "$d/plain-dir"
 touch "$d/ww-file" "$d/plain-file"
 chmod 777 "$d/ww-dir"; chmod 1777 "$d/sticky-dir"; chmod 777 "$d/ww-file"
 if [[ "$(stat -c %a "$d/ww-dir" 2>/dev/null)" == 777 && "$(stat -c %a "$d/sticky-dir" 2>/dev/null)" == 1777 ]]; then
     unset -f find
+    eval "$helper_src"   # the real helper again: section 2 replaced it with a fake
     out="$(etc_world_writable "$d")"
-    [[ $out == "$d/ww-file"$'\n'"$d/ww-dir" ]] || fail "real find: got '$out', want the world-writable file and directory only"
-    printf 'ok: real find reports the world-writable file and directory, not the sticky or plain ones\n'
+    [[ $out == "$d/ww-dir"$'\n'"$d/ww-file" ]] || fail "real find: got '$out', want the world-writable directory, then the file, only"
+    printf 'ok: real find reports the world-writable directory and file, not the sticky or plain ones\n'
 else
     printf 'skip: real find modes (this file system does not keep chmod 777 and 1777)\n'
 fi
