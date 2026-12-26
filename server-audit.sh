@@ -2170,6 +2170,55 @@ rkhunter_noise() {
     done
 }
 
+# rkhunter_download ROOT: prints, one per line, what lets rkhunter download files as root (CVE-2026-141142),
+# from the files under ROOT ("" for this server). rkhunter --update fetches its language files over plain HTTP
+# from a fallback mirror and checks only a version number, then loads them as shell code on every scan. With
+# no WEB_CMD it uses wget or curl, so only /bin/false stops it:
+# - WEB_CMD: the effective value, the last line of rkhunter.conf, rkhunter.conf.local and rkhunter.d/*.conf, with
+#   its quotes stripped. Whether rkhunter's get_option strips them too for a *_CMD value does not matter here:
+#   with or without its quotes, "/bin/false" cannot download, so both forms pass. The packaged rkhunter.conf
+#   sets /bin/false, and a file read later that sets "" removes that lock (the rkhunter step wrote "" before
+#   this fix).
+# - CRON_DB_UPDATE: starts with y or t in /etc/default/rkhunter, so the weekly cron job runs rkhunter --update.
+#   The cron job sources that file as shell: a line may start with "export", and the value ends at a space or
+#   a "#" when it has no quotes.
+# Test: tests/rkhunter-noise.sh.
+rkhunter_download() {
+    local root="$1" f cmd cron
+    local confs=("$root/etc/rkhunter.conf" "$root/etc/rkhunter.conf.local")
+    for f in "$root"/etc/rkhunter.d/*.conf; do
+        [[ -e $f ]] && confs+=("$f")
+    done
+    cmd=$(grep -hs '^WEB_CMD=' "${confs[@]}" | tail -n 1 | sed 's/^WEB_CMD=//' | tr -d "\"'")
+    cmd=${cmd%%[[:space:]]*}   # rkhunter runs the first word, so a comment after it changes nothing
+    if [[ $cmd != /bin/false ]]; then
+        printf 'WEB_CMD is %s, not /bin/false: rkhunter --update would use wget or curl\n' "${cmd:-empty}"
+    fi
+    cron=$(sed -nE 's/^[[:space:]]*(export[[:space:]]+)?CRON_DB_UPDATE=["'\'']?([^"'\''[:space:]#]*).*$/\2/p' \
+        "$root/etc/default/rkhunter" 2>/dev/null | tail -n 1)
+    if [[ $cron == [YyTt]* ]]; then
+        printf 'CRON_DB_UPDATE is %s in /etc/default/rkhunter: the weekly job runs rkhunter --update\n' "$cron"
+    fi
+    return 0
+}
+
+# rkhunter_download_fix ROOT FIX: the fix hint of mon.rkhunter_download, from the files under ROOT ("" for this
+# server). The step writes WEB_CMD=/bin/false in rkhunter.conf.local, but rkhunter reads rkhunter.d/*.conf after
+# it: when the effective WEB_CMD is not /bin/false and a file there sets WEB_CMD, re-running the step alone
+# cannot clear the WARN, so the hint names those files first. Otherwise it is FIX. Test: tests/rkhunter-noise.sh.
+rkhunter_download_fix() {
+    local root="$1" fix="$2" f files=()
+    for f in "$root"/etc/rkhunter.d/*.conf; do
+        grep -qs '^WEB_CMD=' "$f" && files+=("${f#"$root"}")
+    done
+    if [[ ${#files[@]} -gt 0 ]] && rkhunter_download "$root" | grep -q '^WEB_CMD is '; then
+        printf 'Remove the WEB_CMD line from %s (rkhunter reads /etc/rkhunter.d/ after rkhunter.conf.local, where the step writes WEB_CMD=/bin/false), then: %s\n' \
+            "${files[*]}" "$fix"
+    else
+        printf '%s\n' "$fix"
+    fi
+}
+
 # step: rkhunter
 if have rkhunter; then
     rk_fix="sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only rkhunter --yes"
@@ -2195,6 +2244,14 @@ if have rkhunter; then
             "If you did not set it yourself, comment out the 'PermitRootLogin yes' line in /etc/ssh/sshd_config (when the ssh step ran, 00-server-prep.conf and server-prep's root access block already set root login), then: sudo sshd -t && sudo systemctl reload ssh && ${rk_fix}"
     else
         result mon.rkhunter_config WARN "rkhunter settings" "Every scan warns: ${rk_noise}" "$rk_fix"
+    fi
+    # step: rkhunter
+    rk_dl=$(rkhunter_download "" | paste -sd ';' - | sed 's/;/; /g')
+    if [[ -z $rk_dl ]]; then
+        result mon.rkhunter_download PASS "rkhunter downloads" "Locked: WEB_CMD=/bin/false and CRON_DB_UPDATE is off"
+    else
+        result mon.rkhunter_download WARN "rkhunter downloads" "Can download as root (CVE-2026-141142): ${rk_dl}" \
+            "$(rkhunter_download_fix "" "$rk_fix")"
     fi
 else
     result mon.rkhunter WARN "rkhunter" "Not installed (rootkit scanner)" "apt install rkhunter"

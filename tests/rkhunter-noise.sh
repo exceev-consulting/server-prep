@@ -3,6 +3,8 @@
 # Tests the warnings rkhunter gave on every scan of a clean server (issue #257): the daily Telegram report's
 # count on sample logs (the last scan only), the audit's rkhunter_noise (mon.rkhunter_config) on sample files,
 # and the rkhunter.conf.local that step_rkhunter writes, with and without server-prep's root access block.
+# Also tests what would let rkhunter download as root (CVE-2026-141142, issue #281): the audit's
+# rkhunter_download (mon.rkhunter_download) on sample files, and WEB_CMD=/bin/false in that file.
 # No root needed and nothing on the host changes.
 set -u
 
@@ -66,6 +68,10 @@ fi
 # ---------------------------------------------------------------------------
 eval "$(sed -n '/^rkhunter_noise() {/,/^}/p' "$SCRIPT_DIR/server-audit.sh")"
 declare -F rkhunter_noise >/dev/null || fail "rkhunter_noise not found in server-audit.sh"
+eval "$(sed -n '/^rkhunter_download() {/,/^}/p' "$SCRIPT_DIR/server-audit.sh")"
+declare -F rkhunter_download >/dev/null || fail "rkhunter_download not found in server-audit.sh"
+eval "$(sed -n '/^rkhunter_download_fix() {/,/^}/p' "$SCRIPT_DIR/server-audit.sh")"
+declare -F rkhunter_download_fix >/dev/null || fail "rkhunter_download_fix not found in server-audit.sh"
 
 BLOCK='# BEGIN server-prep root access
 Match Address 100.64.0.0/10
@@ -134,6 +140,82 @@ expect_noise '/etc/.updated and ALLOWHIDDENFILE="/etc/.upd*"' ''
 printf 'ALLOW_SSH_ROOT_USER=unset\nALLOWHIDDENFILE=/etc/.java /etc/.updated\n' > "$tmp/root/etc/rkhunter.conf.local"
 expect_noise '/etc/.updated in a space-separated ALLOWHIDDENFILE' ''
 
+# CVE-2026-141142 (issue #281): the audit warns when rkhunter can download as root.
+# expect_download LABEL WANT_TEXT
+expect_download() {
+    local out
+    out="$(rkhunter_download "$tmp/root")"
+    [[ $out == "$2" ]] || fail "audit: $1 gives '$out', want '$2'"
+    printf 'ok: audit: %s gives %s\n' "$1" "${out:-nothing}"
+}
+download_sample() {   # download_sample: the package's lock, the weekly update off
+    rm -rf "$tmp/root"
+    mkdir -p "$tmp/root/etc/default"
+    printf 'WEB_CMD=/bin/false\n' > "$tmp/root/etc/rkhunter.conf"
+    printf 'CRON_DB_UPDATE="false"\n' > "$tmp/root/etc/default/rkhunter"
+}
+EMPTY_CMD='WEB_CMD is empty, not /bin/false: rkhunter --update would use wget or curl'
+download_sample
+expect_download 'the packaged WEB_CMD=/bin/false and CRON_DB_UPDATE="false"' ''
+printf 'WEB_CMD=""\n' > "$tmp/root/etc/rkhunter.conf.local"
+expect_download 'WEB_CMD="" in rkhunter.conf.local (what the step wrote before the fix)' "$EMPTY_CMD"
+printf 'WEB_CMD="/bin/false"\n' > "$tmp/root/etc/rkhunter.conf.local"
+expect_download 'WEB_CMD="/bin/false" (quotes)' ''
+printf 'WEB_CMD=/bin/false  # locked\n' > "$tmp/root/etc/rkhunter.conf.local"
+expect_download 'WEB_CMD=/bin/false with a comment after it' ''
+# The fix hint (rkhunter_download_fix): re-running the step, unless a WEB_CMD line in rkhunter.d/ is what wins.
+# expect_fix LABEL WANT_TEXT
+FIX='sudo ./server-prep.sh --config /etc/server-prep/server-prep.conf --only rkhunter --yes'
+expect_fix() {
+    local out
+    out="$(rkhunter_download_fix "$tmp/root" "$FIX")"
+    [[ $out == "$2" ]] || fail "audit fix: $1 gives '$out', want '$2'"
+    printf 'ok: audit fix: %s\n' "$1"
+}
+expect_fix 'WEB_CMD="/bin/false" in rkhunter.conf.local' "$FIX"
+printf 'WEB_CMD=""\n' > "$tmp/root/etc/rkhunter.conf.local"
+expect_fix 'WEB_CMD="" in rkhunter.conf.local: the step fixes it' "$FIX"
+mkdir -p "$tmp/root/etc/rkhunter.d"
+printf 'WEB_CMD=/bin/false\n' > "$tmp/root/etc/rkhunter.d/local.conf"
+expect_download 'rkhunter.d/ sets /bin/false last' ''
+expect_fix 'rkhunter.d/ sets /bin/false last' "$FIX"
+printf 'WEB_CMD=/usr/bin/curl\n' > "$tmp/root/etc/rkhunter.d/local.conf"
+expect_download 'rkhunter.d/ sets curl last' 'WEB_CMD is /usr/bin/curl, not /bin/false: rkhunter --update would use wget or curl'
+RKD_FIX="Remove the WEB_CMD line from /etc/rkhunter.d/local.conf (rkhunter reads /etc/rkhunter.d/ after rkhunter.conf.local, where the step writes WEB_CMD=/bin/false), then: $FIX"
+expect_fix 'rkhunter.d/ sets curl last: the hint names that file' "$RKD_FIX"
+printf 'WEB_CMD=/bin/false\n' > "$tmp/root/etc/rkhunter.conf.local"
+expect_fix 'rkhunter.d/ sets curl after the step'"'"'s /bin/false' "$RKD_FIX"
+printf '# no WEB_CMD here\n' > "$tmp/root/etc/rkhunter.d/local.conf"
+printf 'WEB_CMD=""\n' > "$tmp/root/etc/rkhunter.conf.local"
+expect_fix 'rkhunter.d/ without a WEB_CMD line' "$FIX"
+rm -r "$tmp/root/etc/rkhunter.d"
+download_sample
+printf 'CRON_DB_UPDATE="true"\n' > "$tmp/root/etc/default/rkhunter"
+expect_download 'CRON_DB_UPDATE="true"' 'CRON_DB_UPDATE is true in /etc/default/rkhunter: the weekly job runs rkhunter --update'
+printf 'CRON_DB_UPDATE="yes"\n' > "$tmp/root/etc/default/rkhunter"
+expect_download 'CRON_DB_UPDATE="yes"' 'CRON_DB_UPDATE is yes in /etc/default/rkhunter: the weekly job runs rkhunter --update'
+printf 'CRON_DB_UPDATE="no"\n' > "$tmp/root/etc/default/rkhunter"
+expect_download 'CRON_DB_UPDATE="no"' ''
+rm -f "$tmp/root/etc/default/rkhunter"
+expect_download 'no /etc/default/rkhunter' ''
+# /etc/default/rkhunter is sourced as shell: "export" and a trailing comment count as the shell reads them.
+printf 'export CRON_DB_UPDATE=yes\n' > "$tmp/root/etc/default/rkhunter"
+expect_download 'export CRON_DB_UPDATE=yes' 'CRON_DB_UPDATE is yes in /etc/default/rkhunter: the weekly job runs rkhunter --update'
+printf 'export  CRON_DB_UPDATE="true"\n' > "$tmp/root/etc/default/rkhunter"
+expect_download 'export  CRON_DB_UPDATE="true"' 'CRON_DB_UPDATE is true in /etc/default/rkhunter: the weekly job runs rkhunter --update'
+printf 'CRON_DB_UPDATE=true # weekly\n' > "$tmp/root/etc/default/rkhunter"
+expect_download 'CRON_DB_UPDATE=true with a comment' 'CRON_DB_UPDATE is true in /etc/default/rkhunter: the weekly job runs rkhunter --update'
+printf 'CRON_DB_UPDATE="false" # was true\n' > "$tmp/root/etc/default/rkhunter"
+expect_download 'CRON_DB_UPDATE="false" with a comment' ''
+printf 'CRON_DB_UPDATE="true"\n#CRON_DB_UPDATE="true"\nexport CRON_DB_UPDATE=no\n' > "$tmp/root/etc/default/rkhunter"
+expect_download 'the last assignment wins, a commented line does not count' ''
+download_sample
+printf 'WEB_CMD=""\n' > "$tmp/root/etc/rkhunter.conf.local"
+printf 'CRON_DB_UPDATE=true\n' > "$tmp/root/etc/default/rkhunter"
+expect_download 'both locks off' "$EMPTY_CMD
+CRON_DB_UPDATE is true in /etc/default/rkhunter: the weekly job runs rkhunter --update"
+expect_fix 'both locks off, nothing in rkhunter.d/' "$FIX"
+
 # ---------------------------------------------------------------------------
 # The step: load the real functions without starting a run (see tests/exit-status.sh).
 # ---------------------------------------------------------------------------
@@ -193,6 +275,8 @@ expect_step() {
     grep -qx 'ALLOWHIDDENFILE=/etc/.updated' "$ROOT/etc/rkhunter.conf.local" &&
         grep -qx 'ALLOWHIDDENFILE=/etc/.resolv.conf.systemd-resolved.bak' "$ROOT/etc/rkhunter.conf.local" ||
         fail "step: $label: rkhunter.conf.local does not allow systemd's hidden files"
+    grep -qx 'WEB_CMD=/bin/false' "$ROOT/etc/rkhunter.conf.local" ||
+        fail "step: $label: rkhunter.conf.local does not set WEB_CMD=/bin/false"
     out="$(rkhunter_noise "$ROOT")"
     [[ -z $out ]] || fail "step: $label: the audit says rkhunter still warns: $out"
     printf 'ok: step: %s: %s, ALLOW_SSH_ROOT_USER=%s, the audit finds no warning\n' "$label" "$4" "$want"

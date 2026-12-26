@@ -183,7 +183,7 @@ Without root, `./server-audit.sh --no-network --json audit.json` gives an approx
 
 ## Expected audit result on a prepared host
 
-- **Score:** about 50 PASS, 0 FAIL.
+- **Score:** about 51 PASS, 0 FAIL.
 - **Normal WARNs:**
   - Many running services on a desktop (GNOME).
   - Pending regular, non-security updates.

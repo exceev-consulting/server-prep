@@ -39,7 +39,7 @@ You get a `server-prep` folder. Go into it and start Claude Code there.
 - the script conventions (see [Architecture](Architecture));
 - the **Hard-won gotchas** table: problems already fixed, so the agent does not bring them back;
 - the safety rules, the commands CI runs and a definition of done for each type of change;
-- the expected audit result on a prepared server (about 43 PASS, 0 FAIL, and which WARNs are normal).
+- the expected audit result on a prepared server (about 51 PASS, 0 FAIL, and which WARNs are normal).
 
 `CLAUDE.md` imports it and adds the notes for Claude Code only. `docs/` and `.github/` have their own short `AGENTS.md`.
 
