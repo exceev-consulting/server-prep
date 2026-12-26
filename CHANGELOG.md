@@ -5,6 +5,8 @@ Highlights of each release. The full list of merged pull requests is in each
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-26
+
 - Releases now go out every Friday, from 14:00 Paris time, made by the release workflow on its own: fixes reach your
   servers within a week (`./server-prep.sh --upgrade`). A fix for a security problem that can be exploited is still
   released at once. Each week's `Release YYYY-MM-DD` milestone on GitHub shows what ships that Friday. No release on
