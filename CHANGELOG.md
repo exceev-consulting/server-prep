@@ -9,7 +9,8 @@ Highlights of each release. The full list of merged pull requests is in each
   written on a range (`sudo ufw route allow 7990:8010/tcp`) or a list, was a `limit` rule (`sudo ufw route limit
   8000/tcp`), or named no port (`sudo ufw route allow proto tcp from any to any`, or a rule with interfaces only). The
   Docker branch of `net.exposure` now reads route rules as it reads local rules, so a container port they open
-  (Coolify's dashboard on 8000, for one) is exposed, and `net.sensitive_ports` warns. A rule written by the firewall
+  (Coolify's dashboard on 8000, for one) is exposed, and `net.sensitive_ports` warns. A rule with no port that lets in
+  a VPN or Docker interface only (`sudo ufw route allow in on tailscale0 out on docker0`) is not counted as open. A rule written by the firewall
   step, one exact port per rule, behaves as before.
 
 ## [1.2.0] - 2026-12-26

@@ -601,6 +601,18 @@ set_rules '22/tcp' 'ALLOW IN' 'Anywhere' 'Anywhere/tcp' 'LIMIT FWD' 'Anywhere/tc
 fwd_is yes "LIMIT route rule for all of tcp"
 set_rules '22/tcp' 'ALLOW IN' 'Anywhere' 'Anywhere' 'ALLOW FWD' '192.168.1.0/24'
 fwd_is no "route rule to Anywhere from a network"
+# A rule with no port that lets in a VPN or the containers only is not open to the internet.
+for i in tailscale0 wg0 tun0 docker0 br-0a1b2c3d4e5f; do
+    set_rules '22/tcp' 'ALLOW IN' 'Anywhere' 'Anywhere on docker0' 'ALLOW FWD' "Anywhere on $i"
+    fwd_is no "route rule with no port, in on $i"
+done
+set_rules '22/tcp' 'ALLOW IN' 'Anywhere' 'Anywhere (v6) on docker0' 'ALLOW FWD' 'Anywhere (v6) on tailscale0'
+fwd_is no "IPv6 route rule with no port, in on tailscale0"
+set_rules '22/tcp' 'ALLOW IN' 'Anywhere' 'Anywhere on docker0' 'ALLOW FWD' 'Anywhere on tailscale0' \
+    'Anywhere on docker0' 'ALLOW FWD' 'Anywhere on eth0'
+fwd_is yes "route rules with no port, in on tailscale0 and on eth0"
+set_rules '22/tcp' 'ALLOW IN' 'Anywhere' 'Anywhere on docker0' 'ALLOW FWD' 'Anywhere                   # not on tailscale0'
+fwd_is yes "route rule with no port whose comment names tailscale0"
 
 # --- The exposure block: each socket is checked, each port listed once with its most open result --
 : >"$tmp/ip-calls"

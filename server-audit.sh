@@ -1262,16 +1262,22 @@ ufw_port_access() {
 # exact port, a range (7990:8010/tcp) and a list (8000,8443/tcp) count, and so do Anywhere (a rule with
 # no port, or with interfaces only) and Anywhere/tcp (`ufw route allow proto tcp from any to any`).
 # From must start with Anywhere. A rule on one interface still counts, as the exact-port match it
-# replaces did. The firewall step writes one port per rule; the other forms come from rules written
-# by hand (issue #273). It sets UFW_R_TO and UFW_R_IFACE, like ufw_rule_fields.
+# replaces did, with one exception: a rule with no port whose traffic comes in on a VPN or Docker
+# interface (From "Anywhere on tailscale0", or wg0, tun0, docker0, br-...) opens nothing to the internet.
+# The firewall step writes one port per rule; the other forms come from rules written by hand (issue
+# #273). It sets UFW_R_TO and UFW_R_IFACE, like ufw_rule_fields.
 ufw_fwd_open() {
-    local port="$1" line
+    local port="$1" line from private_re='^Anywhere( \(v6\))? on (lo|(tailscale|wg|tun|docker|br-)[^[:space:]]*)([[:space:]]|$)'
     while IFS= read -r line; do
         [[ "$line" =~ ^([^#]*[^#[:space:]])[[:space:]]+(ALLOW|LIMIT)[[:space:]]+FWD[[:space:]]+(.+)$ ]] || continue
         # A glob, not =~, so BASH_REMATCH keeps To for ufw_to_strip.
         [[ "${BASH_REMATCH[3]}" == Anywhere* ]] || continue
+        from="${BASH_REMATCH[3]}"
         ufw_to_strip "${BASH_REMATCH[1]}"
-        [[ "$UFW_R_TO" == Anywhere || "$UFW_R_TO" == Anywhere/tcp ]] && return 0
+        if [[ "$UFW_R_TO" == Anywhere || "$UFW_R_TO" == Anywhere/tcp ]]; then
+            [[ "$from" =~ $private_re ]] || return 0
+            continue
+        fi
         ufw_spec_match "$UFW_R_TO" "$port" tcp && return 0
     done < <(sed -n '/^--/,$p' <<<"$UFW_STATUS" | tail -n +2)
     return 1
