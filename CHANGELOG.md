@@ -5,6 +5,15 @@ Highlights of each release. The full list of merged pull requests is in each
 
 ## [Unreleased]
 
+- Fix: with `cloudflared` in the access methods and no tunnel token, the cloudflared step's to-do no longer names
+  `sudo cloudflared service install <TOKEN>`. cloudflared is not installed yet at that point, and the command would
+  leave the token in sudo's log and the shell history. The to-do now says to create the tunnel, re-run the step and
+  type the token at the hidden prompt, or, when the service is installed but stopped, to run
+  `sudo systemctl enable --now cloudflared`; that case now has its own note, "cloudflared service installed but not
+  running", instead of "no tunnel token given".
+
+## [1.2.0] - 2026-12-26
+
 - Releases now go out every Friday, from 14:00 Paris time, made by the release workflow on its own: fixes reach your
   servers within a week (`./server-prep.sh --upgrade`). A fix for a security problem that can be exploited is still
   released at once. Each week's `Release YYYY-MM-DD` milestone on GitHub shows what ships that Friday. No release on
@@ -40,12 +49,6 @@ Highlights of each release. The full list of merged pull requests is in each
   have the sticky bit, R54) and `kern.unowned_files` (files whose user or group does not exist, R53). The last three
   need root. `acc.sensitive_files` and `acc.password_hash` can give FAIL, so a server that
   passed before can now make the audit exit with 1.
-- Fix: with `cloudflared` in the access methods and no tunnel token, the cloudflared step's to-do no longer names
-  `sudo cloudflared service install <TOKEN>`. cloudflared is not installed yet at that point, and the command would
-  leave the token in sudo's log and the shell history. The to-do now says to create the tunnel, re-run the step and
-  type the token at the hidden prompt, or, when the service is installed but stopped, to run
-  `sudo systemctl enable --now cloudflared`; that case now has its own note, "cloudflared service installed but not
-  running", instead of "no tunnel token given".
 
 ## [1.1.2] - 2026-12-12
 
