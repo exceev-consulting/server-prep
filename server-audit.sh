@@ -1261,24 +1261,25 @@ ufw_port_access() {
 # as it does for a local rule. To is read as for a local rule (ufw_to_strip, then ufw_spec_match): an
 # exact port, a range (7990:8010/tcp) and a list (8000,8443/tcp) count, and so do Anywhere (a rule with
 # no port, or with interfaces only) and Anywhere/tcp (`ufw route allow proto tcp from any to any`).
-# From must start with Anywhere. A rule on one interface still counts, as the exact-port match it
-# replaces did, with one exception: a rule with no port whose traffic comes in on a VPN or Docker
-# interface (From "Anywhere on tailscale0", or wg0, tun0, docker0, br-...) opens nothing to the internet.
-# The firewall step writes one port per rule; the other forms come from rules written by hand (issue
-# #273). It sets UFW_R_TO and UFW_R_IFACE, like ufw_rule_fields.
+# From must start with Anywhere. ufw prints a route rule's incoming interface in From and its outgoing
+# one in To. A rule on one incoming interface counts (eth0 can face the internet, and a WireGuard tunnel
+# can relay public traffic), but not on tailscale0 (the tailnet only) or a bridge named by Docker (what
+# containers send). A rule with no port counts unless it goes out on another interface than a Docker
+# bridge: "in on wg0 out on eth0" reaches no container. The firewall step writes one port per rule; the
+# other forms come from rules written by hand (issue #273). It sets UFW_R_TO and UFW_R_IFACE, like
+# ufw_rule_fields.
 ufw_fwd_open() {
-    local port="$1" line from private_re='^Anywhere( \(v6\))? on (lo|(tailscale|wg|tun|docker|br-)[^[:space:]]*)([[:space:]]|$)'
+    local port="$1" line from private_in=' on (tailscale0|docker0|docker_gwbridge|br-[0-9a-f]{12})([[:space:]]|$)'
     while IFS= read -r line; do
         [[ "$line" =~ ^([^#]*[^#[:space:]])[[:space:]]+(ALLOW|LIMIT)[[:space:]]+FWD[[:space:]]+(.+)$ ]] || continue
-        # A glob, not =~, so BASH_REMATCH keeps To for ufw_to_strip.
-        [[ "${BASH_REMATCH[3]}" == Anywhere* ]] || continue
-        from="${BASH_REMATCH[3]}"
+        from="${BASH_REMATCH[3]%%#*}"   # without the rule's comment, which can hold any text
         ufw_to_strip "${BASH_REMATCH[1]}"
+        [[ "$from" == Anywhere* && ! "$from" =~ $private_in ]] || continue
         if [[ "$UFW_R_TO" == Anywhere || "$UFW_R_TO" == Anywhere/tcp ]]; then
-            [[ "$from" =~ $private_re ]] || return 0
-            continue
+            [[ -z "$UFW_R_IFACE" || "$UFW_R_IFACE" == docker* || "$UFW_R_IFACE" == br-* ]] && return 0
+        elif ufw_spec_match "$UFW_R_TO" "$port" tcp; then
+            return 0
         fi
-        ufw_spec_match "$UFW_R_TO" "$port" tcp && return 0
     done < <(sed -n '/^--/,$p' <<<"$UFW_STATUS" | tail -n +2)
     return 1
 }

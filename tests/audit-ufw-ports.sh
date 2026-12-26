@@ -601,11 +601,20 @@ set_rules '22/tcp' 'ALLOW IN' 'Anywhere' 'Anywhere/tcp' 'LIMIT FWD' 'Anywhere/tc
 fwd_is yes "LIMIT route rule for all of tcp"
 set_rules '22/tcp' 'ALLOW IN' 'Anywhere' 'Anywhere' 'ALLOW FWD' '192.168.1.0/24'
 fwd_is no "route rule to Anywhere from a network"
-# A rule with no port that lets in a VPN or the containers only is not open to the internet.
-for i in tailscale0 wg0 tun0 docker0 br-0a1b2c3d4e5f; do
+# A rule that lets in the tailnet or the containers only is not open to the internet, with a port or without.
+for i in tailscale0 docker0 docker_gwbridge br-0a1b2c3d4e5f; do
     set_rules '22/tcp' 'ALLOW IN' 'Anywhere' 'Anywhere on docker0' 'ALLOW FWD' "Anywhere on $i"
     fwd_is no "route rule with no port, in on $i"
+    set_rules '22/tcp' 'ALLOW IN' 'Anywhere' '8000/tcp' 'ALLOW FWD' "Anywhere on $i"
+    fwd_is no "route rule on the port, in on $i"
 done
+# A WireGuard tunnel can relay public traffic, so it counts, but not towards another interface than Docker's.
+set_rules '22/tcp' 'ALLOW IN' 'Anywhere' 'Anywhere on docker0' 'ALLOW FWD' 'Anywhere on wg0'
+fwd_is yes "route rule with no port, in on wg0 out on docker0"
+set_rules '22/tcp' 'ALLOW IN' 'Anywhere' 'Anywhere on eth0' 'ALLOW FWD' 'Anywhere on wg0'
+fwd_is no "route rule with no port, in on wg0 out on eth0"
+set_rules '22/tcp' 'ALLOW IN' 'Anywhere' '8000/tcp' 'ALLOW FWD' 'Anywhere                   # not on tailscale0'
+fwd_is yes "route rule on the port whose comment names tailscale0"
 set_rules '22/tcp' 'ALLOW IN' 'Anywhere' 'Anywhere (v6) on docker0' 'ALLOW FWD' 'Anywhere (v6) on tailscale0'
 fwd_is no "IPv6 route rule with no port, in on tailscale0"
 set_rules '22/tcp' 'ALLOW IN' 'Anywhere' 'Anywhere on docker0' 'ALLOW FWD' 'Anywhere on tailscale0' \
