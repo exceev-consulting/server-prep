@@ -3,7 +3,7 @@
 # which ShellCheck does not follow:
 # shellcheck disable=SC2034
 #
-# Unit tests of the server-prep.sh helpers: the source guard, --list-steps, yes_, step_selected,
+# Unit tests of the server-prep.sh helpers: the source guard, --list-steps, yes_, split_steps, step_selected,
 # valid_pubkey, extra_ports_sensitive, write_file, set_kv, compute_root_sources, add_key, apt_update,
 # apt_get (pkg_install), rkhunter_ssh_root_user and the config loading. No root:
 # every file they write is under $BATS_TEST_TMPDIR, and nothing on the host changes (helpers.bash).
@@ -728,12 +728,12 @@ $DPKG_ERROR") APT_RCS=(100)
     refute step_selected update
 }
 
-@test "step_words splits at blanks and line breaks, keeps each name once and never globs" {
-    [[ $(step_words $'endlessh\n  aide\tssh endlessh') == "endlessh aide ssh" ]]
-    [[ -z $(step_words '') && -z $(step_words $' \n\t ') ]]
+@test "split_steps splits at blanks and line breaks, keeps each name once and never globs" {
+    [[ $(split_steps $'endlessh\n  aide\tssh endlessh') == "endlessh aide ssh" ]]
+    [[ -z $(split_steps '') && -z $(split_steps $' \n\t ') ]]
     # commas separate names on the command line only, which turns them into spaces first
-    [[ $(step_words 'endlessh,aide ssh') == "endlessh,aide ssh" ]]
-    [[ $(step_words '*') == '*' ]]
+    [[ $(split_steps 'endlessh,aide ssh') == "endlessh,aide ssh" ]]
+    [[ $(split_steps '*') == '*' ]]
 }
 
 @test "a two-line SKIP in the config keeps every line and the command line --skip (review of #276)" {

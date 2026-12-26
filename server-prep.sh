@@ -143,9 +143,9 @@ invalid_steps() {   # invalid_steps NAMES...: print names not in ALL_STEPS
     done
 }
 
-# step_words VALUE: the names of VALUE split at blanks and line breaks, as --validate reads ONLY and SKIP,
+# split_steps VALUE: the names of VALUE split at blanks and line breaks, as --validate reads ONLY and SKIP,
 # each name once, one space apart. A comma stays in the name, so the step check rejects it.
-step_words() {
+split_steps() {
     local words word out=""
     read -rd '' -a words <<< "$1" || :   # -d '': every line; read returns 1 at the end of the input
     for word in "${words[@]}"; do
@@ -162,8 +162,8 @@ while [[ $# -gt 0 ]]; do
         --dry-run) DRY_RUN=1; shift ;;
         --validate) VALIDATE=1; shift ;;
         --upgrade) UPGRADE=1; shift ;;
-        --only) [[ $# -ge 2 ]] || { echo "--only needs a value" >&2; exit 2; }; CLI_ONLY="$(step_words "${2//,/ }")"; shift 2 ;;
-        --skip) [[ $# -ge 2 ]] || { echo "--skip needs a value" >&2; exit 2; }; CLI_SKIP="$(step_words "${2//,/ }")"; shift 2 ;;
+        --only) [[ $# -ge 2 ]] || { echo "--only needs a value" >&2; exit 2; }; CLI_ONLY="$(split_steps "${2//,/ }")"; shift 2 ;;
+        --skip) [[ $# -ge 2 ]] || { echo "--skip needs a value" >&2; exit 2; }; CLI_SKIP="$(split_steps "${2//,/ }")"; shift 2 ;;
         --list-steps) echo "$ALL_STEPS"; exit 0 ;;
         -h|--help) usage; exit 0 ;;
         *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
@@ -807,14 +807,14 @@ fi
 # The command line wins over the file (issue #276): --only replaces ONLY, and --skip adds to SKIP,
 # so a step the operator skipped anywhere never runs. Every line of the file's values counts, as for
 # --validate. An empty --only (a wrapper's empty variable) keeps the file's ONLY: it never means every step.
-ONLY="$(step_words "$ONLY")"
+ONLY="$(split_steps "$ONLY")"
 if [[ -n "$CLI_ONLY" ]]; then
     if [[ -n "$ONLY" && "$(tr ' ' '\n' <<< "$ONLY" | sort)" != "$(tr ' ' '\n' <<< "$CLI_ONLY" | sort)" ]]; then
         echo "WARN: --only \"$CLI_ONLY\" is used, not ONLY=\"$ONLY\" from $CONFIG_FILE" >&2
     fi
     ONLY="$CLI_ONLY"
 fi
-SKIP="$(step_words "$SKIP $CLI_SKIP")"
+SKIP="$(split_steps "$SKIP $CLI_SKIP")"
 # Configs written before 1.1 used COOLIFY_* names
 PANEL_PUBKEY="${PANEL_PUBKEY:-${COOLIFY_PUBKEY:-}}"
 PANEL_ACCESS="${PANEL_ACCESS:-${COOLIFY_ACCESS:-}}"
