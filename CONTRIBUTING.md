@@ -196,8 +196,10 @@ A maintainer can run that sync again from **Actions → labels → Run workflow*
 gh workflow run labels
 ```
 
-A **Re-run** of an old run from the Actions page does the same: the `sync` job always checks out `main` as it
-is now, never the older commit of that run.
+A **Re-run** from the Actions page of a run started after #299 does the same: the `sync` job checks out `main` as
+it is now, never the older commit of that run. A re-run of an older run still uses the workflow file of its own
+commit, which has no `ref: main`: it syncs that older labels file and can put back an old color or description.
+Start a new run instead.
 
 To see what a sync would change, run `scripts/sync-labels.sh` (it needs `gh`, jq and
 [mikefarah yq](https://github.com/mikefarah/yq), and only reads the labels on GitHub).
