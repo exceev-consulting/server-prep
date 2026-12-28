@@ -5,6 +5,9 @@ Highlights of each release. The full list of merged pull requests is in each
 
 ## [Unreleased]
 
+- Fix: the SSH port question and `server-prep.conf.example` no longer say a port below 1024 is required to pass the
+  audit. The audit only flags port 22; the reason to pick a port below 1024 is that only root can open it.
+
 ## [1.2.0] - 2026-12-26
 
 - Releases now go out every Friday, from 14:00 Paris time, made by the release workflow on its own: fixes reach your
