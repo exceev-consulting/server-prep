@@ -12,7 +12,8 @@ server-prep runs the same way on a cloud VPS, a dedicated server and a laptop or
 ## VPS
 
 - Do not change the network: the provider manages it with cloud-init or netplan.
-- Most providers give you `root` with a password or a key at first. `server-preconfig.sh` creates your admin user with sudo.
+- Most providers give you `root` with a password or a key at first. If no non-root admin user exists, create one first (for example, run `adduser admin` as root).
+  `server-preconfig.sh` then gives the existing user sudo and can add their GitHub SSH keys; `server-prep.sh` creates `ADMIN_USER` if missing.
 - With `EXPOSE_WEB=yes`, ports 80 and 443 are open to everyone, and the panel's proxy answers on them.
 
 ## Dedicated or on-premise server
