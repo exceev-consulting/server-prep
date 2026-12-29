@@ -654,11 +654,17 @@ run_checks() {
     if ping -c1 -W3 1.1.1.1 >/dev/null 2>&1; then chk pre.internet PASS "internet reachable"
     else
         # https_ok speaks HTTPS with curl; without curl it only opens a TCP connection to port 443: say which.
-        local via probe
-        if have curl; then via="over HTTPS" probe="HTTPS to deb.debian.org"
-        else via="on port 443" probe="a connection to deb.debian.org port 443"; fi
+        # The probe can fail for other reasons than no internet: the fix hint names them.
+        local via probe hint
+        if have curl; then
+            via="over HTTPS" probe="HTTPS to deb.debian.org"
+            hint="run 'curl -v https://deb.debian.org/' to see why: DNS, the clock, ca-certificates or a proxy"
+        else
+            via="on port 443" probe="a connection to deb.debian.org port 443"
+            hint="check the gateway, DNS and whether this network needs a proxy"
+        fi
         if https_ok; then chk pre.internet PASS "internet reachable $via (ping 1.1.1.1 gets no answer: this network likely blocks ping)"
-        else chk pre.internet FAIL "no internet (ping 1.1.1.1 and $probe both fail)"; fi
+        else chk pre.internet FAIL "no internet (ping 1.1.1.1 and $probe both fail)" "$hint"; fi
     fi
     if getent hosts debian.org >/dev/null 2>&1; then chk pre.dns PASS "DNS works"
     else chk pre.dns FAIL "DNS does not resolve" "check 'nameserver' in /etc/resolv.conf"; fi

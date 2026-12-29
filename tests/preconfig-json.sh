@@ -257,6 +257,8 @@ expect_common offline "$status"
 [[ $status -eq 1 ]] || not_ok offline "--check --json exited $status with no internet, want 1"
 expect_jq offline "offline: pre.internet FAIL names ping and HTTPS" \
     '.checks[] | select(.id == "pre.internet") | .status == "FAIL" and (.message | contains("ping 1.1.1.1")) and (.message | contains("HTTPS"))'
+expect_jq offline "offline: the FAIL's fix hint runs curl -v to find the cause" \
+    '.checks[] | select(.id == "pre.internet") | .fix | contains("curl -v https://deb.debian.org/")'
 expect_same_as_text offline "$status"
 STUB_PING='' STUB_CURL=''
 
