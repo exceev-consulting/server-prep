@@ -106,12 +106,15 @@ STUB_TS_STATE=Running
 STUB_SSH_SOCKET=
 STUB_PING=
 STUB_CURL=
+STUB_TCP=
+RUN_PATH=
 run_pre() {   # run_pre NAME ARGS...: runs server-preconfig.sh with the fakes, output in $tmp/NAME.out/.err,
-    # the fake curl's arguments in $tmp/NAME.curl
+    # the arguments of the fake curl (or of the fake timeout, without curl) in $tmp/NAME.curl.
+    # RUN_PATH, when set, is the whole PATH of the run.
     local name=$1 status=0
     shift
-    env -u SUDO_USER PATH="$stub:$PATH" STUB_HOME="$tmp/home" STUB_TS_STATE="$STUB_TS_STATE" STUB_SSH_SOCKET="$STUB_SSH_SOCKET" \
-        STUB_PING="$STUB_PING" STUB_CURL="$STUB_CURL" STUB_LOG="$tmp/$name.curl" \
+    env -u SUDO_USER PATH="${RUN_PATH:-$stub:$PATH}" STUB_HOME="$tmp/home" STUB_TS_STATE="$STUB_TS_STATE" STUB_SSH_SOCKET="$STUB_SSH_SOCKET" \
+        STUB_PING="$STUB_PING" STUB_CURL="$STUB_CURL" STUB_TCP="$STUB_TCP" STUB_LOG="$tmp/$name.curl" \
         TS_AUTHKEY=canary-not-a-key bash "$PRE" "$@" >"$tmp/$name.out" 2>"$tmp/$name.err" </dev/null || status=$?
     return "$status"
 }
@@ -283,6 +286,45 @@ for want in ok fail; do
         || { printf 'not ok: https_ok without curl did not try /dev/tcp/deb.debian.org/443\n'; cat "$tmp/tcp-$want.log"; exit 1; }
 done
 printf 'ok: without curl, https_ok follows a TCP connection to deb.debian.org:443 under timeout\n'
+
+# The whole --check without curl: the messages name the probe that ran ("on port 443", not "over HTTPS"),
+# and the FAIL's hint does not send the operator to curl. The run's PATH holds the fake timeout, then a link
+# to every command of the fakes and of PATH but curl, so `have curl` fails even where curl is installed.
+nocurl="$tmp/bin-nocurl"
+mkdir -p "$nocurl"
+declare -A linked=([curl]=1)
+links=()
+IFS=: read -ra path_dirs <<<"$stub:$PATH"
+for d in "${path_dirs[@]}"; do
+    [[ -n $d && -d $d ]] || continue
+    for f in "$d"/*; do
+        n=${f##*/}
+        [[ -n ${linked[$n]:-} || -d $f || ! -x $f ]] && continue
+        linked[$n]=1 links+=("$f")
+    done
+done
+ln -s -t "$nocurl" -- "${links[@]}"
+RUN_PATH="$tmp/bin-tcp:$nocurl"
+STUB_PING=fail
+for want in ok fail; do
+    STUB_TCP=$want name=nocurl-$want
+    status=0; run_pre "$name" --check --json || status=$?
+    expect_common "$name" "$status"
+    grep -q '/dev/tcp/deb.debian.org/443' "$tmp/$name.curl" \
+        || not_ok "$name" "--check without curl did not try /dev/tcp/deb.debian.org/443"
+    if [[ $want == ok ]]; then
+        expect_jq "$name" "$name: pre.internet PASS on port 443, not over HTTPS" \
+            '.checks[] | select(.id == "pre.internet") | .status == "PASS" and (.message | startswith("internet reachable on port 443"))'
+    else
+        [[ $status -eq 1 ]] || not_ok "$name" "--check --json exited $status with no internet, want 1"
+        expect_jq "$name" "$name: pre.internet FAIL names the connection to port 443" \
+            '.checks[] | select(.id == "pre.internet") | .status == "FAIL" and (.message | contains("a connection to deb.debian.org port 443"))'
+        expect_jq "$name" "$name: the FAIL's fix hint names the network, not curl" \
+            '.checks[] | select(.id == "pre.internet") | (.fix | contains("whether this network needs a proxy")) and (.fix | contains("curl") | not)'
+    fi
+    expect_same_as_text "$name" "$status"
+done
+RUN_PATH='' STUB_PING='' STUB_TCP=''
 
 # --json without --check is a usage error, before the root check. Only as non-root: there, a broken
 # check stops at "Run as root" (exit 1) instead of starting a real run.
