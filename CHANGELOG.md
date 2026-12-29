@@ -5,6 +5,12 @@ Highlights of each release. The full list of merged pull requests is in each
 
 ## [Unreleased]
 
+- Fix: `server-preconfig.sh --check`, and the checks at the end of a full run, reported FAIL `no internet (ping 1.1.1.1)`
+  and exited 1 on a network that blocks ping but lets HTTPS out, as many company and cloud networks do. The reboot
+  test and the "Next: server-prep.sh" lines were not shown, so a server that was fine looked broken. When 1.1.1.1
+  does not answer ping, the check now tries HTTPS to `deb.debian.org` (curl, or a plain connection to port 443 before
+  curl is installed): `pre.internet` is PASS `internet reachable over HTTPS`, and FAIL only when both fail.
+
 ## [1.2.0] - 2026-12-26
 
 - Releases now go out every Friday, from 14:00 Paris time, made by the release workflow on its own: fixes reach your

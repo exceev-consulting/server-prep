@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests `server-preconfig.sh --check --json` (issue #13) with every host command it calls replaced by a
 # read-only fake on PATH: one JSON object on stdout, lines for people on stderr, the same exit code and
-# counts as without --json, and no TS_AUTHKEY in the output. No root needed and nothing on the host changes.
+# counts as without --json, and no TS_AUTHKEY in the output. It also tests pre.internet on a network that
+# drops ping but lets HTTPS out (issue #300). No root needed and nothing on the host changes.
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -55,7 +56,16 @@ esac
 EOF
 cat > "$stub/ping" <<'EOF'
 #!/bin/sh
+# STUB_PING=fail: no answer, as on a network that drops outgoing ping (ICMP).
+[ "${STUB_PING:-}" = fail ] && exit 1
 exit 0
+EOF
+# The HTTPS probe of pre.internet: never reaches the network. STUB_CURL=ok: a server answered.
+cat > "$stub/curl" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$STUB_LOG"
+[ "${STUB_CURL:-}" = ok ] && exit 0
+exit 7
 EOF
 cat > "$stub/tailscale" <<'EOF'
 #!/bin/sh
@@ -94,10 +104,14 @@ chmod +x "$stub"/*
 
 STUB_TS_STATE=Running
 STUB_SSH_SOCKET=
-run_pre() {   # run_pre NAME ARGS...: runs server-preconfig.sh with the fakes, output in $tmp/NAME.out/.err
+STUB_PING=
+STUB_CURL=
+run_pre() {   # run_pre NAME ARGS...: runs server-preconfig.sh with the fakes, output in $tmp/NAME.out/.err,
+    # the fake curl's arguments in $tmp/NAME.curl
     local name=$1 status=0
     shift
     env -u SUDO_USER PATH="$stub:$PATH" STUB_HOME="$tmp/home" STUB_TS_STATE="$STUB_TS_STATE" STUB_SSH_SOCKET="$STUB_SSH_SOCKET" \
+        STUB_PING="$STUB_PING" STUB_CURL="$STUB_CURL" STUB_LOG="$tmp/$name.curl" \
         TS_AUTHKEY=canary-not-a-key bash "$PRE" "$@" >"$tmp/$name.out" 2>"$tmp/$name.err" </dev/null || status=$?
     return "$status"
 }
@@ -193,6 +207,9 @@ else
         '[.checks[].id] | index("pre.cloud_init_hostname") | not'
 fi
 expect_same_as_text running "$status"
+running_status=$status
+[[ -s $tmp/running.curl ]] && not_ok running "pre.internet tried HTTPS while ping answered"
+printf 'ok: running: ping answers, so no HTTPS probe\n'
 
 # SSH started by ssh.socket (Ubuntu 24.04 and later): the id stays pre.ssh_boot, the message names the unit (#223).
 STUB_SSH_SOCKET=1
@@ -215,6 +232,55 @@ expect_jq needslogin "needslogin: Tailscale FAIL with 'sudo tailscale up'" \
 expect_jq needslogin "needslogin: no key expiry check" '[.checks[].id] | index("pre.tailscale_expiry") | not'
 expect_jq needslogin "needslogin: tailscale_state fact" '.facts.tailscale_state == "NeedsLogin"'
 expect_same_as_text needslogin "$status"
+STUB_TS_STATE=Running
+
+# A network that drops ping but lets HTTPS out (issue #300): pre.internet is PASS over HTTPS, so the exit
+# code and the FAIL count are those of the run where ping answers. Only pre.gateway turns to WARN.
+STUB_PING=fail STUB_CURL=ok
+status=0; run_pre noping --check --json || status=$?
+expect_common noping "$status"
+expect_jq noping "noping: pre.internet PASS over HTTPS" \
+    '.checks[] | select(.id == "pre.internet") | .status == "PASS" and (.message | startswith("internet reachable over HTTPS"))'
+expect_jq noping "noping: pre.gateway WARN (ping only)" '.checks[] | select(.id == "pre.gateway") | .status == "WARN"'
+[[ $status -eq $running_status ]] || not_ok noping "--check --json exited $status with ping blocked, $running_status with ping"
+want=$(jq -r '.summary.fail' "$tmp/running.out")
+expect_jq noping "noping: as many FAILs as when ping answers ($want)" ".summary.fail == $want"
+grep -q 'https://deb.debian.org/' "$tmp/noping.curl" && grep -q -- '--max-time' "$tmp/noping.curl" \
+    || not_ok noping "the HTTPS probe is not curl to https://deb.debian.org/ with --max-time"
+printf 'ok: noping: the HTTPS probe is curl to deb.debian.org with a time limit\n'
+expect_same_as_text noping "$status"
+
+# Neither ping nor HTTPS answers: pre.internet FAILs and both runs exit 1.
+STUB_PING=fail STUB_CURL=fail
+status=0; run_pre offline --check --json || status=$?
+expect_common offline "$status"
+[[ $status -eq 1 ]] || not_ok offline "--check --json exited $status with no internet, want 1"
+expect_jq offline "offline: pre.internet FAIL names ping and HTTPS" \
+    '.checks[] | select(.id == "pre.internet") | .status == "FAIL" and (.message | contains("ping 1.1.1.1")) and (.message | contains("HTTPS"))'
+expect_same_as_text offline "$status"
+STUB_PING='' STUB_CURL=''
+
+# Without curl (a fresh Debian before the packages step installs it), https_ok opens a TCP connection to
+# deb.debian.org:443 with bash's /dev/tcp, under timeout. A fake timeout answers: nothing reaches the network.
+eval "$(sed -n '/^https_ok() {/,/^}/p' "$PRE")"
+declare -F https_ok >/dev/null || { printf 'not ok: https_ok not found in server-preconfig.sh\n'; exit 1; }
+have() { [[ $1 != curl ]] && command -v "$1" >/dev/null 2>&1; }
+mkdir -p "$tmp/bin-tcp"
+cat > "$tmp/bin-tcp/timeout" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "$STUB_LOG"
+[ "${STUB_TCP:-}" = ok ]
+EOF
+chmod +x "$tmp/bin-tcp/timeout"
+for want in ok fail; do
+    status=0
+    PATH="$tmp/bin-tcp:$PATH" STUB_TCP=$want STUB_LOG="$tmp/tcp-$want.log" https_ok || status=$?
+    if [[ $want == ok ]]; then [[ $status -eq 0 ]]; else [[ $status -ne 0 ]]; fi \
+        || { printf 'not ok: https_ok without curl returned %s when the connection is %s\n' "$status" "$want"; exit 1; }
+    grep -q '/dev/tcp/deb.debian.org/443' "$tmp/tcp-$want.log" \
+        || { printf 'not ok: https_ok without curl did not try /dev/tcp/deb.debian.org/443\n'; cat "$tmp/tcp-$want.log"; exit 1; }
+done
+printf 'ok: without curl, https_ok follows a TCP connection to deb.debian.org:443 under timeout\n'
 
 # --json without --check is a usage error, before the root check. Only as non-root: there, a broken
 # check stops at "Run as root" (exit 1) instead of starting a real run.

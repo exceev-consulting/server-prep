@@ -132,7 +132,7 @@ A fact that was not found, and a check without a fix, is `""`.
 | `pre.net_source` | `/etc/network/interfaces` reads `interfaces.d` | FAIL | ifupdown, only when it fails |
 | `pre.net_boot` | `networking` starts at boot | PASS, FAIL | ifupdown |
 | `pre.gateway` | the gateway answers ping | PASS, WARN | always |
-| `pre.internet` | `ping 1.1.1.1` answers | PASS, FAIL | always |
+| `pre.internet` | `ping 1.1.1.1` answers, or else HTTPS to `deb.debian.org` does, for a network that blocks ping (the message then says `internet reachable over HTTPS`) | PASS, FAIL | always |
 | `pre.dns` | `debian.org` resolves | PASS, FAIL | always |
 | `pre.dns_upstream` | Tailscale DNS has an upstream server | PASS, WARN | only with Tailscale DNS (MagicDNS) |
 | `pre.ssh_boot` | `ssh` starts at boot (the message names `ssh.socket` when SSH is socket-activated, as on Ubuntu 24.04 and later) | PASS, FAIL | always |
