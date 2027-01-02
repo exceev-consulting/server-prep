@@ -1418,7 +1418,8 @@ questions() {
     # ---------------------------------------------------------------- 3
     echo; echo "${C_BOLD}3. SSH & firewall${C_0}"
     explain "SSH moves away from port 22, which bots scan all day long." \
-            "A port below 1024 can only be opened by root (safer, and required to pass the audit)." \
+            "A port below 1024 can only be opened by root, so a normal program cannot take it if SSH stops." \
+            "The audit only flags port 22." \
             "You will then connect with:  ssh -p <port> ${ADMIN_USER}@<server>  - and use this port in ${PANEL_LABEL}." \
             "Current SSH port(s): ${CURRENT_SSH_PORTS}"
     ask SSH_PORT "New SSH port" "$SSH_PORT"
