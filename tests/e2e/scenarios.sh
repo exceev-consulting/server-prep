@@ -475,13 +475,10 @@ sc_audit_fresh() {
     finish
 }
 
-# server-preconfig.sh pings 1.1.1.1. Cloud runners often block ICMP, so that one FAIL is
-# accepted when the VM can't ping but reaches the internet over HTTPS.
-preconfig_fails() {   # preconfig_fails LOG: the FAIL lines that are not explained by blocked ICMP
-    local fails
-    fails="$(ansi_strip < "$1" | grep -E '^  FAIL ' || true)"
-    if [[ $NO_ICMP -eq 1 ]]; then fails="$(grep -v 'no internet (ping 1.1.1.1)' <<<"$fails" || true)"; fi
-    printf '%s' "$fails"
+# Cloud runners often block ICMP: server-preconfig.sh then checks the internet over HTTPS (issue #300),
+# so no FAIL is left out here.
+preconfig_fails() {   # preconfig_fails LOG: the FAIL lines of a server-preconfig.sh run
+    ansi_strip < "$1" | grep -E '^  FAIL ' || true
 }
 
 sc_preconfig() {
@@ -502,6 +499,11 @@ sc_preconfig() {
     rc=$?; log_to < "$log" > /dev/null
     fails="$(preconfig_fails "$log")"
     [[ -z "$fails" ]]; check "--check after the run reports no FAIL" $? "${fails//$'\n'/; }"
+    # issue #300: with ping blocked, pre.internet passes over HTTPS instead of failing.
+    if [[ $NO_ICMP -eq 1 ]]; then
+        ansi_strip < "$log" | grep -q '^  OK    internet reachable over HTTPS'
+        check "--check: ping is blocked, the internet is reachable over HTTPS" $?
+    fi
     host="$(as_root 'hostname')"
     check_eq "the hostname is e2e-web-01" "$host" e2e-web-01
     [[ $host == e2e-web-01 ]] && PRECONFIG_HOST=$host
