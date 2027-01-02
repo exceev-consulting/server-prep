@@ -7,6 +7,12 @@ Highlights of each release. The full list of merged pull requests is in each
 
 - Fix: the SSH port question and `server-prep.conf.example` no longer say a port below 1024 is required to pass the
   audit. The audit only flags port 22; the reason to pick a port below 1024 is that only root can open it.
+- Fix: `server-preconfig.sh --check`, and the checks at the end of a full run, reported FAIL `no internet (ping 1.1.1.1)`
+  and exited 1 on a network that blocks ping but lets HTTPS out, as many company and cloud networks do. The reboot
+  test and the "Next: server-prep.sh" lines were not shown, so a server that was fine looked broken. When 1.1.1.1
+  does not answer ping, the check now tries HTTPS to `deb.debian.org` (curl, or a plain connection to port 443 before
+  curl is installed): `pre.internet` is PASS `internet reachable over HTTPS` (`on port 443` without curl), and FAIL
+  only when both fail, with a hint to find out why (DNS, the clock, ca-certificates or a proxy).
 
 ## [1.2.0] - 2026-12-26
 
